@@ -15,12 +15,13 @@ Gem::Specification.new do |spec|
     upload progress) work inside Ruby on Rails or standalone via Rack with zero runtime gem
     dependencies and no Node.js required.
   DESC
-  spec.homepage = "https://github.com/lyn-framework/lyn-rails"
+  spec.homepage = "https://lynjsx.com/rails"
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.3.0"
 
-  spec.metadata["source_code_uri"] = spec.homepage
-  spec.metadata["changelog_uri"] = "#{spec.homepage}/releases"
+  spec.metadata["source_code_uri"] = "https://github.com/lyn-framework/lyn-rails"
+  spec.metadata["documentation_uri"] = "https://lynjsx.com/rails/docs"
+  spec.metadata["changelog_uri"] = "https://github.com/lyn-framework/lyn-rails/releases"
 
   spec.files = Dir.glob("{exe,lib,runtime/dist,docs}/**/*", File::FNM_DOTMATCH).select { |f| File.file?(f) } +
                %w[README.md LICENSE lyn-rails.gemspec]

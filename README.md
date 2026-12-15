@@ -1,6 +1,10 @@
 # lyn-rails
 
-**Reclaiming Old Glory of Ruby & Rails.** A zero-dependency Ruby gem (Ruby 3.3+ / 4.0+ with built-in **Prism**) for reactive **`.lynr`** components — JSX-in-Ruby compiled to fast server-rendered HTML + minimal tree-shaken JavaScript, with **no Node.js required** and **zero `async`/`await`**.
+**Reclaiming Old Glory of Ruby & Rails.** Part of the [**LynJSX**](https://lynjsx.com) ecosystem — a zero-dependency Ruby gem (Ruby 3.3+ / 4.0+ with built-in **Prism**) for reactive **`.lynr`** components — JSX-in-Ruby compiled to fast server-rendered HTML + minimal tree-shaken JavaScript, with **no Node.js required** and **zero `async`/`await`**.
+
+- **Umbrella Portal**: https://lynjsx.com
+- **Lyn Rails Docs & Live Demo**: https://lynjsx.com/rails · https://lynjsx.com/rails/docs · https://lynjsx.com/rails/demo
+- **Lyn PHP**: https://lynjsx.com/php · https://lynphp.com
 
 Works seamlessly **inside Ruby on Rails** (`Railtie`, ActionView `<%= lyn(...) %>`, `render_lyn`, ActiveRecord `LiveModel`, CSRF integration) **and standalone** via Rack or the built-in pure-Ruby dev server (`lynr serve`).
 
