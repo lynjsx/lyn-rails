@@ -1,0 +1,71 @@
+# frozen_string_literal: true
+
+require "json"
+
+module Lyn
+  class Config
+    attr_accessor :root, :sources, :pages_dir, :cache_dir, :navigation,
+                  :bootstrap, :public_dir, :rpc_path, :live_path, :assets_path,
+                  :hot_reload, :csrf_verifier, :auth_resolver, :rpc_guard
+
+    def initialize(root: Dir.pwd)
+      @root = File.expand_path(root)
+      @sources = ["ui"]
+      @pages_dir = "ui/pages"
+      @cache_dir = ".lyn-cache"
+      @navigation = "spa"
+      @bootstrap = nil
+      @public_dir = "public"
+      @rpc_path = "/_lyn/rpc"
+      @live_path = "/_lyn/live"
+      @assets_path = "/_lyn/assets"
+      @hot_reload = false
+      @csrf_verifier = nil
+      @auth_resolver = nil
+      @rpc_guard = nil
+    end
+
+    def self.load_file(path)
+      abs = File.expand_path(path)
+      dir = File.directory?(abs) ? abs : File.dirname(abs)
+      cfg_file = File.directory?(abs) ? File.join(abs, "lyn.json") : abs
+      cfg = new(root: dir)
+      if File.file?(cfg_file)
+        data = JSON.parse(File.read(cfg_file, encoding: "UTF-8"))
+        if data["sources"].is_a?(Array)
+          cfg.sources = data["sources"]
+        elsif data["sources"].is_a?(Hash)
+          cfg.sources = data["sources"].keys
+        end
+        cfg.pages_dir = data["pages"] if data.key?("pages")
+        cfg.cache_dir = data["cache"] if data["cache"]
+        cfg.navigation = data["navigation"].to_s if data["navigation"]
+        cfg.bootstrap = data["bootstrap"] if data["bootstrap"]
+        cfg.public_dir = data["public"] if data["public"]
+      end
+      cfg
+    end
+
+    def source_paths
+      @sources.map { |s| File.expand_path(s, @root) }
+    end
+
+    def pages_path
+      return nil if @pages_dir == false || @pages_dir.nil?
+      File.expand_path(@pages_dir.to_s, @root)
+    end
+
+    def cache_path
+      File.expand_path(@cache_dir, @root)
+    end
+
+    def public_path
+      File.expand_path(@public_dir, @root)
+    end
+
+    def bootstrap_path
+      return nil unless @bootstrap
+      File.expand_path(@bootstrap, @root)
+    end
+  end
+end

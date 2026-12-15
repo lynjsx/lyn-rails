@@ -1,0 +1,9 @@
+.lyn-cache/
+node_modules/
+pkg/
+*.gem
+*.sqlite3
+*.sqlite
+tmp/
+/dist/
+.DS_Store

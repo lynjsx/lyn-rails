@@ -1,0 +1,11 @@
+route "/api/health", method: "GET"
+def health
+  { "ok" => true, "framework" => "lyn-rails", "ruby" => RUBY_VERSION }
+end
+
+route "/api/upload", method: "POST"
+def upload_attachment(file)
+  raise Lyn::RpcError.new("Missing file upload", 400) unless file.is_a?(Lyn::Http::UploadedFile)
+  file.validate!(max_bytes: 5 * 1024 * 1024)
+  { "ok" => true, "filename" => file.filename, "size" => file.size, "content_type" => file.content_type }
+end

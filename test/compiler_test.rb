@@ -1,0 +1,141 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "open3"
+require_relative "../lib/lyn_rails"
+
+class CompilerTest < Minitest::Test
+  def assert_valid_js(code)
+    out, err, status = Open3.capture3("node", "--check", stdin_data: code)
+    assert status.success?, "Invalid JS emitted:\n#{code}\nSTDERR: #{err}\nSTDOUT: #{out}"
+  end
+
+  def test_static_component_ships_zero_bytes_of_js
+    src = <<~'LYNR'
+      def Hero(title: "Hello")
+        return (
+          <section class="hero">
+            <h1>{title}</h1>
+            <p>Pure Ruby SSR</p>
+          </section>
+        )
+      end
+    LYNR
+
+    cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "hero.lynr")
+    assert_equal "", cf.js_code
+    assert_empty cf.used_modules
+    assert_empty cf.used_rb
+    assert_equal 1, cf.components.size
+    refute cf.components.first.is_interactive
+  end
+
+  def test_jsx_parser_distinguishes_less_than_operator_from_jsx_tags
+    src = <<~'LYNR'
+      def Meter(limit: 10)
+        n = state(3)
+        return (
+          <div>
+            {n < limit ? <span class="ok">Under</span> : <span class="warn">Over</span>}
+            <button onClick={-> { n += 1 }}>+</button>
+          </div>
+        )
+      end
+    LYNR
+
+    cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "meter.lynr")
+    assert cf.components.first.is_interactive
+    assert_includes cf.used_modules, "blocks"
+    assert_valid_js(cf.js_code)
+  end
+
+  def test_jsx_rejects_html_attr_with_children_and_mismatched_tags
+    err1 = assert_raises(Lyn::CompileError) do
+      Lyn::Compiler::FileCompiler.compile_source("def Bad\n  <div html={x}>oops</div>\nend", file: "bad.lynr")
+    end
+    assert_includes err1.message, "cannot have children"
+    assert_equal 2, err1.line
+
+    err2 = assert_raises(Lyn::CompileError) do
+      Lyn::Compiler::FileCompiler.compile_source("def Bad\n  <div><span></div>\nend", file: "bad.lynr")
+    end
+    assert_includes err2.message, "Mismatched closing tag"
+  end
+
+  def test_prism_syntax_error_preserves_original_line_number
+    src = <<~'LYNR'
+      def Ok
+        return (
+          <div>
+            <p>line 4</p>
+          </div>
+        )
+      end
+
+      def Broken
+        x = (1 +
+      end
+    LYNR
+
+    err = assert_raises(Lyn::CompileError) do
+      Lyn::Compiler::FileCompiler.compile_source(src, file: "broken.lynr")
+    end
+    assert_operator err.line, :>=, 10
+  end
+
+  def test_compiles_call_6_slots_server_rpc_local_handlers_and_page_title
+    src = <<~'LYNR'
+      def save_name(name)
+        "Saved #{name.upcase}"
+      end
+
+      def fmt_clicks(n)
+        n == 1 ? "1 click" : "#{n} clicks"
+      end
+
+      def Panel(initial: 0)
+        count = state(initial)
+        name = state("")
+        msg = state("")
+        doubled = count * 2
+        res, st, err, loading, upload, progress = call("/api/upload", method: "POST")
+        bump = -> { count += 1 }
+        Page.title("Panel #{count}")
+
+        return (
+          <section>
+            <h2>{fmt_clicks(count)} ({doubled})</h2>
+            <button onClick={bump}>+</button>
+            <input value={name} onInput={->(e) { name = e.target.value }} />
+            <button onClick={-> { msg = save_name(name) }} disabled={name.strip.empty?}>Save</button>
+            <input type="file" onChange={->(e) { upload.call(e.target.files[0]) if e.target.files[0] }} />
+            {loading ? <progress max="100" value={progress}>{progress}%</progress> : nil}
+            {msg != "" ? <p>{msg}</p> : nil}
+          </section>
+        )
+      end
+    LYNR
+
+    cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "panel.lynr")
+    assert_valid_js(cf.js_code)
+    assert_includes cf.js_code, 'await __lyn.callServer("save_name", [s.name])'
+    assert_includes cf.js_code, "await s.__call(0,"
+    assert_includes cf.js_code, '"progress":"progress"'
+    assert_includes cf.js_code, "__pe.fn.fmt_clicks"
+    assert_includes cf.used_modules, "call"
+    assert_includes cf.used_modules, "server"
+    assert_includes cf.used_modules, "blocks"
+    assert_includes cf.used_rb, "strip"
+    assert_includes cf.used_rb, "empty"
+  end
+
+  def test_rb_json_tree_shaking_includes_only_requested_helpers
+    bundle = Lyn::Runtime::BrowserRuntime.rb_bundle_for(["empty", "strip"])
+    assert_match(/\bstrip\b/, bundle)
+    assert_match(/\bempty\b/, bundle)
+    assert_match(/\blength\b/, bundle) # transitive dep of empty()
+    refute_match(/\bsort_by\b/, bundle)
+    refute_match(/\bgroup_by\b/, bundle)
+    assert_valid_js("var __pe = { php: {} }; #{bundle}")
+  end
+end

@@ -1,0 +1,107 @@
+# frozen_string_literal: true
+
+require "json"
+
+module Lyn
+  module Runtime
+    # Assembles the exact minimal JS scripts for a page:
+    # - 0 bytes if no interactive islands rendered (unless SPA nav / HMR explicitly enabled)
+    # - Includes ONLY the runtime modules (`blocks`, `components`, `context`, `live`, `call`, `server`)
+    #   and ONLY the tree-shaken Ruby helpers (`rb.json`) actually used by islands on this page!
+    class BrowserRuntime
+      DIST_DIR = File.expand_path("../../../runtime/dist", __dir__)
+      INLINE_MODULES = %w[blocks components context live call server].freeze
+
+      class << self
+        def dist_file(name)
+          @cache ||= {}
+          @cache[name] ||= File.read(File.join(DIST_DIR, name), encoding: "UTF-8")
+        end
+
+        def rb_catalog
+          @rb_catalog ||= JSON.parse(dist_file("rb.json"))
+        end
+
+        def asset_content(name)
+          safe = File.basename(name)
+          return nil unless %w[lyn.js nav.js hmr.js].include?(safe)
+          dist_file(safe)
+        end
+
+        def rb_bundle_for(used_helpers)
+          return "" if used_helpers.nil? || used_helpers.empty?
+
+          cat = rb_catalog
+          fns = cat["functions"] || {}
+          helpers = cat["helpers"] || {}
+          needs = cat["needs"] || {}
+
+          # Transitive closure of needed helpers & functions
+          needed_fns = {}
+          needed_helpers = {}
+          queue = used_helpers.map(&:to_s).uniq
+          while (item = queue.shift)
+            if fns.key?(item) && !needed_fns[item]
+              needed_fns[item] = true
+              (needs[item] || []).each { |dep| queue << dep }
+            elsif helpers.key?(item) && !needed_helpers[item]
+              needed_helpers[item] = true
+              (needs[item] || []).each { |dep| queue << dep }
+            end
+          end
+
+          return "" if needed_fns.empty?
+
+          helper_code = needed_helpers.keys.map { |k| helpers[k] }.join(";")
+          fn_code = needed_fns.keys.map { |k| fns[k] }.join(",")
+          body = "#{helper_code}#{helper_code.empty? ? '' : ';'}const rb={#{fn_code}};return rb;"
+          "__pe.rb=Object.assign(__pe.rb||{},((#{cat['params']})=>{#{body}})({php:__pe.php,global:window}));"
+        end
+
+        def scripts_for(compiled_files:, islands:, assets_path: "/_lyn/assets", spa: false, hot: false)
+          return "" if islands.empty? && !spa && !hot
+
+          parts = []
+          used_mods = {}
+          used_rb = {}
+          comp_js_seen = {}
+          island_scripts = []
+
+          unless islands.empty?
+            by_file = compiled_files.each_with_object({}) { |cf, h| h[cf.file] = cf }
+            islands.each do |isl|
+              cf = by_file[isl[:file]]
+              next unless cf
+              cf.used_modules.each { |m| used_mods[m] = true }
+              cf.used_rb.each { |r| used_rb[r] = true }
+              unless comp_js_seen[cf.file]
+                comp_js_seen[cf.file] = true
+                island_scripts << cf.js_code unless cf.js_code.strip.empty?
+              end
+            end
+          end
+
+          parts << %(<script src="#{assets_path}/lyn.js"></script>)
+          parts << %(<script src="#{assets_path}/nav.js"></script>) if spa || used_mods["nav"]
+          parts << %(<script src="#{assets_path}/hmr.js"></script>) if hot
+
+          inline = []
+          INLINE_MODULES.each do |mod|
+            inline << dist_file("#{mod}.js").strip if used_mods[mod]
+          end
+
+          rb_js = rb_bundle_for(used_rb.keys)
+          inline << rb_js unless rb_js.empty?
+          inline.concat(island_scripts)
+
+          unless inline.empty?
+            safe_js = inline.join("\n").gsub("</script", "<\\/script")
+            parts << "<script>#{safe_js}</script>"
+          end
+
+          parts.join("\n")
+        end
+      end
+    end
+  end
+end

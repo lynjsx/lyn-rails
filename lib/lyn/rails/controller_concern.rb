@@ -1,0 +1,70 @@
+# frozen_string_literal: true
+
+require_relative "../runtime/component_context"
+require_relative "../runtime/page"
+require_relative "../runtime/z_index"
+require_relative "../runtime/context_store"
+
+module Lyn
+  module Rails
+    # ActionController concern enabling full-page .lynr rendering from Rails controllers:
+    #
+    #   class OrdersController < ApplicationController
+    #     def index
+    #       render_lyn("OrdersIndex", orders: Order.recent.as_json)
+    #     end
+    #   end
+    module ControllerConcern
+      def self.included(base)
+        if base.respond_to?(:around_action)
+          base.around_action :_with_lyn_request_context
+        end
+      end
+
+      def render_lyn(component_name, status: 200, **props)
+        project = Lyn.project
+        req_path = respond_to?(:request) && request ? request.path : "/"
+        Lyn::Runtime::Page.reset!(path: req_path)
+        Lyn::Runtime::ZIndex.reset!
+        Lyn::Runtime::ComponentContext.reset!(resolver: project.method(:resolve_component))
+
+        body = project.render_component(component_name.to_s, props).to_s
+        page_snap = Lyn::Runtime::Page.snapshot
+        if page_snap[:redirect]
+          return redirect_to(page_snap[:redirect], status: page_snap[:status]) if respond_to?(:redirect_to)
+          return { redirect: page_snap[:redirect], status: page_snap[:status] }
+        end
+
+        islands = Lyn::Runtime::ComponentContext.islands
+        scripts = Lyn::Runtime::BrowserRuntime.scripts_for(
+          compiled_files: project.compiled_files.values,
+          islands: islands,
+          assets_path: project.config.assets_path,
+          spa: project.config.navigation == "spa",
+          hot: project.config.hot_reload
+        )
+
+        csrf = respond_to?(:form_authenticity_token, true) ? send(:form_authenticity_token) : nil
+        doc = project.send(:wrap_document, body, page_snap, scripts, csrf_token: csrf)
+        html = doc.respond_to?(:html_safe) ? doc.html_safe : doc
+
+        if respond_to?(:render)
+          render(html: html, status: page_snap[:status] == 200 ? status : page_snap[:status])
+        else
+          { html: html, status: page_snap[:status] == 200 ? status : page_snap[:status] }
+        end
+      end
+
+      private
+
+      def _with_lyn_request_context
+        Thread.current[:lyn_rails_ctx_initialized] = false
+        Lyn::Runtime::ContextStore.reset!
+        yield
+      ensure
+        Thread.current[:lyn_rails_ctx_initialized] = false
+        Lyn::Runtime::ContextStore.reset!
+      end
+    end
+  end
+end

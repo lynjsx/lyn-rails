@@ -1,0 +1,18 @@
+def Layout(children:)
+  Page.head('<link rel="stylesheet" href="/style.css">')
+  return (
+    <div>
+      <header class="topbar">
+        <a class="brand" href="/">
+          <span class="pill">.lynr</span>
+          <span>Ruby TaskBoard</span>
+        </a>
+        <nav>
+          <a href="/">Board</a>
+          <a href="/about">About (0 JS)</a>
+        </nav>
+      </header>
+      <main>{children}</main>
+    </div>
+  )
+end
