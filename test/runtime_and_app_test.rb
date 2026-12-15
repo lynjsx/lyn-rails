@@ -89,9 +89,11 @@ class RuntimeAndAppTest < Minitest::Test
     # Trigger a normal request so profiler captures it
     tester.get("/api/health").assert_ok
 
-    # Studio HTML shell
+    # Studio HTML shell (matches unified Lyn Studio layout)
     tester.get("/_lyn/studio").assert_ok
-          .assert_see("Lyn Studio (Ruby)")
+          .assert_see("Lyn Studio — Developer Management UI")
+          .assert_see("toggle-sidebar")
+          .assert_see("toggle-theme")
           .assert_see("RPC Playground")
 
     # Studio JSON APIs

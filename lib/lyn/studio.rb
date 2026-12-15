@@ -6,10 +6,13 @@ require_relative "http/response"
 require_relative "runtime/live_hub"
 
 module Lyn
-  # Built-in Developer Management UI at `/_lyn/studio` (auto-enabled in dev / `lynr serve`).
-  # Zero external dependencies — Overview, Routes & Endpoints, RPC Playground, Live Hub Monitor,
-  # Component/Compiler Diagnostics, and live Request Profiler.
+  # Built-in Developer Management UI at `/_lyn/studio` (auto-enabled in dev / `lynr serve`),
+  # sharing the unified Lyn Studio layout (topbar, collapsible left sidebar, dark/light theme,
+  # Overview + redacted ENV, Routes & RPC Playground, Live Hub Monitor, Components & Diagnostics,
+  # and live Request Profiler).
   class Studio
+    SECRET_ENV_RE = /(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL)/i
+
     def initialize(project, profiler)
       @project = project
       @profiler = profiler
@@ -49,6 +52,16 @@ module Lyn
 
     private
 
+    def redacted_env
+      out = {}
+      ENV.keys.sort.each do |k|
+        next unless k.start_with?("LYN_", "RAILS_", "RACK_", "RUBY", "PORT", "HOST") || k == "APP_ENV"
+        val = ENV[k].to_s
+        out[k] = SECRET_ENV_RE.match?(k) ? "•••••••• (redacted)" : val
+      end
+      out
+    end
+
     def overview_payload
       comps = @project.components.values
       interactive = comps.count { |c| c[:def].is_interactive }
@@ -69,7 +82,8 @@ module Lyn
         "endpointsCount" => @project.endpoint_routes.size,
         "serverFunctionsCount" => @project.server_registry.names.size,
         "liveChannelsCount" => Runtime::LiveHub.channel_patterns.size,
-        "liveCursor" => Runtime::LiveHub.cursor
+        "liveCursor" => Runtime::LiveHub.cursor,
+        "env" => redacted_env
       }
     end
 
@@ -161,262 +175,421 @@ module Lyn
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Lyn Studio (Ruby) — Developer Management UI</title>
+        <title>Lyn Studio — Developer Management UI</title>
+        <script>(()=>{try{const t=localStorage.getItem('lyn_studio_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark');document.documentElement.dataset.theme=t;}catch{}})();</script>
         <style>
-          :root{--bg:#141720;--panel:#1c202d;--panel2:#24293a;--code:#10131b;--border:#30374d;--text:#eef1f8;--muted:#9aa3b8;--ruby:#e11d48;--ruby-soft:rgba(225,29,72,.18);--ok:#34d399;--warn:#f59e0b;--err:#fb7185;--info:#60a5fa}
+          :root{--bg:#262626;--panel:#303030;--panel2:#3a3a3a;--code-bg:#1c1c1c;--border:#444444;--border-hover:#5c6385;--th-bg:rgba(255,255,255,.04);--text:#e6e6e6;--muted:#a6a6a6;--group:#8c8c8c;--accent:#8892bf;--accent2:#4f5b93;--accent-text:#c8cff0;--accent-soft:rgba(136,146,191,.2);--accent-border:rgba(136,146,191,.45);--btn-text:#ffffff;--link:#99a7e0;--ok:#34d399;--ok-text:#6ee7b7;--warn:#f59e0b;--warn-text:#fcd34d;--err:#f43f5e;--err-text:#fda4af;--info-text:#93c5fd;--teal-text:#c8cff0;--h1-border:#4f5b93;--tb-bg:#4f5b93;--tb-border:#353d66;--tb-active:#353d66;--tb-text:#eef0fa;--tb-pill-bg:rgba(0,0,0,.22);--tb-pill-border:rgba(255,255,255,.22);--side-bg:#222222;--side-border:#383838;--side-text:#cccccc;--side-muted:#8f8f8f;--side-hover:#2e2e2e;--side-active:#3d4775;--side-active-text:#ffffff;--topbar-h:52px;color-scheme:dark}
+          :root[data-theme="light"]{--bg:#f2f2f2;--panel:#ffffff;--panel2:#e6e8f2;--code-bg:#f7f7f7;--border:#cccccc;--border-hover:#8892bf;--th-bg:#eceef6;--text:#333333;--muted:#666666;--group:#999999;--accent:#4f5b93;--accent2:#8892bf;--accent-text:#364070;--accent-soft:rgba(79,91,147,.12);--accent-border:rgba(79,91,147,.35);--btn-text:#ffffff;--link:#336699;--ok:#059669;--ok-text:#047857;--warn:#d97706;--warn-text:#b45309;--err:#cc2244;--err-text:#b91c1c;--info-text:#336699;--teal-text:#4f5b93;--h1-border:#c4c9df;--tb-bg:#8892bf;--tb-border:#4f5b93;--tb-active:#4f5b93;--tb-text:#ffffff;--tb-pill-bg:rgba(53,61,102,.32);--tb-pill-border:rgba(255,255,255,.28);--side-bg:#333333;--side-border:#444444;--side-text:#d4d4d4;--side-muted:#999999;--side-hover:#404040;--side-active:#4f5b93;--side-active-text:#ffffff;color-scheme:light}
           *{box-sizing:border-box}
-          body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column}
-          .topbar{position:sticky;top:0;z-index:20;height:52px;background:#10131b;border-bottom:3px solid var(--ruby);padding:0 18px;display:flex;align-items:center;justify-content:space-between;gap:14px}
-          .brand{display:flex;align-items:center;gap:10px;font-weight:800;font-size:15px}
-          .pill{background:var(--ruby);color:#fff;padding:2px 8px;border-radius:999px;font:700 11px/1.3 ui-monospace,monospace}
-          .tabs{display:flex;gap:4px;overflow-x:auto}
-          .tab{background:none;border:1px solid transparent;color:var(--muted);padding:7px 12px;border-radius:6px;font:600 13px/1 inherit;cursor:pointer;white-space:nowrap}
-          .tab:hover{color:#fff;background:var(--panel2)}
-          .tab.active{background:var(--ruby-soft);border-color:var(--ruby);color:#fff}
-          .back-link{color:#fda4af;text-decoration:none;font-weight:600;font-size:13px}
-          main{max-width:1180px;width:100%;margin:22px auto;padding:0 18px 48px;flex:1}
-          .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:12px;margin-bottom:20px}
-          .stat{background:var(--panel);border:1px solid var(--border);border-top:3px solid var(--ruby);border-radius:8px;padding:14px}
-          .stat .k{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
-          .stat .v{font-size:24px;font-weight:800;margin-top:4px}
-          .card{background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:16px 18px;margin-bottom:16px}
-          .card h2{margin:0 0 12px;font-size:16px;display:flex;align-items:center;justify-content:space-between;gap:10px}
+          body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Fira Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column;overflow-x:hidden}
+          .topbar{position:sticky;top:0;z-index:30;height:var(--topbar-h);background:var(--tb-bg);border-bottom:4px solid var(--tb-border);display:flex;align-items:stretch;justify-content:space-between;gap:8px;padding:0 14px;color:var(--tb-text);box-shadow:0 2px 6px rgba(0,0,0,.18)}
+          .tb-left,.tb-center,.tb-right{display:flex;align-items:center;gap:6px;min-width:0}
+          .tb-center{align-items:stretch;gap:0;overflow-x:auto;scrollbar-width:none}
+          .tb-center::-webkit-scrollbar{display:none}
+          .tb-right{flex-shrink:0}
+          .tb-brand{display:flex;align-items:center;gap:7px;font-weight:700;font-size:15px;white-space:nowrap;padding-right:6px;color:#ffffff;letter-spacing:-.01em}
+          .php-mark{display:inline-flex;align-items:center;justify-content:center;padding:2px 12px 4px;border-radius:999px;background:#4f5b93;border:2px solid rgba(255,255,255,.8);color:#ffffff;font:italic 800 20px/1.05 ui-sans-serif,system-ui,sans-serif;letter-spacing:-.02em;text-shadow:0 1px 2px rgba(0,0,0,.35)}
+          .icon-btn{background:var(--tb-pill-bg);border:1px solid var(--tb-pill-border);color:#ffffff;width:28px;height:28px;padding:0;line-height:1;border-radius:3px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:13px;flex-shrink:0}
+          .icon-btn:hover{background:rgba(0,0,0,.34)}
+          .top-nav{background:none;border:none;color:var(--tb-text);padding:0 11px;border-radius:0;cursor:pointer;font:500 13px/1 "Fira Sans",ui-sans-serif,system-ui;white-space:nowrap;display:inline-flex;align-items:center;opacity:.92;transition:background .12s,opacity .12s}
+          .top-nav:hover{background:rgba(0,0,0,.14);opacity:1;color:#ffffff}
+          .top-nav.active{background:var(--tb-active);color:#ffffff;opacity:1;box-shadow:inset 0 3px 5px rgba(0,0,0,.22)}
+          .pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:3px;font-size:12px;line-height:1;background:var(--panel2);border:1px solid var(--border);color:var(--text);white-space:nowrap;cursor:pointer;text-decoration:none}
+          .pill:hover{border-color:var(--border-hover)}
+          .topbar .pill{height:28px;padding:0 9px;line-height:1;background:var(--tb-pill-bg);border-color:var(--tb-pill-border);color:#ffffff;font-family:inherit}
+          .topbar .pill:hover{background:rgba(0,0,0,.34);border-color:rgba(255,255,255,.45)}
+          .shell{display:flex;flex:1;min-height:calc(100vh - var(--topbar-h));min-width:0}
+          aside.sidebar{width:228px;background:var(--side-bg);color:var(--side-text);border-right:1px solid var(--side-border);padding:14px 10px;display:flex;flex-direction:column;gap:3px;flex-shrink:0;position:sticky;top:var(--topbar-h);height:calc(100vh - var(--topbar-h));overflow-y:auto;transition:width .15s ease,padding .15s ease}
+          body.sidebar-collapsed aside.sidebar{width:0;padding:0;border-right:none;overflow:hidden}
+          .side-group{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--side-muted);padding:12px 10px 4px;border-bottom:1px dotted rgba(255,255,255,.12);margin-bottom:4px}
+          .side-group:first-child{padding-top:2px}
+          .nav{background:none;border:none;color:var(--side-text);text-align:left;padding:7px 10px;border-radius:3px;cursor:pointer;font:500 13px/1.3 "Fira Sans",ui-sans-serif,system-ui;display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%}
+          .nav:hover{background:var(--side-hover);color:#ffffff}
+          .nav.active{background:var(--side-active);color:var(--side-active-text)}
+          .nav-count{font:600 11px/1 ui-monospace,monospace;padding:2px 6px;border-radius:3px;background:rgba(255,255,255,.1);color:var(--side-text)}
+          .nav.active .nav-count{background:rgba(255,255,255,.22);color:#ffffff}
+          main{flex:1;padding:20px 24px;overflow-x:hidden;min-width:0;max-width:100%}
+          h1{margin:0 0 18px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+          .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px;margin-bottom:20px}
+          .stat{background:var(--panel);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:3px;padding:14px 16px}
+          .stat .label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+          .stat .val{font-size:24px;font-weight:700;margin-top:4px}
+          .card{background:var(--panel);border:1px solid var(--border);border-radius:3px;margin-bottom:18px;overflow-x:auto}
+          .card-head{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--th-bg);font-weight:600;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;gap:10px;flex-wrap:wrap}
           table{width:100%;border-collapse:collapse;font-size:13px}
-          th,td{padding:8px 10px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
-          th{color:var(--muted);font-size:11px;text-transform:uppercase;letter-spacing:.05em}
-          code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
-          code{background:var(--code);border:1px solid var(--border);padding:1px 5px;border-radius:4px;font-size:12px}
-          pre{background:var(--code);border:1px solid var(--border);padding:12px;border-radius:6px;overflow:auto;font-size:12px;margin:10px 0 0;max-height:360px}
-          .badge{display:inline-block;padding:2px 7px;border-radius:4px;font:700 11px ui-monospace,monospace}
-          .b-ok{background:rgba(52,211,153,.16);color:var(--ok)}
-          .b-warn{background:rgba(245,158,11,.16);color:var(--warn)}
-          .b-err{background:rgba(251,113,133,.16);color:var(--err)}
-          .b-info{background:rgba(96,165,250,.16);color:var(--info)}
-          .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-          input,select,textarea{background:var(--code);border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:6px;font:13px ui-monospace,monospace}
-          textarea{width:100%;min-height:84px}
-          button.btn{background:var(--ruby);color:#fff;border:none;padding:8px 14px;border-radius:6px;font:600 13px/1 inherit;cursor:pointer}
-          button.btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
-          a{color:#93c5fd;text-decoration:none}
+          th,td{padding:9px 14px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
+          th{color:var(--muted);font-weight:600;font-size:12px;background:var(--th-bg)}
+          tr:last-child td{border-bottom:none}
+          code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+          pre{margin:0;padding:14px;background:var(--code-bg);overflow:auto;max-height:340px;border-radius:3px;border:1px solid var(--border)}
+          .badge{display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;font-family:ui-monospace,monospace}
+          .b-get{background:rgba(16,185,129,.15);color:var(--ok-text)}
+          .b-post{background:rgba(59,130,246,.16);color:var(--info-text)}
+          .b-err{background:rgba(244,63,94,.18);color:var(--err-text)}
+          .b-warn{background:rgba(245,158,11,.18);color:var(--warn-text)}
+          .b-attr{background:var(--accent-soft);color:var(--teal-text);margin-right:4px}
+          .btn{background:var(--accent);color:var(--btn-text);border:none;padding:7px 13px;border-radius:3px;font:600 12px/1 "Fira Sans",ui-sans-serif,system-ui;cursor:pointer}
+          .btn:hover{filter:brightness(1.08)}
+          .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
+          .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+          input,textarea,select{background:var(--code-bg);border:1px solid var(--border);color:var(--text);border-radius:3px;padding:7px 10px;font:13px ui-monospace,monospace}
+          textarea{width:100%;min-height:84px;resize:vertical}
+          .pad{padding:16px}
+          .muted{color:var(--muted)}
+          a{color:var(--link);text-decoration:none}
           a:hover{text-decoration:underline}
-          .hidden{display:none}
+          @media (max-width: 960px){.tb-center{display:none}}
         </style>
         </head>
         <body>
         <header class="topbar">
-          <div class="brand">
-            <span class="pill">lyn-rails</span>
-            <span>Lyn Studio</span>
+          <div class="tb-left">
+            <button class="icon-btn" id="toggle-sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
+            <div class="tb-brand"><span class="php-mark">lyn</span> Studio</div>
           </div>
-          <nav class="tabs" id="tabs">
-            <button class="tab active" data-tab="overview">Overview</button>
-            <button class="tab" data-tab="routes">Routes &amp; RPC</button>
-            <button class="tab" data-tab="live">Live Hub</button>
-            <button class="tab" data-tab="diagnostics">Components &amp; Check</button>
-            <button class="tab" data-tab="profiler">Request Profiler</button>
+          <nav class="tb-center" aria-label="Primary sections">
+            <button class="top-nav active" data-tab="overview">Overview</button>
+            <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
+            <button class="top-nav" data-tab="live">Live Hub</button>
+            <button class="top-nav" data-tab="profiler">Profiler</button>
+            <button class="top-nav" data-tab="diagnostics">Diagnostics</button>
           </nav>
-          <a class="back-link" href="/">← Back to App</a>
+          <div class="tb-right">
+            <button class="pill" id="tb-ruby" onclick="switchTab('overview','summary')" title="Ruby runtime">Ruby #{RUBY_VERSION}</button>
+            <button class="pill" id="tb-live" onclick="switchTab('live','channels')" title="Live Hub cursor">Live: —</button>
+            <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
+            <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
+            <a class="pill" href="/">App ↗</a>
+          </div>
         </header>
-
-        <main>
-          <section id="tab-overview"></section>
-          <section id="tab-routes" class="hidden"></section>
-          <section id="tab-live" class="hidden"></section>
-          <section id="tab-diagnostics" class="hidden"></section>
-          <section id="tab-profiler" class="hidden"></section>
-        </main>
-
+        <div class="shell">
+          <aside class="sidebar" id="sidebar" aria-label="Section menu"></aside>
+          <main id="studio-main"></main>
+        </div>
         <script>
-        const BASE = #{JSON.generate(base)};
+        const API = #{JSON.generate(base)} + '/api/';
         const RPC_URL = #{JSON.generate(rpc_path)};
+        const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        async function api(path, opts = {}) {
+          const res = await fetch(API + path, {
+            ...opts,
+            headers: { 'X-Lyn-Studio': '1', ...(opts.body ? {'Content-Type':'application/json'} : {}), ...(opts.headers || {}) }
+          });
+          return res.json();
+        }
+
         let activeTab = 'overview';
-        let routesCache = null;
+        let activeSub = null;
 
-        const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-        const getJson = (u) => fetch(BASE + u).then((r) => r.json());
+        function switchTab(tab, sub = null) {
+          activeTab = tab;
+          activeSub = sub;
+          document.querySelectorAll('.top-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+          loadTab(tab, sub);
+        }
+        window.switchTab = switchTab;
 
-        document.getElementById('tabs').addEventListener('click', (e) => {
-          const btn = e.target.closest('.tab');
-          if (!btn) return;
-          activeTab = btn.dataset.tab;
-          document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
-          document.querySelectorAll('main > section').forEach((s) => s.classList.toggle('hidden', s.id !== 'tab-' + activeTab));
-          loadActive();
+        document.querySelectorAll('.top-nav').forEach(btn => {
+          btn.onclick = () => switchTab(btn.dataset.tab, null);
         });
+        document.getElementById('toggle-sidebar').onclick = () => {
+          document.body.classList.toggle('sidebar-collapsed');
+        };
 
-        async function loadOverview() {
-          const d = await getJson('/api/overview');
-          document.getElementById('tab-overview').innerHTML = `
+        function syncThemeBtn() {
+          const isLight = document.documentElement.dataset.theme === 'light';
+          const btn = document.getElementById('toggle-theme');
+          if (!btn) return;
+          btn.textContent = isLight ? '☾' : '☀';
+          btn.title = isLight ? 'Switch to dark theme' : 'Switch to light theme';
+          btn.setAttribute('aria-label', btn.title);
+        }
+        document.getElementById('toggle-theme').onclick = () => {
+          const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+          document.documentElement.dataset.theme = next;
+          try { localStorage.setItem('lyn_studio_theme', next); } catch {}
+          syncThemeBtn();
+        };
+        syncThemeBtn();
+
+        const setSidebar = html => { document.getElementById('sidebar').innerHTML = html; };
+        const setMain = html => { document.getElementById('studio-main').innerHTML = html; };
+
+        async function refreshChrome() {
+          try {
+            const ov = await api('overview');
+            document.getElementById('tb-ruby').textContent = `Ruby ${ov.rubyVersion} · lyn-rails`;
+            document.getElementById('tb-live').textContent = `Live: ${ov.liveChannelsCount} ch · #${ov.liveCursor}`;
+          } catch (_) {}
+        }
+
+        async function loadTab(tab, sub = null) {
+          refreshChrome();
+          if (tab === 'overview') return renderOverview(sub || 'summary');
+          if (tab === 'routes') return renderRoutes(sub || 'pages');
+          if (tab === 'live') return renderLive(sub || 'channels');
+          if (tab === 'profiler') return renderProfiler(sub || 'all');
+          if (tab === 'diagnostics') return renderDiagnostics(sub || 'check');
+        }
+
+        // --- 1. OVERVIEW ---
+        async function renderOverview(sub) {
+          activeSub = sub;
+          const d = await api('overview');
+          const envEntries = Object.entries(d.env || {});
+          setSidebar(`
+            <div class="side-group">Overview</div>
+            <button class="nav ${sub === 'summary' ? 'active' : ''}" onclick="renderOverview('summary')"><span>Health &amp; Summary</span></button>
+            <button class="nav ${sub === 'env' ? 'active' : ''}" onclick="renderOverview('env')"><span>Environment</span><span class="nav-count">${envEntries.length}</span></button>
+            <div class="side-group">Quick Jump</div>
+            <button class="nav" onclick="switchTab('routes','pages')"><span>Pages</span><span class="nav-count">${d.pagesCount}</span></button>
+            <button class="nav" onclick="switchTab('routes','endpoints')"><span>JSON Endpoints</span><span class="nav-count">${d.endpointsCount}</span></button>
+            <button class="nav" onclick="switchTab('routes','rpc')"><span>RPC Playground</span><span class="nav-count">${d.serverFunctionsCount}</span></button>
+            <button class="nav" onclick="switchTab('live','channels')"><span>Live Hub</span><span class="nav-count">${d.liveChannelsCount}</span></button>
+          `);
+
+          if (sub === 'env') {
+            setMain(`
+              <h1>Environment Variables (Redacted)</h1>
+              <div class="card">
+                <div class="card-head"><span>Runtime ENV</span><span>${envEntries.length} entries</span></div>
+                <table>
+                  <thead><tr><th>Key</th><th>Value</th></tr></thead>
+                  <tbody>${envEntries.map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td><code>${esc(v)}</code></td></tr>`).join('') || '<tr><td colspan="2" class="muted">No LYN_ / RAILS_ / RACK_ environment variables set.</td></tr>'}</tbody>
+                </table>
+              </div>
+            `);
+            return;
+          }
+
+          setMain(`
+            <h1>Project Overview <span class="badge b-attr">lyn-rails v${esc(d.version)}</span></h1>
             <div class="grid">
-              <div class="stat"><div class="k">Ruby Version</div><div class="v">${esc(d.rubyVersion)}</div></div>
-              <div class="stat"><div class="k">lyn-rails</div><div class="v">v${esc(d.version)}</div></div>
-              <div class="stat"><div class="k">Pages / Endpoints</div><div class="v">${d.pagesCount} / ${d.endpointsCount}</div></div>
-              <div class="stat"><div class="k">Components (Static / Int.)</div><div class="v">${d.staticComponentsCount} / ${d.interactiveComponentsCount}</div></div>
-              <div class="stat"><div class="k">Server RPCs</div><div class="v">${d.serverFunctionsCount}</div></div>
-              <div class="stat"><div class="k">Live Channels / Cursor</div><div class="v">${d.liveChannelsCount} / #${d.liveCursor}</div></div>
+              <div class="stat"><div class="label">Ruby Runtime</div><div class="val">${esc(d.rubyVersion)}</div></div>
+              <div class="stat"><div class="label">.lynr Files</div><div class="val">${d.filesCount}</div></div>
+              <div class="stat"><div class="label">Components (Static / Int.)</div><div class="val">${d.staticComponentsCount} / ${d.interactiveComponentsCount}</div></div>
+              <div class="stat"><div class="label">Pages / Endpoints</div><div class="val">${d.pagesCount} / ${d.endpointsCount}</div></div>
+              <div class="stat"><div class="label">Server Functions (RPC)</div><div class="val">${d.serverFunctionsCount}</div></div>
+              <div class="stat"><div class="label">Live Channels</div><div class="val">${d.liveChannelsCount}</div></div>
             </div>
             <div class="card">
-              <h2>Project Runtime</h2>
+              <div class="card-head"><span>Runtime Configuration</span><span class="badge ${d.hotReload ? 'b-get' : 'b-warn'}">Hot Reload: ${d.hotReload ? 'ON' : 'OFF'}</span></div>
               <table>
-                <tr><th>Root</th><td><code>${esc(d.root)}</code></td></tr>
-                <tr><th>Navigation</th><td><span class="badge b-info">${esc(d.navigation)}</span></td></tr>
-                <tr><th>Hot Reload</th><td><span class="badge ${d.hotReload ? 'b-ok' : 'b-warn'}">${d.hotReload ? 'ON' : 'OFF'}</span></td></tr>
-                <tr><th>RPC Endpoint</th><td><code>POST ${esc(d.rpcPath)}</code></td></tr>
-                <tr><th>Live SSE / Poll</th><td><code>GET ${esc(d.livePath)}?stream=1</code></td></tr>
+                <tr><th style="width:200px">Project Root</th><td><code>${esc(d.root)}</code></td></tr>
+                <tr><th>Navigation Mode</th><td><span class="badge b-post">${esc(d.navigation)}</span></td></tr>
+                <tr><th>Server RPC Endpoint</th><td><code>POST ${esc(d.rpcPath)}</code></td></tr>
+                <tr><th>Realtime Live Endpoint</th><td><code>GET ${esc(d.livePath)}?stream=1</code></td></tr>
               </table>
-            </div>`;
+            </div>
+          `);
         }
 
-        async function loadRoutes() {
-          const d = await getJson('/api/routes');
-          routesCache = d;
-          const rpcOpts = d.rpcs.map((r) => `<option value="${esc(r.name)}">${esc(r.name)}(${esc(r.params.map((p) => p.name).join(', '))})</option>`).join('');
-          document.getElementById('tab-routes').innerHTML = `
-            <div class="card">
-              <h2>RPC Playground</h2>
-              <div class="row" style="margin-bottom:8px">
-                <select id="rpc-fn" style="flex:1;min-width:220px">${rpcOpts || '<option value="">No RPCs</option>'}</select>
-                <button class="btn" id="rpc-run">Invoke RPC</button>
+        // --- 2. ROUTES & RPC ---
+        async function renderRoutes(sub) {
+          activeSub = sub;
+          const d = await api('routes');
+          setSidebar(`
+            <div class="side-group">Routes &amp; RPC</div>
+            <button class="nav ${sub === 'pages' ? 'active' : ''}" onclick="renderRoutes('pages')"><span>Pages</span><span class="nav-count">${d.pages.length}</span></button>
+            <button class="nav ${sub === 'endpoints' ? 'active' : ''}" onclick="renderRoutes('endpoints')"><span>JSON Endpoints</span><span class="nav-count">${d.endpoints.length}</span></button>
+            <button class="nav ${sub === 'rpc' ? 'active' : ''}" onclick="renderRoutes('rpc')"><span>RPC Playground</span><span class="nav-count">${d.rpcs.length}</span></button>
+          `);
+
+          if (sub === 'rpc') {
+            const opts = d.rpcs.map(r => `<option value="${esc(r.name)}">${esc(r.name)}(${esc(r.params.map(p => p.name).join(', '))})</option>`).join('');
+            setMain(`
+              <h1>RPC Playground</h1>
+              <div class="card">
+                <div class="card-head"><span>Invoke Ruby Server Function</span><code>POST ${esc(RPC_URL)}</code></div>
+                <div class="pad">
+                  <div class="row" style="margin-bottom:10px">
+                    <select id="rpc-fn" style="flex:1;min-width:240px">${opts || '<option value="">No RPCs registered</option>'}</select>
+                    <button class="btn" id="rpc-run">Run RPC</button>
+                  </div>
+                  <label class="muted" style="display:block;margin-bottom:4px;font-size:12px">Arguments (JSON array)</label>
+                  <textarea id="rpc-args">[]</textarea>
+                  <pre id="rpc-out" style="margin-top:12px">Select a server function and click Run RPC.</pre>
+                </div>
               </div>
-              <textarea id="rpc-args" placeholder="JSON array of arguments, e.g. []">[]</textarea>
-              <pre id="rpc-out">Select a server function and click Invoke RPC.</pre>
-            </div>
+              <div class="card">
+                <div class="card-head"><span>Registered Server Functions</span><span>${d.rpcs.length}</span></div>
+                <table>
+                  <thead><tr><th>Function</th><th>Parameters</th><th>Guards</th><th>Source</th></tr></thead>
+                  <tbody>${d.rpcs.map(r => `<tr>
+                    <td><code>${esc(r.name)}()</code></td>
+                    <td><code>${esc(r.params.map(p => p.name).join(', ') || '—')}</code></td>
+                    <td>${r.auth ? `<span class="badge b-warn">auth: ${esc(r.auth)}</span> ` : ''}${r.rateLimit ? `<span class="badge b-attr">${esc(r.rateLimit)}</span>` : (!r.auth ? '<span class="muted">public</span>' : '')}</td>
+                    <td><code>${esc(r.file)}:${r.line}</code></td>
+                  </tr>`).join('') || '<tr><td colspan="4" class="muted">No server functions registered.</td></tr>'}</tbody>
+                </table>
+              </div>
+            `);
+            document.getElementById('rpc-run').onclick = async () => {
+              const fn = document.getElementById('rpc-fn').value;
+              const out = document.getElementById('rpc-out');
+              if (!fn) return;
+              let args;
+              try { args = JSON.parse(document.getElementById('rpc-args').value || '[]'); }
+              catch (err) { out.textContent = 'Invalid JSON args: ' + err.message; return; }
+              const t0 = performance.now();
+              const res = await fetch(RPC_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' },
+                body: JSON.stringify({ fn, args })
+              });
+              const ms = (performance.now() - t0).toFixed(1);
+              const text = await res.text();
+              try { out.textContent = `HTTP ${res.status} (${ms} ms)\\n` + JSON.stringify(JSON.parse(text), null, 2); }
+              catch { out.textContent = `HTTP ${res.status} (${ms} ms)\\n` + text; }
+            };
+            return;
+          }
+
+          if (sub === 'endpoints') {
+            setMain(`
+              <h1>JSON &amp; Multipart Endpoints</h1>
+              <div class="card">
+                <div class="card-head"><span>Registered Endpoints</span><span>${d.endpoints.length}</span></div>
+                <table>
+                  <thead><tr><th>Methods</th><th>Path</th><th>Handler</th><th>Auth</th><th>Source</th></tr></thead>
+                  <tbody>${d.endpoints.map(e => `<tr>
+                    <td>${e.methods.map(m => `<span class="badge ${m === 'GET' ? 'b-get' : 'b-post'}">${esc(m)}</span>`).join(' ')}</td>
+                    <td><code>${esc(e.pattern)}</code></td>
+                    <td><code>${esc(e.fn)}()</code></td>
+                    <td>${e.auth ? `<span class="badge b-warn">${esc(e.auth)}</span>` : '<span class="badge b-get">public</span>'}</td>
+                    <td><code>${esc(e.file)}:${e.line}</code></td>
+                  </tr>`).join('') || '<tr><td colspan="5" class="muted">No endpoints defined.</td></tr>'}</tbody>
+                </table>
+              </div>
+            `);
+            return;
+          }
+
+          setMain(`
+            <h1>.lynr Pages</h1>
             <div class="card">
-              <h2>.lynr Pages (${d.pages.length})</h2>
+              <div class="card-head"><span>File-Based &amp; Route Pages</span><span>${d.pages.length}</span></div>
               <table>
-                <thead><tr><th>Path</th><th>Component</th><th>Mode</th><th>Source</th></tr></thead>
-                <tbody>
-                  ${d.pages.map((p) => `<tr><td><a href="${esc(p.pattern)}"><code>GET ${esc(p.pattern)}</code></a></td><td><code>${esc(p.component)}</code></td><td><span class="badge ${p.interactive ? 'b-info' : 'b-ok'}">${p.interactive ? 'Interactive' : 'Static (0 JS)'}</span></td><td><code>${esc(p.file)}:${p.line}</code></td></tr>`).join('')}
-                </tbody>
+                <thead><tr><th>Path</th><th>Component</th><th>JS Footprint</th><th>Source</th></tr></thead>
+                <tbody>${d.pages.map(p => `<tr>
+                  <td><a href="${esc(p.pattern)}"><code>GET ${esc(p.pattern)}</code></a></td>
+                  <td><code>&lt;${esc(p.component)} /&gt;</code></td>
+                  <td><span class="badge ${p.interactive ? 'b-post' : 'b-get'}">${p.interactive ? 'Interactive Island' : 'Static (0 B JS)'}</span></td>
+                  <td><code>${esc(p.file)}:${p.line}</code></td>
+                </tr>`).join('') || '<tr><td colspan="4" class="muted">No pages discovered.</td></tr>'}</tbody>
               </table>
             </div>
-            <div class="card">
-              <h2>JSON / Multipart Endpoints (${d.endpoints.length})</h2>
-              <table>
-                <thead><tr><th>Route</th><th>Function</th><th>Auth</th><th>Source</th></tr></thead>
-                <tbody>
-                  ${d.endpoints.map((e) => `<tr><td><code>${esc(e.methods.join('|'))} ${esc(e.pattern)}</code></td><td><code>${esc(e.fn)}()</code></td><td>${e.auth ? `<span class="badge b-warn">${esc(e.auth)}</span>` : '<span class="badge b-ok">public</span>'}</td><td><code>${esc(e.file)}:${e.line}</code></td></tr>`).join('')}
-                </tbody>
-              </table>
-            </div>`;
-          document.getElementById('rpc-run').onclick = async () => {
-            const fn = document.getElementById('rpc-fn').value;
-            const out = document.getElementById('rpc-out');
-            if (!fn) return;
-            let args;
-            try { args = JSON.parse(document.getElementById('rpc-args').value || '[]'); }
-            catch (err) { out.textContent = 'Invalid JSON args: ' + err.message; return; }
-            const t0 = performance.now();
-            const res = await fetch(RPC_URL, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' },
-              body: JSON.stringify({ fn, args })
-            });
-            const ms = (performance.now() - t0).toFixed(1);
-            const text = await res.text();
-            try { out.textContent = `HTTP ${res.status} (${ms} ms)\\n` + JSON.stringify(JSON.parse(text), null, 2); }
-            catch { out.textContent = `HTTP ${res.status} (${ms} ms)\\n` + text; }
-          };
+          `);
         }
 
-        async function loadLive() {
-          const d = await getJson('/api/live');
-          document.getElementById('tab-live').innerHTML = `
+        // --- 3. LIVE HUB ---
+        async function renderLive(sub) {
+          activeSub = sub;
+          const d = await api('live');
+          setSidebar(`
+            <div class="side-group">Realtime Live Hub</div>
+            <button class="nav ${sub === 'channels' ? 'active' : ''}" onclick="renderLive('channels')"><span>Channels &amp; Broadcast</span><span class="nav-count">${d.channels.length}</span></button>
+            <button class="nav ${sub === 'events' ? 'active' : ''}" onclick="renderLive('events')"><span>Recent Events</span><span class="nav-count">${d.events.length}</span></button>
+          `);
+
+          setMain(`
+            <h1>Realtime Live Hub <span class="badge b-attr">Cursor #${d.cursor}</span></h1>
             <div class="card">
-              <h2>Broadcast Live Event <span class="badge b-info">Cursor #${d.cursor}</span></h2>
-              <div class="row">
-                <input id="live-ch" value="${esc(d.channels[0] || 'tasks')}" placeholder="channel" />
-                <input id="live-pl" value='{"ping":true}' placeholder='JSON payload' style="flex:1;min-width:200px" />
-                <button class="btn" id="live-send">Notify Channel</button>
-                <button class="btn sec" id="live-refresh">↻ Refresh</button>
+              <div class="card-head"><span>Broadcast Test Notification</span><span>SSE &amp; Poll</span></div>
+              <div class="pad">
+                <div class="row">
+                  <input id="live-ch" value="${esc(d.channels[0] || 'tasks')}" placeholder="channel" />
+                  <input id="live-pl" value='{"ping":true}' placeholder="JSON payload" style="flex:1;min-width:220px" />
+                  <button class="btn" id="live-send">Notify Channel</button>
+                </div>
+                <p class="muted" style="margin:10px 0 0">Authorized channels: ${d.channels.map(c => `<span class="badge b-attr">${esc(c)}</span>`).join(' ') || '<em>none registered</em>'}</p>
               </div>
-              <p style="color:var(--muted);margin:10px 0 0">Authorized channels: ${d.channels.map((c) => `<code>${esc(c)}</code>`).join(' ') || '<em>none registered</em>'}</p>
             </div>
             <div class="card">
-              <h2>Recent Events (${d.events.length})</h2>
+              <div class="card-head"><span>Recent Events</span><span>${d.events.length}</span></div>
               <table>
                 <thead><tr><th>ID</th><th>Channel</th><th>Payload</th></tr></thead>
-                <tbody>
-                  ${d.events.map((e) => `<tr><td>#${e.id}</td><td><code>${esc(e.channel)}</code></td><td><code>${esc(JSON.stringify(e.payload))}</code></td></tr>`).join('') || '<tr><td colspan="3" style="color:var(--muted)">No live events yet.</td></tr>'}
-                </tbody>
+                <tbody>${d.events.map(e => `<tr><td><code>#${e.id}</code></td><td><code>${esc(e.channel)}</code></td><td><code>${esc(JSON.stringify(e.payload))}</code></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No live events published yet.</td></tr>'}</tbody>
               </table>
-            </div>`;
-          document.getElementById('live-refresh').onclick = loadLive;
+            </div>
+          `);
           document.getElementById('live-send').onclick = async () => {
             const channel = document.getElementById('live-ch').value;
             let payload = null;
             try { payload = JSON.parse(document.getElementById('live-pl').value || 'null'); } catch {}
-            await fetch(BASE + '/api/live/notify', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ channel, payload })
-            });
-            loadLive();
+            await api('live/notify', { method: 'POST', body: JSON.stringify({ channel, payload }) });
+            renderLive(sub);
           };
         }
 
-        async function loadDiagnostics() {
-          const d = await getJson('/api/diagnostics');
-          document.getElementById('tab-diagnostics').innerHTML = `
+        // --- 4. PROFILER ---
+        async function renderProfiler(sub) {
+          activeSub = sub;
+          const d = await api('profiler');
+          const entries = d.entries || [];
+          const filtered = sub === 'errors' ? entries.filter(e => e.status >= 400) : entries;
+          setSidebar(`
+            <div class="side-group">Request Profiler</div>
+            <button class="nav ${sub === 'all' ? 'active' : ''}" onclick="renderProfiler('all')"><span>All Requests</span><span class="nav-count">${entries.length}</span></button>
+            <button class="nav ${sub === 'errors' ? 'active' : ''}" onclick="renderProfiler('errors')"><span>Errors (4xx/5xx)</span><span class="nav-count">${entries.filter(e => e.status >= 400).length}</span></button>
+          `);
+          setMain(`
+            <h1>Request Profiler <button class="btn sec" id="prof-clear">Clear Log</button></h1>
             <div class="card">
-              <h2>Compiler Diagnostics <span class="badge ${d.ok ? 'b-ok' : 'b-err'}">${d.ok ? '0 PROBLEMS' : d.errors.length + ' ERROR(S)'}</span></h2>
-              ${d.errors.length ? `<pre>${esc(d.errors.map((e) => `${e.file}:${e.line}:${e.col}: ${e.message}`).join('\\n'))}</pre>` : '<p style="color:var(--ok);margin:0">All .lynr files compiled cleanly via Ruby Prism.</p>'}
-            </div>
-            <div class="card">
-              <h2>Compiled .lynr Files &amp; Tree-Shaking (${d.files.length})</h2>
-              <table>
-                <thead><tr><th>File</th><th>Components</th><th>JS Size</th><th>Modules</th><th>rb Helpers</th></tr></thead>
-                <tbody>
-                  ${d.files.map((f) => `<tr>
-                    <td><code>${esc(f.file)}</code></td>
-                    <td>${f.components.map((c) => `<span class="badge ${c.interactive ? 'b-info' : 'b-ok'}">${esc(c.name)}</span>`).join(' ') || '<span style="color:var(--muted)">endpoints/helpers</span>'}</td>
-                    <td><code>${f.jsBytes} B</code></td>
-                    <td>${f.modules.map((m) => `<code>${esc(m)}</code>`).join(' ') || '—'}</td>
-                    <td>${f.rbHelpers.map((h) => `<code>${esc(h)}</code>`).join(' ') || '—'}</td>
-                  </tr>`).join('')}
-                </tbody>
-              </table>
-            </div>`;
-        }
-
-        async function loadProfiler() {
-          const d = await getJson('/api/profiler');
-          document.getElementById('tab-profiler').innerHTML = `
-            <div class="card">
-              <h2>Live Request Profiler (${d.entries.length})
-                <span class="row">
-                  <button class="btn sec" id="prof-refresh">↻ Refresh</button>
-                  <button class="btn sec" id="prof-clear">Clear</button>
-                </span>
-              </h2>
+              <div class="card-head"><span>Recent HTTP &amp; RPC Requests</span><span>${filtered.length}</span></div>
               <table>
                 <thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Duration</th></tr></thead>
-                <tbody>
-                  ${d.entries.map((e) => `<tr>
-                    <td><code>${esc(e.time)}</code></td>
-                    <td><code>${esc(e.method)}</code></td>
-                    <td><code>${esc(e.path)}</code></td>
-                    <td><span class="badge ${e.status < 300 ? 'b-ok' : e.status < 400 ? 'b-info' : 'b-err'}">${e.status}</span></td>
-                    <td><code>${e.durationMs} ms</code></td>
-                  </tr>`).join('') || '<tr><td colspan="5" style="color:var(--muted)">No requests recorded yet.</td></tr>'}
-                </tbody>
+                <tbody>${filtered.map(e => `<tr>
+                  <td><code>${esc(e.time)}</code></td>
+                  <td><span class="badge ${e.method === 'GET' ? 'b-get' : 'b-post'}">${esc(e.method)}</span></td>
+                  <td><code>${esc(e.path)}</code></td>
+                  <td><span class="badge ${e.status < 300 ? 'b-get' : e.status < 400 ? 'b-post' : 'b-err'}">${e.status}</span></td>
+                  <td><code>${e.durationMs} ms</code></td>
+                </tr>`).join('') || '<tr><td colspan="5" class="muted">No matching requests recorded yet.</td></tr>'}</tbody>
               </table>
-            </div>`;
-          document.getElementById('prof-refresh').onclick = loadProfiler;
+            </div>
+          `);
           document.getElementById('prof-clear').onclick = async () => {
-            await fetch(BASE + '/api/profiler/clear', { method: 'POST' });
-            loadProfiler();
+            await api('profiler/clear', { method: 'POST' });
+            renderProfiler(sub);
           };
         }
 
-        function loadActive() {
-          if (activeTab === 'overview') loadOverview();
-          else if (activeTab === 'routes') loadRoutes();
-          else if (activeTab === 'live') loadLive();
-          else if (activeTab === 'diagnostics') loadDiagnostics();
-          else if (activeTab === 'profiler') loadProfiler();
+        // --- 5. DIAGNOSTICS ---
+        async function renderDiagnostics(sub) {
+          activeSub = sub;
+          const d = await api('diagnostics');
+          setSidebar(`
+            <div class="side-group">Diagnostics &amp; Bundles</div>
+            <button class="nav ${sub === 'check' ? 'active' : ''}" onclick="renderDiagnostics('check')"><span>lynr check</span><span class="nav-count">${d.errors.length}</span></button>
+            <button class="nav ${sub === 'files' ? 'active' : ''}" onclick="renderDiagnostics('files')"><span>Compiled .lynr Files</span><span class="nav-count">${d.files.length}</span></button>
+          `);
+
+          setMain(`
+            <h1>Compiler Diagnostics <span class="badge ${d.ok ? 'b-get' : 'b-err'}">${d.ok ? '0 PROBLEMS' : d.errors.length + ' ERROR(S)'}</span></h1>
+            <div class="card">
+              <div class="card-head"><span>Prism &amp; JSX Check</span><span>${d.ok ? 'PASS' : 'FAIL'}</span></div>
+              <div class="pad">
+                ${d.errors.length ? `<pre>${esc(d.errors.map(e => `${e.file}:${e.line}:${e.col}: ${e.message}`).join('\\n'))}</pre>` : '<span class="badge b-get">OK</span> All .lynr templates compiled cleanly via Ruby Prism.'}
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-head"><span>Compiled .lynr Files &amp; Tree-Shaken JS</span><span>${d.files.length} files</span></div>
+              <table>
+                <thead><tr><th>File</th><th>Components</th><th>Emitted JS</th><th>Modules</th><th>rb Helpers</th></tr></thead>
+                <tbody>${d.files.map(f => `<tr>
+                  <td><code>${esc(f.file)}</code></td>
+                  <td>${f.components.map(c => `<span class="badge ${c.interactive ? 'b-post' : 'b-get'}">${esc(c.name)}</span>`).join(' ') || '<span class="muted">endpoints/helpers</span>'}</td>
+                  <td><code>${f.jsBytes} B</code></td>
+                  <td>${f.modules.map(m => `<span class="badge b-attr">${esc(m)}</span>`).join('') || '<span class="muted">—</span>'}</td>
+                  <td>${f.rbHelpers.map(h => `<code>${esc(h)}</code>`).join(' ') || '<span class="muted">—</span>'}</td>
+                </tr>`).join('')}</tbody>
+              </table>
+            </div>
+          `);
         }
-        loadActive();
+
+        loadTab('overview', 'summary');
         </script>
         </body>
         </html>
