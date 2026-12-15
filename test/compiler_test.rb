@@ -138,4 +138,28 @@ class CompilerTest < Minitest::Test
     refute_match(/\bgroup_by\b/, bundle)
     assert_valid_js("var __pe = { php: {} }; #{bundle}")
   end
+
+  def test_heredocs_and_html_entities_compile_cleanly
+    src = <<~'LYNR'
+      def CodeCard
+        sample = <<~'RUBY'
+          puts "hi"
+        RUBY
+        return (
+          <section>
+            <p>A &amp; B &lt;code&gt;</p>
+            <pre>{sample}</pre>
+          </section>
+        )
+      end
+    LYNR
+
+    cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "code_card.lynr")
+    Object.class_eval(cf.ruby_code, cf.file, 1)
+    mod = Lyn::Compiled.const_get(cf.module_name.sub(/\ALyn::Compiled::/, ""))
+    html = mod.CodeCard.to_s
+    assert_includes html, "A &amp; B &lt;code&gt;"
+    refute_includes html, "&amp;amp;"
+    assert_includes html, "puts &quot;hi&quot;"
+  end
 end

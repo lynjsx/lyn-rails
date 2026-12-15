@@ -53,7 +53,20 @@ module Lyn
 
       def slice_node(node)
         return "" unless node
-        @ruby_src.byteslice(node.location.start_offset, node.location.length)
+        start_off = node.location.start_offset
+        end_off = max_end_offset(node)
+        @ruby_src.byteslice(start_off, end_off - start_off)
+      end
+
+      def max_end_offset(node)
+        best = node.location.end_offset
+        walk_prism(node) do |n|
+          best = n.location.end_offset if n.location.end_offset > best
+          if n.respond_to?(:closing_loc) && n.closing_loc && n.closing_loc.end_offset > best
+            best = n.closing_loc.end_offset
+          end
+        end
+        best
       end
 
       def emit_function(fn)
@@ -516,7 +529,7 @@ module Lyn
       end
 
       def escape_static_text(s)
-        s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
+        s.gsub(/&(?!#?[A-Za-z0-9]+;)/, "&amp;").gsub("<", "&lt;").gsub(">", "&gt;")
       end
 
       def escape_attr(s)
