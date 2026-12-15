@@ -1,40 +1,93 @@
-# Getting Started with Lyn Rails (`.lynr`)
+# Getting Started, Config & `.env`
 
-**`lyn-rails`** brings the LynJSX programming model to Ruby 3.3+ / 4.0+ and Ruby on Rails — **zero runtime gem dependencies** and **no Node.js build step**.
-
-Write reactive UI components as plain Ruby methods with inline JSX (`.lynr`) compiled by Ruby's built-in **Prism** parser. Static components ship **0 bytes of JavaScript**; interactive components compile only the Ruby methods they call into a tiny tree-shaken runtime; and calling a Ruby server function from an event handler runs over CSRF-protected RPC automatically with **zero `async`/`await`**.
-
----
+Lyn Rails compiles inline JSX inside Ruby 3.3+ / 4.0+ (`.lynr` files) using Ruby's built-in **Prism** parser—requiring **0 external gems** and **no Node.js**.
 
 ## Requirements
 
-- **Ruby 3.3+ or 4.0+** (uses Ruby's built-in `Prism` parser, `JSON`, `Socket`, `Digest`, `OpenSSL`, `URI`)
-- **Zero runtime gem dependencies** (no Webpack, Vite, esbuild, or Node.js required)
-- Optional: **Ruby on Rails 7.1 / 7.2 / 8.0+** (auto-detected via `Rails::Railtie`)
+- Ruby **3.3+** or **4.0+** (ships with Prism in stdlib)
+- Zero external runtime gem dependencies
+- Optional: Ruby on Rails 7.1+ / 8.0+ when embedding inside Rails
 
----
+## Installation
 
-## Quickstart (Standalone Mode)
+Add to your `Gemfile` or install directly:
 
-```bash
-# Install the gem
-gem install lyn-rails
-
-# Scaffold a new .lynr app
-lynr new my_app
-
-# Check all .lynr files for syntax/JSX/compile errors
-lynr check my_app
-
-# Start the zero-dependency dev server + Lyn Studio (/_lyn/studio)
-lynr serve my_app --port 8080
+```ruby
+gem "lyn-rails", "~> 0.2"
 ```
 
-Open `http://127.0.0.1:8080/` to see your app and `http://127.0.0.1:8080/_lyn/studio` for **Lyn Studio**.
+```bash
+gem install lyn-rails
+lynr version
+# lyn-rails 0.2.0 (Ruby 3.4.3)
+```
 
----
+## Scaffold & Run a Standalone App
 
-## Project Layout (`lyn.json`)
+```bash
+lynr new my_app
+cd my_app
+lynr serve --port 8080
+```
+
+Open:
+- App: `http://127.0.0.1:8080/`
+- Lyn Studio: `http://127.0.0.1:8080/_lyn/studio`
+
+## Environment Variables & `.env`
+
+Load `.env` files in `bootstrap.rb` (or `config/initializers/lyn.rb`) with `Lyn::Env` — zero `dotenv` gem required:
+
+```ruby
+# bootstrap.rb
+Lyn::Env.load(File.expand_path(".env", __dir__))
+
+PORT      = Lyn::Env.int("PORT", 8080)
+DEBUG     = Lyn::Env.bool("LYN_DEBUG", false)
+SECRET    = Lyn::Env.require!("LYN_APP_SECRET")
+DB_PATH   = Lyn::Env.get("DB_PATH", "storage/app.sqlite3")
+```
+
+Example `.env`:
+
+```dotenv
+APP_ENV=development
+PORT=8080
+LYN_APP_SECRET=replace-with-64-char-random-hex
+DB_PATH=storage/app.sqlite3
+REDIS_HOST=127.0.0.1
+REDIS_PORT=6379
+S3_BUCKET=my-assets
+S3_REGION=auto
+S3_ENDPOINT=https://account-id.r2.cloudflarestorage.com
+S3_ACCESS_KEY=your-access-key
+S3_SECRET_KEY=your-secret-key
+```
+
+> **Security**: Never commit `.env` to Git. Keys matching `SECRET`, `TOKEN`, `PASSWORD`, `KEY`, `AUTH`, `DSN`, or `DATABASE_URL` are automatically redacted inside **Lyn Studio → Overview → Environment**.
+
+## Project Structure
+
+```text
+my_app/
+├── .env                  # Local environment variables (gitignored)
+├── lyn.json              # App config (sources, pages, navigation, public)
+├── bootstrap.rb          # Startup hook (Env, Db, Cache, Queue jobs, Schedule)
+├── public/
+│   └── style.css         # Static assets served directly
+└── ui/
+    ├── api/
+    │   └── endpoints.lynr
+    ├── components/
+    │   └── badges.lynr
+    └── pages/
+        ├── layout.lynr   # Persistent SPA shell (<lyn-slot>)
+        ├── index.lynr    # GET /
+        ├── about.lynr    # GET /about
+        └── users/[id].lynr
+```
+
+## `lyn.json` Reference
 
 ```json
 {
@@ -42,69 +95,7 @@ Open `http://127.0.0.1:8080/` to see your app and `http://127.0.0.1:8080/_lyn/st
   "pages": "ui/pages",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.rb",
-  "public": "public"
+  "public": "public",
+  "studio": true
 }
 ```
-
-| Directory / File | Purpose |
-| --- | --- |
-| `ui/pages/layout.lynr` | Shared layout wrapping every page in `ui/pages/` (`def Layout(children:)`) |
-| `ui/pages/index.lynr` | Home page at `/` (`def Index`) |
-| `ui/pages/about.lynr` | Automatic route `/about` (`def About`) |
-| `ui/pages/not_found.lynr` | Custom HTTP 404 page (`def NotFound`) |
-| `ui/api/endpoints.lynr` | JSON & multipart HTTP endpoints (`route "/api/..."`) |
-| `bootstrap.rb` | Startup code (database, `Lyn::Live.channel(...)`, `Lyn::Runtime::ContextStore.define(...)`) |
-| `public/` | Static assets (`style.css`, favicons, images) |
-
----
-
-## Your First `.lynr` Page
-
-```ruby
-# ui/pages/index.lynr
-
-# Lowercase method called from a handler -> typed Server Function (RPC)
-def greet_server(name)
-  clean = name.to_s.strip
-  clean = "Rubyist" if clean.empty?
-  "Hello #{clean} from Ruby #{RUBY_VERSION}!"
-end
-
-# Pure Ruby helper used in markup -> compiled automatically to JS
-def plural(n, word)
-  n == 1 ? "1 #{word}" : "#{n} #{word}s"
-end
-
-# Capitalized method -> Lyn Component (in ui/pages/ = Page)
-def Index
-  Page.title("Hello — lyn-rails")
-  count = state(0)
-  name = state("Rails Dev")
-  reply = state("")
-
-  return (
-    <section class="card">
-      <h1>{plural(count, "click")}</h1>
-      <button onClick={-> { count += 1 }}>+1</button>
-      <input value={name} onInput={->(e) { name = e.target.value }} />
-      <button onClick={-> { reply = greet_server(name) }}>Call Ruby Server</button>
-      {reply != "" ? <p>{reply}</p> : nil}
-    </section>
-  )
-end
-```
-
----
-
-## Running Behind Rack / Puma / Falcon
-
-`Lyn::Http::App` is a standard Rack callable (`call(env) -> [status, headers, body]`):
-
-```ruby
-# config.ru
-require "lyn_rails"
-run Lyn::Http::App.from_config(__dir__)
-```
-
-See [Ruby on Rails Integration](rails-integration.md) to drop `.lynr` components straight into an existing Rails app.

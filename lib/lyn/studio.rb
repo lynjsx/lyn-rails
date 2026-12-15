@@ -45,6 +45,8 @@ module Lyn
       when ["POST", "/api/profiler/clear"]
         @profiler.clear!
         Http::Response.json({ "ok" => true })
+      when ["GET", "/api/queue"]
+        Http::Response.json(defined?(Lyn::Queue) ? Lyn::Queue.stats : { "queued" => 0, "running" => 0, "completed" => 0, "failed" => 0, "recent" => [] })
       else
         Http::Response.json({ "ok" => false, "error" => "Studio endpoint not found" }, status: 404)
       end
@@ -251,6 +253,7 @@ module Lyn
             <button class="top-nav active" data-tab="overview">Overview</button>
             <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
             <button class="top-nav" data-tab="live">Live Hub</button>
+            <button class="top-nav" data-tab="queue">Jobs &amp; Queue</button>
             <button class="top-nav" data-tab="profiler">Profiler</button>
             <button class="top-nav" data-tab="diagnostics">Diagnostics</button>
           </nav>
@@ -328,6 +331,7 @@ module Lyn
           if (tab === 'overview') return renderOverview(sub || 'summary');
           if (tab === 'routes') return renderRoutes(sub || 'pages');
           if (tab === 'live') return renderLive(sub || 'channels');
+          if (tab === 'queue') return renderQueue(sub || 'all');
           if (tab === 'profiler') return renderProfiler(sub || 'all');
           if (tab === 'diagnostics') return renderDiagnostics(sub || 'check');
         }
@@ -520,6 +524,41 @@ module Lyn
             await api('live/notify', { method: 'POST', body: JSON.stringify({ channel, payload }) });
             renderLive(sub);
           };
+        }
+
+        // --- 3b. QUEUE & JOBS ---
+        async function renderQueue(sub) {
+          activeSub = sub;
+          const d = await api('queue');
+          const jobs = d.recent || [];
+          const filtered = sub === 'failed' ? jobs.filter(j => j.status === 'failed') : jobs;
+          setSidebar(`
+            <div class="side-group">Durable Job Queue</div>
+            <button class="nav ${sub === 'all' ? 'active' : ''}" onclick="renderQueue('all')"><span>Recent Jobs</span><span class="nav-count">${jobs.length}</span></button>
+            <button class="nav ${sub === 'failed' ? 'active' : ''}" onclick="renderQueue('failed')"><span>Failed</span><span class="nav-count">${d.failed || 0}</span></button>
+          `);
+          setMain(`
+            <h1>Durable Job Queue</h1>
+            <div class="grid">
+              <div class="stat"><div class="label">Queued</div><div class="val">${d.queued || 0}</div></div>
+              <div class="stat"><div class="label">Running</div><div class="val">${d.running || 0}</div></div>
+              <div class="stat"><div class="label">Completed</div><div class="val">${d.completed || 0}</div></div>
+              <div class="stat"><div class="label">Failed</div><div class="val">${d.failed || 0}</div></div>
+            </div>
+            <div class="card">
+              <div class="card-head"><span>Jobs &amp; Live Progress</span><span>${filtered.length}</span></div>
+              <table>
+                <thead><tr><th>ID</th><th>Job</th><th>Status</th><th>Progress</th><th>Message</th></tr></thead>
+                <tbody>${filtered.map(j => `<tr>
+                  <td><code>${esc(j.id)}</code></td>
+                  <td><code>${esc(j.name)}</code></td>
+                  <td><span class="badge ${j.status === 'completed' ? 'b-get' : j.status === 'failed' ? 'b-err' : 'b-post'}">${esc(j.status)}</span></td>
+                  <td><code>${j.percent || 0}%</code></td>
+                  <td>${esc(j.message || j.error || '—')}</td>
+                </tr>`).join('') || '<tr><td colspan="5" class="muted">No background jobs dispatched yet.</td></tr>'}</tbody>
+              </table>
+            </div>
+          `);
         }
 
         // --- 4. PROFILER ---

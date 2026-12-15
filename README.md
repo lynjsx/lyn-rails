@@ -1,121 +1,72 @@
-# lyn-rails
+# Lyn Rails (`.lynr`)
 
-**Reclaiming Old Glory of Ruby & Rails.** Part of the [**LynJSX**](https://lynjsx.com) ecosystem — a zero-dependency Ruby gem (Ruby 3.3+ / 4.0+ with built-in **Prism**) for reactive **`.lynr`** components — JSX-in-Ruby compiled to fast server-rendered HTML + minimal tree-shaken JavaScript, with **no Node.js required** and **zero `async`/`await`**.
+> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.2.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
 
-- **Umbrella Portal**: https://lynjsx.com
-- **Lyn Rails Docs & Live Demo**: https://lynjsx.com/rails · https://lynjsx.com/rails/docs · https://lynjsx.com/rails/demo
-- **Lyn PHP**: https://lynjsx.com/php · https://lynphp.com
-
-Works seamlessly **inside Ruby on Rails** (`Railtie`, ActionView `<%= lyn(...) %>`, `render_lyn`, ActiveRecord `LiveModel`, CSRF integration) **and standalone** via Rack or the built-in pure-Ruby dev server (`lynr serve`).
+Write server-rendered HTML, reactive browser islands, HTML5 Drag-and-Drop, realtime `live()` subscriptions, durable job queues with live progress, SQLite/ActiveRecord queries, S3/R2 uploads, and component HTML emails **directly in modern Ruby 3.3+ / 4.0+** — compiled natively with Ruby's built-in **Prism** parser, with **0 external gem dependencies** and **0 bytes of JS** on static pages.
 
 ```ruby
-# app/views/lyn/counter.lynr (or ui/pages/index.lynr)
-
-# Lowercase method called from a handler = Server Function (CSRF-protected RPC, zero async/await!)
+# ui/pages/index.lynr
 def save_note(text)
-  clean = validate({ text: text }, text: "required|min:2|max:120")["text"]
-  "Saved '#{clean}' at #{Time.now.strftime('%H:%M:%S')}"
+  clean = validate({ text: text }, { text: "required|min:2|max:140" })
+  Note.create(body: clean["text"])
 end
 
-# Pure Ruby helper used in markup = compiled automatically to tiny browser JS!
-def pluralize_word(n, word)
-  n == 1 ? "1 #{word}" : "#{n} #{word}s"
-end
-
-# Capitalized method = Component
-def Notes(initial: 0)
-  count = state(initial)
-  text = state("")
-  status = state("")
-  double = count * 2
-
-  Page.title("Notes (#{count})")
+def Notes
+  notes = live("notes", Note.all)
+  draft = state("")
+  Page.title("Notes (#{notes.length})")
 
   return (
-    <section class="notes">
-      <p>{pluralize_word(count, "click")} (2x = {double})</p>
-      <button onClick={-> { count += 1 }}>+</button>
-      <input value={text} onInput={->(e) { text = e.target.value }} placeholder="Write a note..." />
-      <button onClick={-> { status = save_note(text) }} disabled={text.strip.empty?}>Save</button>
-      {status != "" ? <p class="ok">{status}</p> : nil}
+    <section>
+      <input value={draft} onInput={->(e) { draft = e.target.value }} />
+      <button onClick={-> { notes = save_note(draft); draft = "" }}>Add</button>
+      <ul>{notes.map { |n| <li key={n["id"]}>{n["body"]}</li> }}</ul>
     </section>
   )
 end
 ```
 
----
+## Full-Stack Batteries (0 Gem Dependencies)
 
-## Why `lyn-rails`?
+| Layer | Built-in Module | Highlights |
+| --- | --- | --- |
+| **UI & Islands** | `Compiler` + `BrowserRuntime` | Built-in Prism AST, 0 B JS when static, zero `async`/`await`, tree-shaken `__pe.rb`, HTML5 DnD, reactive `Page.*`, `z_index` |
+| **Config & `.env`** | `Lyn::Env` | Zero-dep `.env` loader (`Env.load`, `Env.get`, `Env.int`, `Env.bool`, `Env.require!`) |
+| **Database & ORM** | `Lyn::Db` | Lazy `Db.register`, opt-in WAL SQLite3 + ActiveRecord/PG/MySQL adapters, fluent `Query`, `Model` with `live_channel`, `Migrator` |
+| **Cache & Redis** | `Lyn::Cache` | `MemoryStore`, `FileStore`, and pure-Ruby TCP RESP2 `RedisStore` (`remember`, `increment`, TTL) |
+| **Durable Queue** | `Lyn::Queue` | Retries + exponential backoff, dead-letter jobs, live `job.progress(pct, msg)` → `live("job:#{id}", job_progress(id))` |
+| **Cron Scheduler** | `Lyn::Schedule` | 5-field cron matcher (`every_minute`, `hourly`, `daily_at`, `weekly`, `lynr schedule:run`) |
+| **Storage & S3/R2** | `Lyn::Storage` | `LocalDisk` + pure-Ruby AWS Signature V4 `S3Disk` (`put`, `get`, `delete`, `signed_url`) |
+| **Mailer** | `Lyn::Mail` | Component HTML emails (`deliver_component`), `ArrayDriver`, `LogDriver`, pure-Ruby `SmtpDriver` |
+| **Auth & Security** | `Lyn::Auth` | PBKDF2-HMAC-SHA256 passwords, HMAC-SHA256 signed sessions, CSRF, OAuth 2.0 PKCE, middleware |
+| **Realtime & Mesh** | `LiveHub`, `Events`, `Service` | Multiplexed ETag 304 + SSE `live()`, Domain Events, HMAC-signed microservice RPCs & `--split` |
+| **DX & Rails** | `Studio`, `Lsp`, `AppTester`, `Railtie` | Unified Lyn Studio (`/_lyn/studio`), LSP 3.17, `AppTester`, Rails `<%= lyn(...) %>` + `LiveModel` |
 
-- **Zero runtime gem dependencies**: uses Ruby's built-in `Prism` parser, `JSON`, `Socket`, `Digest`, and `OpenSSL`.
-- **0 bytes of JS on static components**: components with no `state()`, `context()`, `live()`, `call()`, or handlers ship pure HTML only.
-- **No `async` / `await`**: calling a Ruby server function inside an event handler automatically compiles to `await __lyn.callServer(...)` with CSRF protection.
-- **Tree-shaken Ruby-in-the-browser**: only the Ruby methods your interactive markup actually calls (`.strip`, `.upcase`, `.map`, `.select`, `.reject`, `.sum`, `.sort_by`, `format`, `z_index`, etc.) are bundled from `runtime/dist/rb.json`.
-- **Reactive `call()` with live 0–100% upload `$progress`**: `data, status, error, loading, upload, progress = call("/api/upload", method: "POST")` handles external REST calls, `File`/`Blob` multipart uploads via `XMLHttpRequest`, and browser Promise APIs with latest-wins race protection and abort-on-unmount.
-- **Realtime `live()` subscriptions**: native SSE (`GET /_lyn/live?stream=1`) + ETag 304 polling + cross-tab `BroadcastChannel`, with deny-by-default `Lyn::Live.channel` authorization and automatic ActiveRecord `after_commit` broadcasts via `Lyn::Rails::LiveModel`.
-- **Built-in LSP 3.17 (`lynr lsp`) & `AppTester`**: editor diagnostics/hover/outline/completions out of the box plus fluent HTTP/RPC/multipart tests.
+## Documentation
 
----
+### Getting Started
+- [Getting Started, Config & `.env`](docs/getting-started.md)
+- [Common Snippets & Cookbook](docs/snippets.md)
+- [CLI Commands & Scaffolding](docs/cli.md)
 
-## Using Inside Ruby on Rails
+### Frontend & UI
+- [Components, State, `call()` & Drag-and-Drop](docs/components.md)
+- [Pages, Layouts, Dynamic Routes & SPA Nav](docs/pages.md)
+- [Shared Context, Reactive `Page` & `z_index`](docs/context.md)
+- [Ruby Functions in the Browser (`__pe.rb`)](docs/browser-stdlib.md)
 
-Add to your `Gemfile`:
+### Backend & Data
+- [JSON Endpoints, Validation & Middleware](docs/endpoints.md)
+- [Database, Query Builder, Models & Migrations](docs/database.md)
+- [Cache & Zero-Dep Redis Driver](docs/cache.md)
+- [File Uploads, Local Disk & S3/R2 Storage](docs/uploads-and-storage.md)
+- [Mailer & Component HTML Emails](docs/mail.md)
+- [Auth, Signed Sessions, CSRF & OAuth 2.0](docs/auth-and-middleware.md)
 
-```ruby
-gem "lyn-rails"
-```
+### Realtime & Scale
+- [Realtime `live()` Subscriptions & LiveHub](docs/live.md)
+- [Durable Job Queue, Live `job_progress()` & Cron Scheduler](docs/queue-and-schedule.md)
+- [Microservices (`--split`) & Ruby on Rails Integration](docs/microservices.md)
 
-The `Railtie` automatically configures `app/views/lyn` + `app/components`, mounts `Lyn::Rails::Middleware` (for `/_lyn/rpc`, `/_lyn/live`, `/_lyn/assets/*`), and registers helpers.
-
-### 1. Embed in any ERB / Haml / Slim view
-```erb
-<%= lyn("Notes", initial: 3) %>
-<%= lyn_scripts %>
-```
-
-### 2. Render a full `.lynr` page from a controller
-```ruby
-class OrdersController < ApplicationController
-  def index
-    render_lyn("OrdersIndex", orders: Order.recent.as_json)
-  end
-end
-```
-
-### 3. Auto-broadcast ActiveRecord commits to `live()`
-```ruby
-class Order < ApplicationRecord
-  include Lyn::Rails::LiveModel
-end
-
-# config/initializers/lyn.rb
-Lyn::Live.channel("orders") { |user| user.present? }
-```
-
----
-
-## Standalone Mode (Zero Rails / Zero Gems Required)
-
-```bash
-# Scaffold a new project
-./exe/lynr new my_app
-
-# Start the built-in zero-dep dev server with hot reload
-./exe/lynr serve my_app --port 8080
-
-# Static-check every .lynr file
-./exe/lynr check my_app
-
-# Try the zero-JS Drag-and-Drop Kanban showcase app
-./exe/lynr serve examples/taskboard --port 8082
-```
-
----
-
-## Running the Test Suite
-
-```bash
-ruby -Ilib:test -e 'Dir["test/**/*_test.rb"].sort.each { |f| require File.expand_path(f) }'
-```
-
-MIT licensed.
+### Developer Experience
+- [Lyn Studio, LSP 3.17 & `AppTester`](docs/studio-lsp-testing.md)

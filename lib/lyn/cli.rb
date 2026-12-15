@@ -25,6 +25,8 @@ module Lyn
       when "compile" then cmd_compile
       when "cache" then cmd_cache
       when "clear" then cmd_clear
+      when "queue:work" then cmd_queue_work
+      when "schedule:run" then cmd_schedule_run
       when "lsp" then cmd_lsp
       when "version", "-v", "--version"
         puts "lyn-rails #{Lyn::VERSION} (Ruby #{RUBY_VERSION})"
@@ -159,9 +161,39 @@ module Lyn
       host = opts["host"] || "127.0.0.1"
       port = (opts["port"] || "8080").to_i
       hot = !opts["no-hot"]
+      split_role = opts["split"] || opts["only"]
 
       app = Http::App.from_config(target, hot: hot)
+      if split_role
+        ENV["LYN_SPLIT_ROLE"] = split_role.to_s
+        puts "Lyn split service role: #{split_role}"
+      end
       Http::DevServer.new(app, host: host, port: port).start
+      0
+    end
+
+    def cmd_queue_work
+      pos, opts = parse_opts(@argv)
+      target = pos.first || Dir.pwd
+      Project.from_config(target)
+      if opts["once"]
+        ran = Queue.work_all
+        puts "Processed #{ran.length} job(s)."
+        return 0
+      end
+      puts "Lyn Rails queue worker started (Ctrl+C to stop)..."
+      loop do
+        job = Queue.work_next
+        sleep(job ? 0.05 : 0.5)
+      end
+    end
+
+    def cmd_schedule_run
+      pos, _opts = parse_opts(@argv)
+      target = pos.first || Dir.pwd
+      Project.from_config(target)
+      ran = Schedule.run_due!
+      puts ran.empty? ? "No scheduled tasks due." : "Ran scheduled task(s): #{ran.join(', ')}"
       0
     end
 
@@ -273,11 +305,13 @@ module Lyn
 
         Usage:
           lynr new <dir>                         Scaffold a new lyn-rails project
-          lynr serve [target] [--port 8080]      Start the zero-dep dev server with hot reload
+          lynr serve [target] [--port 8080] [--split=api|ui]  Start dev server with hot reload
           lynr check [target] [--format=text]    Static-check all .lynr files (text|json|github)
           lynr list [target] [--json]            List pages, endpoints, components, and server RPCs
           lynr compile <file.lynr>               Inspect compiled Ruby & JS for a single .lynr file
           lynr cache [target] / clear [target]   Precompile or clear .lyn-cache
+          lynr queue:work [target] [--once]      Run durable background job queue worker
+          lynr schedule:run [target]             Execute due cron scheduled tasks
           lynr lsp                               Start stdio Language Server Protocol (LSP 3.17) server
       HELP
     end

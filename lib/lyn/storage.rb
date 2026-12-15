@@ -1,0 +1,165 @@
+# frozen_string_literal: true
+
+require "fileutils"
+require "openssl"
+require "digest"
+require "net/http"
+require "uri"
+require "cgi"
+
+module Lyn
+  # Zero-dependency File Storage: LocalDisk + AWS S3 / Cloudflare R2 / MinIO SigV4 S3Disk.
+  module Storage
+    class LocalDisk
+      attr_reader :root, :public_prefix
+
+      def initialize(root:, public_prefix: "/uploads")
+        @root = File.expand_path(root.to_s)
+        @public_prefix = public_prefix.to_s.chomp("/")
+        FileUtils.mkdir_p(@root)
+      end
+
+      def put(key, content)
+        path = safe_path(key)
+        FileUtils.mkdir_p(File.dirname(path))
+        bytes = content.respond_to?(:bytes) && !content.is_a?(String) ? content.bytes : content.to_s
+        File.binwrite(path, bytes)
+        key.to_s
+      end
+
+      def get(key)
+        path = safe_path(key)
+        File.file?(path) ? File.binread(path) : nil
+      end
+
+      def exists?(key)
+        File.file?(safe_path(key))
+      end
+
+      def delete(key)
+        path = safe_path(key)
+        File.delete(path) if File.file?(path)
+        true
+      end
+
+      def list(prefix = "")
+        base = safe_path(prefix)
+        return [] unless File.directory?(base)
+        Dir.glob(File.join(base, "**", "*")).select { |p| File.file?(p) }.map do |p|
+          p.delete_prefix("#{@root}/")
+        end.sort
+      end
+
+      def url(key)
+        "#{@public_prefix}/#{key.to_s.sub(%r{\A/+}, '')}"
+      end
+
+      private
+
+      def safe_path(key)
+        clean = key.to_s.gsub("\\", "/").sub(%r{\A/+}, "")
+        raise ArgumentError, "Path traversal not allowed" if clean.split("/").include?("..")
+        full = File.expand_path(File.join(@root, clean))
+        raise ArgumentError, "Path escapes storage root" unless full == @root || full.start_with?("#{@root}/")
+        full
+      end
+    end
+
+    # Pure-Ruby AWS Signature V4 S3 / Cloudflare R2 / MinIO client (zero aws-sdk gem required).
+    class S3Disk
+      attr_reader :bucket, :region, :endpoint
+
+      def initialize(bucket:, access_key:, secret_key:, region: "auto", endpoint: nil)
+        @bucket = bucket.to_s
+        @access_key = access_key.to_s
+        @secret_key = secret_key.to_s
+        @region = region.to_s
+        @endpoint = (endpoint || "https://#{@bucket}.s3.#{@region}.amazonaws.com").to_s.chomp("/")
+      end
+
+      def signed_url(key, method: "GET", expires: 3600, now: Time.now.utc)
+        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+        date_stamp = now.strftime("%Y%m%d")
+        scope = "#{date_stamp}/#{@region}/s3/aws4_request"
+        uri = URI.parse("#{@endpoint}/#{encode_key(key)}")
+        host = uri.port == uri.default_port ? uri.host : "#{uri.host}:#{uri.port}"
+
+        query = {
+          "X-Amz-Algorithm" => "AWS4-HMAC-SHA256",
+          "X-Amz-Credential" => "#{@access_key}/#{scope}",
+          "X-Amz-Date" => amz_date,
+          "X-Amz-Expires" => expires.to_i.to_s,
+          "X-Amz-SignedHeaders" => "host"
+        }
+        canonical_qs = query.keys.sort.map { |k| "#{uri_encode(k)}=#{uri_encode(query[k])}" }.join("&")
+        canonical_req = [method.upcase, uri.path, canonical_qs, "host:#{host}\n", "host", "UNSIGNED-PAYLOAD"].join("\n")
+        string_to_sign = ["AWS4-HMAC-SHA256", amz_date, scope, Digest::SHA256.hexdigest(canonical_req)].join("\n")
+        sig = OpenSSL::HMAC.hexdigest("SHA256", signing_key(date_stamp), string_to_sign)
+
+        "#{uri}?#{canonical_qs}&X-Amz-Signature=#{sig}"
+      end
+
+      def put(key, content, content_type: "application/octet-stream")
+        bytes = content.to_s
+        url = signed_url(key, method: "PUT", expires: 300)
+        uri = URI.parse(url)
+        req = Net::HTTP::Put.new(uri)
+        req["Content-Type"] = content_type
+        req.body = bytes
+        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") { |h| h.request(req) }
+        raise "S3 PUT failed (HTTP #{res.code}): #{res.body}" unless res.is_a?(Net::HTTPSuccess)
+        key.to_s
+      end
+
+      def get(key)
+        uri = URI.parse(signed_url(key, method: "GET", expires: 300))
+        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") { |h| h.get(uri) }
+        return nil if res.code.to_i == 404
+        raise "S3 GET failed (HTTP #{res.code})" unless res.is_a?(Net::HTTPSuccess)
+        res.body
+      end
+
+      def delete(key)
+        uri = URI.parse(signed_url(key, method: "DELETE", expires: 300))
+        req = Net::HTTP::Delete.new(uri)
+        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") { |h| h.request(req) }
+        res.is_a?(Net::HTTPSuccess) || res.code.to_i == 404
+      end
+
+      private
+
+      def signing_key(date_stamp)
+        k_date = OpenSSL::HMAC.digest("SHA256", "AWS4#{@secret_key}", date_stamp)
+        k_region = OpenSSL::HMAC.digest("SHA256", k_date, @region)
+        k_service = OpenSSL::HMAC.digest("SHA256", k_region, "s3")
+        OpenSSL::HMAC.digest("SHA256", k_service, "aws4_request")
+      end
+
+      def encode_key(key)
+        key.to_s.sub(%r{\A/+}, "").split("/").map { |s| uri_encode(s) }.join("/")
+      end
+
+      def uri_encode(str)
+        CGI.escape(str.to_s).gsub("+", "%20").gsub("%7E", "~")
+      end
+    end
+
+    class << self
+      def disks
+        @disks ||= {}
+      end
+
+      def register(name, disk)
+        disks[name.to_sym] = disk
+      end
+
+      def disk(name = :local)
+        disks[name.to_sym] || raise(KeyError, "Storage disk :#{name} not registered")
+      end
+
+      def reset!
+        @disks = {}
+      end
+    end
+  end
+end

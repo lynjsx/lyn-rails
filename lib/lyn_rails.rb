@@ -2,7 +2,17 @@
 
 require_relative "lyn/version"
 require_relative "lyn/errors"
+require_relative "lyn/env"
 require_relative "lyn/config"
+require_relative "lyn/db"
+require_relative "lyn/cache"
+require_relative "lyn/queue"
+require_relative "lyn/schedule"
+require_relative "lyn/storage"
+require_relative "lyn/mail"
+require_relative "lyn/auth"
+require_relative "lyn/events"
+require_relative "lyn/service"
 require_relative "lyn/compiler/file_compiler"
 require_relative "lyn/runtime/raw_html"
 require_relative "lyn/runtime/handler"
@@ -55,6 +65,14 @@ module Lyn
       @app = nil
       Runtime::LiveHub.reset!
       Runtime::ContextStore.reset_policies!
+      Db.reset!
+      Cache.reset!
+      Queue.reset!
+      Schedule.reset!
+      Storage.reset!
+      Mail.reset!
+      Events.reset!
+      Service.reset!
     end
   end
 end

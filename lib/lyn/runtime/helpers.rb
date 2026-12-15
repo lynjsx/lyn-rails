@@ -13,6 +13,32 @@ module Lyn
     # server functions can call idiomatic Lyn helpers directly.
     module Helpers
       Page = ::Lyn::Runtime::Page
+      Env = ::Lyn::Env
+      Db = ::Lyn::Db
+      Cache = ::Lyn::Cache
+      Queue = ::Lyn::Queue
+      Schedule = ::Lyn::Schedule
+      Storage = ::Lyn::Storage
+      Mail = ::Lyn::Mail
+      Auth = ::Lyn::Auth
+      Events = ::Lyn::Events
+      Service = ::Lyn::Service
+
+      def env(key, default = nil)
+        ::Lyn::Env.get(key, default)
+      end
+
+      def dispatch_job(name, payload = {}, **opts)
+        ::Lyn::Queue.dispatch(name, payload, **opts)
+      end
+
+      def job_progress(id)
+        ::Lyn::Queue.progress(id)
+      end
+
+      def emit_event(name, payload = {})
+        ::Lyn::Events.emit(name, payload)
+      end
 
       def raw_html(str)
         RawHtml.new(str.to_s)

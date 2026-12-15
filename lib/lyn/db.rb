@@ -1,0 +1,340 @@
+# frozen_string_literal: true
+
+require "json"
+require "open3"
+require "fileutils"
+require_relative "runtime/live_hub"
+
+module Lyn
+  # Zero-dependency SQLite3 database layer + pluggable ActiveRecord/PG/MySQL adapter,
+  # fluent Query Builder, lightweight Model base class with automatic LiveHub notify,
+  # and schema Migrator.
+  #
+  # Designed with lazy registration (`Db.register`) and opt-in WAL mode (`wal: true`)
+  # so requests pay zero PRAGMA overhead unless a query actually runs.
+  module Db
+    class Error < StandardError; end
+
+    class Connection
+      attr_reader :driver, :path, :native
+
+      def initialize(driver: :sqlite_cli, path: ":memory:", wal: false, native: nil)
+        @driver = driver
+        @path = path.to_s
+        @wal = wal
+        @native = native
+        @wal_applied = false
+        FileUtils.mkdir_p(File.dirname(@path)) if @driver == :sqlite_cli && @path != ":memory:" && !File.directory?(File.dirname(@path))
+      end
+
+      def execute(sql, params = [])
+        if @native
+          return exec_native(sql, params, rows: false)
+        end
+        ensure_wal!
+        run_sqlite_cli(interpolate(sql, params), json: false)
+        true
+      end
+
+      def query(sql, params = [])
+        if @native
+          return exec_native(sql, params, rows: true)
+        end
+        ensure_wal!
+        raw = run_sqlite_cli(interpolate(sql, params), json: true)
+        return [] if raw.strip.empty?
+        JSON.parse(raw)
+      end
+
+      def query_one(sql, params = [])
+        query(sql, params).first
+      end
+
+      def transaction(&block)
+        if @native && @native.respond_to?(:transaction)
+          return @native.transaction(&block)
+        end
+        # For file-backed SQLite CLI, run inside a single batch or sequential block
+        yield self
+      end
+
+      def table(name)
+        Query.new(self, name.to_s)
+      end
+
+      def quote_ident(name)
+        %("#{name.to_s.gsub(/[^A-Za-z0-9_]/, '')}")
+      end
+
+      def quote_val(val)
+        case val
+        when nil then "NULL"
+        when true then "1"
+        when false then "0"
+        when Integer, Float then val.to_s
+        else "'#{val.to_s.gsub("'", "''")}'"
+        end
+      end
+
+      private
+
+      def ensure_wal!
+        return unless @wal && !@wal_applied && @path != ":memory:"
+        @wal_applied = true
+        run_sqlite_cli("PRAGMA journal_mode = WAL;", json: false)
+      end
+
+      def interpolate(sql, params)
+        return sql if params.nil? || params.empty?
+        idx = 0
+        sql.gsub("?") do
+          raise Error, "Not enough bind parameters for SQL: #{sql}" if idx >= params.length
+          v = quote_val(params[idx])
+          idx += 1
+          v
+        end
+      end
+
+      def run_sqlite_cli(sql, json:)
+        args = ["sqlite3"]
+        args << "-json" if json
+        args << @path
+        stdout, stderr, status = Open3.capture3(*args, stdin_data: "#{sql}\n")
+        raise Error, "SQLite error: #{stderr.strip} (SQL: #{sql})" unless status.success?
+        stdout
+      end
+
+      def exec_native(sql, params, rows:)
+        if @native.respond_to?(:exec_query)
+          # ActiveRecord connection adapter
+          res = @native.exec_query(interpolate(sql, params))
+          return rows ? res.to_a : true
+        elsif @native.respond_to?(:execute)
+          out = params.empty? ? @native.execute(sql) : @native.execute(sql, params)
+          return rows ? Array(out) : true
+        end
+        raise Error, "Unsupported native DB adapter: #{@native.class}"
+      end
+    end
+
+    class Query
+      def initialize(conn, table)
+        @conn = conn
+        @table = table
+        @cols = ["*"]
+        @wheres = []
+        @params = []
+        @orders = []
+        @limit_val = nil
+        @offset_val = nil
+      end
+
+      def select(*cols)
+        @cols = cols.flatten.map(&:to_s)
+        self
+      end
+
+      def where(col, op_or_val, val = :__missing__)
+        if val == :__missing__
+          @wheres << "#{@conn.quote_ident(col)} = ?"
+          @params << op_or_val
+        else
+          allowed_op = %w[= != <> < <= > >= LIKE IN].include?(op_or_val.to_s.upcase) ? op_or_val.to_s.upcase : "="
+          if allowed_op == "IN" && val.is_a?(Array)
+            placeholders = val.map { "?" }.join(", ")
+            @wheres << "#{@conn.quote_ident(col)} IN (#{placeholders})"
+            @params.concat(val)
+          else
+            @wheres << "#{@conn.quote_ident(col)} #{allowed_op} ?"
+            @params << val
+          end
+        end
+        self
+      end
+
+      def order_by(col, dir = :asc)
+        d = dir.to_s.upcase == "DESC" ? "DESC" : "ASC"
+        @orders << "#{@conn.quote_ident(col)} #{d}"
+        self
+      end
+
+      def limit(n)
+        @limit_val = n.to_i
+        self
+      end
+
+      def offset(n)
+        @offset_val = n.to_i
+        self
+      end
+
+      def get
+        @conn.query(build_select_sql, @params)
+      end
+
+      def first
+        limit(1).get.first
+      end
+
+      def count
+        sql = +"SELECT COUNT(*) AS cnt FROM #{@conn.quote_ident(@table)}"
+        sql << " WHERE #{@wheres.join(' AND ')}" unless @wheres.empty?
+        row = @conn.query_one(sql, @params)
+        row ? row["cnt"].to_i : 0
+      end
+
+      def exists?
+        count > 0
+      end
+
+      def insert(attrs)
+        cols = attrs.keys.map { |k| @conn.quote_ident(k) }.join(", ")
+        vals = attrs.values
+        qs = vals.map { "?" }.join(", ")
+        sql = "INSERT INTO #{@conn.quote_ident(@table)} (#{cols}) VALUES (#{qs});"
+        if @conn.driver == :sqlite_cli
+          row = @conn.query_one("#{sql} SELECT last_insert_rowid() AS id;", vals)
+          return row ? row["id"].to_i : nil
+        end
+        @conn.execute(sql, vals)
+        true
+      end
+
+      def update(attrs)
+        sets = attrs.keys.map { |k| "#{@conn.quote_ident(k)} = ?" }.join(", ")
+        sql = +"UPDATE #{@conn.quote_ident(@table)} SET #{sets}"
+        sql << " WHERE #{@wheres.join(' AND ')}" unless @wheres.empty?
+        @conn.execute(sql, attrs.values + @params)
+      end
+
+      def delete
+        sql = +"DELETE FROM #{@conn.quote_ident(@table)}"
+        sql << " WHERE #{@wheres.join(' AND ')}" unless @wheres.empty?
+        @conn.execute(sql, @params)
+      end
+
+      private
+
+      def build_select_sql
+        select_list = @cols.map { |c| c == "*" ? "*" : @conn.quote_ident(c) }.join(", ")
+        sql = +"SELECT #{select_list} FROM #{@conn.quote_ident(@table)}"
+        sql << " WHERE #{@wheres.join(' AND ')}" unless @wheres.empty?
+        sql << " ORDER BY #{@orders.join(', ')}" unless @orders.empty?
+        sql << " LIMIT #{@limit_val}" if @limit_val
+        sql << " OFFSET #{@offset_val}" if @offset_val
+        sql
+      end
+    end
+
+    # Lightweight ActiveRecord-style Model with automatic LiveHub broadcasts on mutations.
+    class Model
+      class << self
+        def table_name(name = nil)
+          @table_name = name.to_s if name
+          @table_name ||= "#{self.name.split('::').last.downcase}s"
+        end
+
+        def live_channel(channel = nil)
+          @live_channel = channel.to_s if channel
+          @live_channel
+        end
+
+        def query
+          Db.table(table_name)
+        end
+
+        def all
+          query.get
+        end
+
+        def find(id)
+          query.where("id", id).first
+        end
+
+        def where(col, op_or_val, val = :__missing__)
+          query.where(col, op_or_val, val)
+        end
+
+        def create(attrs)
+          id = query.insert(attrs)
+          broadcast(:create, id)
+          id ? find(id) : attrs
+        end
+
+        def update_by_id(id, attrs)
+          query.where("id", id).update(attrs)
+          broadcast(:update, id)
+          find(id)
+        end
+
+        def destroy(id)
+          query.where("id", id).delete
+          broadcast(:delete, id)
+          true
+        end
+
+        private
+
+        def broadcast(action, id)
+          return unless @live_channel
+          Runtime::LiveHub.notify(@live_channel, { action: action.to_s, id: id })
+        end
+      end
+    end
+
+    # Forward-only SQL schema migrator tracked in `_lyn_migrations`.
+    class Migrator
+      def initialize(conn = Db.connection)
+        @conn = conn
+      end
+
+      def run(migrations)
+        @conn.execute("CREATE TABLE IF NOT EXISTS _lyn_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);")
+        applied = @conn.query("SELECT name FROM _lyn_migrations;").map { |r| r["name"] }
+        ran = []
+        migrations.each do |name, sql|
+          next if applied.include?(name.to_s)
+          @conn.execute(sql)
+          @conn.execute("INSERT INTO _lyn_migrations (name, applied_at) VALUES (?, ?);", [name.to_s, Time.now.utc.iso8601])
+          ran << name.to_s
+        end
+        ran
+      end
+    end
+
+    class << self
+      # Register a lazy connection factory (zero overhead on requests that don't query the DB)
+      def register(name = :default, &factory)
+        @factories ||= {}
+        @connections ||= {}
+        @factories[name.to_sym] = factory
+        @connections.delete(name.to_sym)
+      end
+
+      def connect(path = ":memory:", name: :default, wal: false, native: nil)
+        @connections ||= {}
+        driver = native ? :native : :sqlite_cli
+        @connections[name.to_sym] = Connection.new(driver: driver, path: path, wal: wal, native: native)
+      end
+
+      def connection(name = :default)
+        @connections ||= {}
+        key = name.to_sym
+        return @connections[key] if @connections[key]
+        if @factories && @factories[key]
+          return @connections[key] = @factories[key].call
+        end
+        raise Error, "No Lyn::Db connection registered for :#{key}"
+      end
+
+      def table(table_name, connection: :default)
+        self.connection(connection).table(table_name)
+      end
+
+      def reset!
+        @factories = {}
+        @connections = {}
+      end
+    end
+  end
+end
