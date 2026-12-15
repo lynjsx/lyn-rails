@@ -8,6 +8,7 @@ require_relative "request"
 require_relative "response"
 require_relative "../runtime/live_hub"
 require_relative "../runtime/browser_runtime"
+require_relative "../studio"
 
 module Lyn
   module Http
@@ -40,6 +41,8 @@ module Lyn
       def initialize(project)
         @project = project
         @middlewares = []
+        @profiler = Lyn::RequestProfiler.new
+        @studio = Lyn::Studio.new(project, @profiler)
       end
 
       def use(mw = nil, &block)
@@ -60,18 +63,30 @@ module Lyn
       private
 
       def dispatch_with_middleware(req)
+        t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         chain = ->(r) { route_request(r) }
         @middlewares.reverse_each do |mw|
           next_fn = chain
           chain = ->(r) { mw.call(r, next_fn) }
         end
-        chain.call(req)
+        res = chain.call(req)
+        cfg = @project.config
+        if cfg.studio_enabled? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr"
+          ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0
+          @profiler.record(method: req.method, path: req.path, status: res.status, duration_ms: ms)
+        end
+        res
       end
 
       def route_request(req)
         @project.refresh! if @project.config.hot_reload
         cfg = @project.config
         path = req.path
+
+        # 0. Built-in Lyn Studio Developer UI (`/_lyn/studio`)
+        if cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/"))
+          return @studio.handle(req)
+        end
 
         # 1. Runtime JS assets (`/_lyn/assets/{lyn,nav,hmr}.js`)
         if path.start_with?(cfg.assets_path + "/") && req.method == "GET"

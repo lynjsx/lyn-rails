@@ -82,6 +82,43 @@ class RuntimeAndAppTest < Minitest::Test
     assert_empty secret_poll.json["events"]
   end
 
+  def test_lyn_studio_ui_apis_and_request_profiler
+    app = Lyn::Http::App.from_config(TASKBOARD_DIR, hot: true)
+    tester = Lyn::Testing::AppTester.new(app)
+
+    # Trigger a normal request so profiler captures it
+    tester.get("/api/health").assert_ok
+
+    # Studio HTML shell
+    tester.get("/_lyn/studio").assert_ok
+          .assert_see("Lyn Studio (Ruby)")
+          .assert_see("RPC Playground")
+
+    # Studio JSON APIs
+    tester.get("/_lyn/studio/api/overview").assert_ok
+          .assert_json_path("framework", "lyn-rails")
+          .assert_json_path("pagesCount", 2)
+          .assert_json_path("endpointsCount", 2)
+
+    routes = tester.get("/_lyn/studio/api/routes").assert_ok.json
+    assert_includes routes["rpcs"].map { |r| r["name"] }, "move_task"
+
+    tester.get("/_lyn/studio/api/diagnostics").assert_ok
+          .assert_json_path("ok", true)
+
+    prof = tester.get("/_lyn/studio/api/profiler").assert_ok.json
+    assert prof["entries"].any? { |e| e["path"] == "/api/health" && e["status"] == 200 }
+
+    tester.post_json("/_lyn/studio/api/live/notify", { "channel" => "tasks", "payload" => { "from" => "studio" } })
+          .assert_ok
+          .assert_json_path("ok", true)
+    live = tester.get("/_lyn/studio/api/live").assert_ok.json
+    assert live["events"].any? { |e| e["channel"] == "tasks" && e["payload"] == { "from" => "studio" } }
+
+    tester.post_json("/_lyn/studio/api/profiler/clear", {}).assert_ok
+    assert_empty tester.get("/_lyn/studio/api/profiler").assert_ok.json["entries"]
+  end
+
   def test_auth_rate_limit_params_redirect_and_z_index
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p(File.join(dir, "ui/pages"))

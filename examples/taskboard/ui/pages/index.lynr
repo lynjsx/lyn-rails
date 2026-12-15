@@ -93,16 +93,19 @@ def Index
         {["todo", "doing", "done"].map { |col|
           <div
             key={col}
+            data-col={col}
             class={over_col == col ? "col drop-active" : "col"}
-            onDragOver={->(e) { e.preventDefault(); over_col = col if over_col != col }}
+            onDragOver={->(e) {
+              e.preventDefault()
+              e.dataTransfer.dropEffect = "move" if e.dataTransfer
+              over_col = col if over_col != col
+            }}
             onDrop={->(e) {
               e.preventDefault()
               over_col = ""
-              if dragging > 0
-                id = dragging
-                dragging = 0
-                tasks = move_task(id, col)
-              end
+              id = dragging > 0 ? dragging : (e.dataTransfer ? e.dataTransfer.getData("text/plain").to_i : 0)
+              dragging = 0
+              tasks = move_task(id, col) if id > 0
             }}
           >
             <div class="col-head">
@@ -112,9 +115,16 @@ def Index
             {visible.select { |t| t["column"] == col }.map { |t|
               <article
                 key={t["id"]}
+                data-task-id={t["id"]}
                 class="task"
                 draggable="true"
-                onDragStart={-> { dragging = t["id"] }}
+                onDragStart={->(e) {
+                  dragging = t["id"]
+                  if e.dataTransfer
+                    e.dataTransfer.effectAllowed = "move"
+                    e.dataTransfer.setData("text/plain", t["id"].to_s)
+                  end
+                }}
                 onDragEnd={-> { dragging = 0; over_col = "" }}
               >
                 <div class="task-title">{t["title"]}</div>

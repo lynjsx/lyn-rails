@@ -76,6 +76,18 @@ module Lyn
           mutex.synchronize { @cursor || 0 }
         end
 
+        def channel_patterns
+          mutex.synchronize { (@guards || {}).keys }
+        end
+
+        def recent_events(limit: 50)
+          mutex.synchronize do
+            (@events || []).last(limit).reverse.map do |e|
+              { "id" => e.id, "channel" => e.channel, "payload" => e.payload, "ts" => e.ts }
+            end
+          end
+        end
+
         def events_since(since_id, channels:, user: nil)
           allowed = channels.select { |c| authorized?(c, user: user) }
           allowed_set = allowed.each_with_object({}) { |c, h| h[c] = true }

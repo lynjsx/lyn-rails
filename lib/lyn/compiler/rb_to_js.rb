@@ -431,7 +431,7 @@ module Lyn
           if @call_runners.key?(bname)
             @used_modules["call"] = true
             @needs_async = prev_async
-            return "() => s.__call(#{@call_runners[bname]})"
+            return "(s, p, #{default_param}) => s.__call(#{@call_runners[bname]})"
           elsif (lh = @local_handlers[bname])
             @needs_async = prev_async
             return emit_inline_vnode_handler(lh, default_param)
@@ -448,11 +448,27 @@ module Lyn
                  body = emit_statements(stmts, return_last: default_param == "el")
                  @locals = saved
                  prefix = @needs_async ? "async " : ""
-                 "#{prefix}(#{p_name}) => { #{body} }"
+                 "#{prefix}(s, p, #{p_name}) => { #{body} }"
+               when Prism::CallNode
+                 if node.receiver.nil? && node.name == :lambda && node.block
+                   params = extract_block_params(node.block.parameters)
+                   p_name = params.first || default_param
+                   saved = @locals.dup
+                   params.each { |pn| @locals[pn] = true }
+                   body_stmts = node.block.body.is_a?(Prism::StatementsNode) ? node.block.body.body : []
+                   body = emit_statements(body_stmts, return_last: default_param == "el")
+                   @locals = saved
+                   prefix = @needs_async ? "async " : ""
+                   "#{prefix}(s, p, #{p_name}) => { #{body} }"
+                 else
+                   body = emit_statement(node, as_return: default_param == "el")
+                   prefix = @needs_async ? "async " : ""
+                   "#{prefix}(s, p, #{default_param}) => { #{body} }"
+                 end
                else
                  body = emit_statement(node, as_return: default_param == "el")
                  prefix = @needs_async ? "async " : ""
-                 "#{prefix}(#{default_param}) => { #{body} }"
+                 "#{prefix}(s, p, #{default_param}) => { #{body} }"
                end
 
         @needs_async = prev_async

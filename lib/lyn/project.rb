@@ -363,6 +363,7 @@ module Lyn
       head_tags = page_snap[:head].join("\n")
       csrf_meta = csrf_token ? %(<meta name="csrf-token" content="#{Runtime::RawHtml.escape(csrf_token)}">) : ""
       rpc_meta = @config.rpc_path != "/_lyn/rpc" ? %(<meta name="lyn-rpc" content="#{Runtime::RawHtml.escape(@config.rpc_path)}">) : ""
+      nav_meta = @config.navigation == "spa" ? '<meta name="lyn-navigation" content="spa">' : ""
 
       <<~HTML
         <!DOCTYPE html>
@@ -371,6 +372,7 @@ module Lyn
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>#{title}</title>
+        #{nav_meta}
         #{csrf_meta}
         #{rpc_meta}
         #{head_tags}

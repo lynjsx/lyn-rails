@@ -32,6 +32,9 @@ module Lyn
         @port = @server.addr[1]
         @running = true
         puts "[lyn-rails] Listening on http://#{@host}:#{@port} (hot reload: #{@app.project.config.hot_reload ? 'on' : 'off'})"
+        if @app.project.config.studio_enabled?
+          puts "[lyn-rails] Lyn Studio UI: http://#{@host}:#{@port}#{@app.project.config.studio_path}"
+        end
         $stdout.flush
 
         trap("INT") { stop } if Thread.current == Thread.main

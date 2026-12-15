@@ -252,6 +252,151 @@ class CliLspAndDevServerTest < Minitest::Test
     assert_includes out, "NODE_HYDRATION_OK"
   end
 
+  def test_taskboard_vnode_drag_and_drop_handlers_receive_event_arg_and_call_move_task
+    index_file = File.expand_path("../examples/taskboard/ui/pages/index.lynr", __dir__)
+    cf = Lyn::Compiler::FileCompiler.compile_file(index_file)
+    lyn_js = Lyn::Runtime::BrowserRuntime.dist_file("lyn.js")
+    blocks_js = Lyn::Runtime::BrowserRuntime.dist_file("blocks.js")
+    rb_js = Lyn::Runtime::BrowserRuntime.rb_bundle_for(cf.used_rb)
+
+    # Verify every vnode drag handler takes (s, p, e) so blocks.js call(el, fn, e) passes DragEvent as 3rd arg!
+    assert_includes cf.js_code, '"onDragOver": (s, p, e) =>'
+    assert_includes cf.js_code, '"onDrop": async (s, p, e) =>'
+    assert_includes cf.js_code, '"onDragStart": (s, p, e) =>'
+
+    # Execute actual blocks.js + compiled TaskBoard block["4"] and simulate dragstart -> dragover -> drop!
+    script = <<~JS
+      const { installBrowser } = (() => {
+        const listeners = new WeakMap();
+        class FakeNode {
+          constructor(type, val = '') { this.nodeType = type; this.nodeValue = val; this.parentNode = null; this.childNodes = []; }
+          get firstChild() { return this.childNodes[0] || null; }
+          get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; }
+          get nextSibling() { if (!this.parentNode) return null; const i = this.parentNode.childNodes.indexOf(this); return this.parentNode.childNodes[i + 1] || null; }
+          get parentElement() { return this.parentNode && this.parentNode.nodeType === 1 ? this.parentNode : null; }
+          get namespaceURI() { return 'http://www.w3.org/1999/xhtml'; }
+        }
+        class FakeEl extends FakeNode {
+          constructor(tag) { super(1); this.tagName = tag.toUpperCase(); this.nodeName = this.tagName; this.attrs = {}; this.isConnected = true; }
+          get className() { return this.attrs.class || ''; }
+          set className(v) { this.attrs.class = String(v); }
+          appendChild(c) { if (c.parentNode) c.parentNode.removeChild(c); c.parentNode = this; this.childNodes.push(c); return c; }
+          insertBefore(c, ref) {
+            if (c.parentNode) c.parentNode.removeChild(c);
+            c.parentNode = this;
+            const i = ref ? this.childNodes.indexOf(ref) : -1;
+            if (i === -1) this.childNodes.push(c); else this.childNodes.splice(i, 0, c);
+            return c;
+          }
+          removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) { this.childNodes.splice(i, 1); c.parentNode = null; } return c; }
+          hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+          getAttribute(k) { return this.attrs[k] ?? null; }
+          setAttribute(k, v) { this.attrs[k] = String(v); }
+          removeAttribute(k) { delete this.attrs[k]; }
+          closest(sel) { let c = this; while (c) { if (sel === '[data-pe-id]' && c.hasAttribute('data-pe-id')) return c; c = c.parentElement; } return null; }
+          addEventListener(ev, fn) { let m = listeners.get(this); if (!m) { m = {}; listeners.set(this, m); } (m[ev] = m[ev] || []).push(fn); }
+          dispatch(ev, obj) { const m = listeners.get(this); const fns = (m && m[ev]) || []; obj.currentTarget = this; obj.type = ev; return Promise.all(fns.map((f) => f(obj))); }
+          findAll(pred, out = []) { for (const c of this.childNodes) { if (c.nodeType === 1) { if (pred(c)) out.push(c); c.findAll(pred, out); } } return out; }
+        }
+        return { installBrowser: () => ({ FakeNode, FakeEl }) };
+      })();
+
+      const { FakeNode, FakeEl } = installBrowser();
+      globalThis.Node = FakeNode;
+      globalThis.NodeFilter = { SHOW_COMMENT: 128 };
+      globalThis.window = globalThis;
+      globalThis.document = {
+        readyState: 'complete',
+        title: '',
+        createElement: (t) => new FakeEl(t),
+        createTextNode: (s) => new FakeNode(3, s),
+        createComment: (s) => new FakeNode(8, s),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      };
+
+      let registered = null;
+      #{lyn_js}
+      #{blocks_js}
+      #{rb_js}
+      const origReg = __lyn.register;
+      __lyn.register = (name, def) => { registered = def; };
+      #{cf.js_code}
+
+      const rpcCalls = [];
+      __lyn.callServer = async (fn, args) => {
+        rpcCalls.push([fn, args]);
+        return state.tasks.map((t) => t.id === args[0] ? Object.assign({}, t, { column: args[1] }) : t);
+      };
+
+      const state = {
+        tasks: [
+          { id: 3, title: 'Drag me', column: 'todo', priority: 'medium' },
+          { id: 2, title: 'In progress', column: 'doing', priority: 'high' }
+        ],
+        draft: '', priority: 'medium', filter: 'all', dragging: 0, over_col: '', err_msg: '',
+        uploaded: null, upload_status: 'idle', upload_err: null, uploading: false, progress: 0
+      };
+
+      // Render block 4 via real blocks.js update()
+      const board = new FakeEl('section');
+      const start = new FakeNode(8, 'pe:b:4');
+      const end = new FakeNode(8, '/pe:b:4');
+      board.appendChild(start);
+      board.appendChild(end);
+      const slots = new Map([['4', { start, end }]]);
+      const blocksMod = __lyn.extend ? null : null;
+      // Call update via __lyn.register on a real hydrated container
+      const root = new FakeEl('div');
+      root.setAttribute('data-pe-id', 'i1');
+      root.setAttribute('data-pe-comp', 'Index');
+      root.appendChild(board);
+      root.closest = (sel) => sel === '[data-pe-id]' ? root : null;
+      root.querySelectorAll = () => [];
+      document.querySelector = (sel) => sel.includes('data-pe-state="i1"') ? { textContent: JSON.stringify({ state, props: {} }) } : null;
+      document.querySelectorAll = (sel) => sel === '[data-pe-id]' ? [root] : [];
+      document.createTreeWalker = (r) => {
+        const cs = [];
+        const walk = (n) => { for (const c of n.childNodes) { if (c.nodeType === 8) cs.push(c); if (c.nodeType === 1) walk(c); } };
+        walk(r);
+        let i = 0;
+        return { nextNode: () => cs[i++] || null };
+      };
+
+      origReg('Index', { blocks: { '4': registered.blocks['4'] } });
+
+      (async () => {
+        const card = board.findAll((el) => el.getAttribute('data-task-id') === '3')[0];
+        const doingCol = board.findAll((el) => el.getAttribute('data-col') === 'doing')[0];
+        if (!card || !doingCol) throw new Error('Missing card or doing column');
+
+        const dt = { data: {}, effectAllowed: '', dropEffect: '', setData(k, v) { this.data[k] = v; }, getData(k) { return this.data[k] || ''; } };
+        await card.dispatch('dragstart', { dataTransfer: dt, preventDefault() {} });
+        if (root.__peState.dragging !== 3 || dt.data['text/plain'] !== '3') {
+          throw new Error('dragstart did not set dragging/dataTransfer');
+        }
+
+        const overEv = { dataTransfer: dt, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        await doingCol.dispatch('dragover', overEv);
+        if (!overEv.defaultPrevented || dt.dropEffect !== 'move' || root.__peState.over_col !== 'doing') {
+          throw new Error('dragover failed: ' + JSON.stringify({ prevented: overEv.defaultPrevented, dropEffect: dt.dropEffect, over: root.__peState.over_col }));
+        }
+
+        const dropEv = { dataTransfer: dt, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+        await doingCol.dispatch('drop', dropEv);
+        await new Promise((r) => setTimeout(r, 15));
+        if (!dropEv.defaultPrevented || rpcCalls.length !== 1 || rpcCalls[0][0] !== 'move_task' || rpcCalls[0][1][0] !== 3 || rpcCalls[0][1][1] !== 'doing') {
+          throw new Error('drop did not call move_task(3, doing): ' + JSON.stringify(rpcCalls));
+        }
+        console.log('TASKBOARD_DND_VERIFIED');
+      })().catch((e) => { console.error(e); process.exit(1); });
+    JS
+
+    out, err, status = Open3.capture3("node", stdin_data: script)
+    assert status.success?, "TaskBoard DnD Node test failed:\nSTDERR: #{err}\nSTDOUT: #{out}"
+    assert_includes out, "TASKBOARD_DND_VERIFIED"
+  end
+
   private
 
   def capture_stdout(buf = +"")

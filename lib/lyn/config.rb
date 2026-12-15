@@ -6,7 +6,7 @@ module Lyn
   class Config
     attr_accessor :root, :sources, :pages_dir, :cache_dir, :navigation,
                   :bootstrap, :public_dir, :rpc_path, :live_path, :assets_path,
-                  :hot_reload, :csrf_verifier, :auth_resolver, :rpc_guard
+                  :hot_reload, :studio, :studio_path, :csrf_verifier, :auth_resolver, :rpc_guard
 
     def initialize(root: Dir.pwd)
       @root = File.expand_path(root)
@@ -20,6 +20,8 @@ module Lyn
       @live_path = "/_lyn/live"
       @assets_path = "/_lyn/assets"
       @hot_reload = false
+      @studio = nil
+      @studio_path = "/_lyn/studio"
       @csrf_verifier = nil
       @auth_resolver = nil
       @rpc_guard = nil
@@ -61,6 +63,10 @@ module Lyn
 
     def public_path
       File.expand_path(@public_dir, @root)
+    end
+
+    def studio_enabled?
+      @studio.nil? ? !!@hot_reload : !!@studio
     end
 
     def bootstrap_path
