@@ -2,6 +2,7 @@
  "params": "{php,global}",
  "helpers": {
   "isHash": "function isHash(r){return null!==r&&\"object\"==typeof r&&!Array.isArray(r)}",
+  "isPlainHash": "function isPlainHash(t){if(!isHash(t))return!1;const e=Object.getPrototypeOf(t);return e===Object.prototype||null===e}",
   "toStr": "function toStr(n){return null==n?\"\":String(n)}",
   "isTruthy": "function isTruthy(n){return!1!==n&&null!=n}",
   "codePoints": "function codePoints(t){return/[\\uD800-\\uDFFF]/.test(t)?Array.from(t):t.split(\"\")}",
@@ -10,7 +11,7 @@
   "hashSet": "function hashSet(e,p,t){php&&php.setKey?php.setKey(e,p,t):\"__proto__\"===p?Object.defineProperty(e,p,{value:t,writable:!0,enumerable:!0,configurable:!0}):e[p]=t}",
   "hashDelete": "function hashDelete(e,p){php&&php.delKey?php.delKey(e,p):delete e[p]}",
   "hashFilter": "function hashFilter(h,s){const t={};for(const n of hashKeys(h))s(n,h[n])&&hashSet(t,n,h[n]);return t}",
-  "rbEqual": "function rbEqual(r,t){if(r===t)return!0;if(Array.isArray(r)){if(!Array.isArray(t)||r.length!==t.length)return!1;for(let e=0;e<r.length;e++)if(!rbEqual(r[e],t[e]))return!1;return!0}if(isHash(r)&&isHash(t)){const e=Object.keys(r);if(e.length!==Object.keys(t).length)return!1;for(const n of e)if(!hasOwn(t,n)||!rbEqual(r[n],t[n]))return!1;return!0}return!1}",
+  "rbEqual": "function rbEqual(r,n){if(r===n)return!0;if(Array.isArray(r)){if(!Array.isArray(n)||r.length!==n.length)return!1;for(let t=0;t<r.length;t++)if(!rbEqual(r[t],n[t]))return!1;return!0}if(isPlainHash(r)&&isPlainHash(n)){const t=Object.keys(r);if(t.length!==Object.keys(n).length)return!1;for(const e of t)if(!hasOwn(n,e)||!rbEqual(r[e],n[e]))return!1;return!0}return!1}",
   "lynPermissions": "function lynPermissions(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(global.document&&\"function\"==typeof global.document.querySelector){const r=global.document.querySelector('meta[name=\"lyn-permissions\"]');if(r)try{const e=JSON.parse(r.getAttribute(\"content\")||\"[]\");if(Array.isArray(e))return e}catch(r){}}return[]}"
  },
  "functions": {
@@ -84,7 +85,7 @@
   "values": "values:a=>isHash(a)?hashKeys(a).map(s=>a[s]):[]",
   "merge": "merge:(s,a)=>rb.hash(isHash(s)?s:{},isHash(a)?a:{})",
   "hash": "hash(...s){const o={};for(const r of s)if(Array.isArray(r))for(const[s,h]of r)hashSet(o,s,h);else if(isHash(r))for(const s of hashKeys(r))hashSet(o,s,r[s]);return o}",
-  "delete": "delete(e,r){if(Array.isArray(e)){let l=null;for(let t=e.length-1;t>=0;t--)rbEqual(e[t],r)&&(l=e[t],e.splice(t,1));return l}if(isHash(e)&&hasOwn(e,r)){const l=e[r];return hashDelete(e,r),l}return null}",
+  "delete": "delete(e,r){if(Array.isArray(e)){let l=null;for(let t=e.length-1;t>=0;t--)rbEqual(e[t],r)&&(l=e[t],e.splice(t,1));return l}if(isHash(e)&&!isPlainHash(e)&&\"function\"==typeof e.delete)return e.delete(r);if(isHash(e)&&hasOwn(e,r)){const l=e[r];return hashDelete(e,r),l}return null}",
   "eq": "eq:(a,q)=>rbEqual(a,q)",
   "fetch": "fetch:(t,r,o)=>isHash(t)&&Object.prototype.hasOwnProperty.call(t,String(r))?t[String(r)]:void 0===o?null:o",
   "dig": "dig(l,...r){let n=l;for(const l of r){if(null==n)return null;n=rb.at(n,l)}return void 0===n?null:n}",
@@ -97,6 +98,9 @@
  },
  "needs": {
   "isHash": [],
+  "isPlainHash": [
+   "isHash"
+  ],
   "toStr": [],
   "isTruthy": [],
   "codePoints": [],
@@ -109,7 +113,7 @@
    "hashSet"
   ],
   "rbEqual": [
-   "isHash",
+   "isPlainHash",
    "hasOwn"
   ],
   "lynPermissions": [],
@@ -282,6 +286,7 @@
   ],
   "delete": [
    "isHash",
+   "isPlainHash",
    "hasOwn",
    "hashDelete",
    "rbEqual"

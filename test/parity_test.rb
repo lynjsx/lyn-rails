@@ -153,6 +153,29 @@ class ParityTest < Minitest::Test
     assert failures.empty?, "#{failures.length} browser result(s) not as documented:\n  - #{failures.join("\n  - ")}"
   end
 
+  # The browser's own objects (elements, events, dates) have no keys of their own. They are equal only when they are
+  # the same one: `e.target == e.currentTarget` is how a click on a backdrop is told from one inside it.
+  def test_browser_objects_are_equal_only_to_themselves
+    script = <<~JS
+      global.window = global;
+      global.document = { readyState: "complete", querySelectorAll: () => [] };
+      require(#{JSON.generate(File.join(Lyn::Runtime::BrowserRuntime::DIST_DIR, "lyn.js"))});
+      #{Lyn::Runtime::BrowserRuntime.rb_bundle_for(%w[eq include index delete count])}
+      const rb = __pe.rb;
+      class El {}
+      const a = new El(), b = new El();
+      const set = new Set([1, 2]);
+      console.log(JSON.stringify([
+        rb.eq(a, b), rb.eq(a, a), rb.eq(new Date(0), new Date(5)), rb.eq({ el: a }, { el: b }), rb.eq({ el: a }, { el: a }),
+        rb.include([a], b), rb.index([a, b], b), rb.count([a, b], b),
+        rb.delete(set, 1), set.size, rb.delete(new URLSearchParams("q=1"), "q") === undefined,
+      ]));
+    JS
+    out, err, status = Open3.capture3("node", stdin_data: script)
+    assert status.success?, err
+    assert_equal [false, true, false, false, true, false, 1, 1, true, 1, true], JSON.parse(out)
+  end
+
   private
 
   def same?(ruby, js)

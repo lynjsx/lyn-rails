@@ -6,6 +6,13 @@
   function isHash(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
   }
+  // A hash's data, not one of the browser's objects (an element, an event, a Date, a Set), which isHash() lets through:
+  // those have no keys of their own, so compared by contents any two of them would be equal
+  function isPlainHash(v) {
+    if (!isHash(v)) return false;
+    const proto = Object.getPrototypeOf(v);
+    return proto === Object.prototype || proto === null;
+  }
   function toStr(v) {
     return v === null || v === undefined ? '' : String(v);
   }
@@ -50,6 +57,7 @@
     return out;
   }
   // Ruby's ==: arrays and hashes by their contents (a hash's order doesn't count), anything else as ===
+  // (e.target == e.currentTarget: the same element or not)
   function rbEqual(a, b) {
     if (a === b) return true;
     if (Array.isArray(a)) {
@@ -57,7 +65,7 @@
       for (let i = 0; i < a.length; i++) if (!rbEqual(a[i], b[i])) return false;
       return true;
     }
-    if (isHash(a) && isHash(b)) {
+    if (isPlainHash(a) && isPlainHash(b)) {
       const ka = Object.keys(a);
       if (ka.length !== Object.keys(b).length) return false;
       for (const k of ka) if (!hasOwn(b, k) || !rbEqual(a[k], b[k])) return false;
@@ -453,6 +461,7 @@
         }
         return hit;
       }
+      if (isHash(col) && !isPlainHash(col) && typeof col.delete === 'function') return col.delete(key); // a Set, URLSearchParams
       if (isHash(col) && hasOwn(col, key)) {
         const v = col[key];
         hashDelete(col, key);
