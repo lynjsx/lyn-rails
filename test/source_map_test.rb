@@ -72,7 +72,7 @@ class SourceMapTest < Minitest::Test
   # The .lynr lines of the backtrace, innermost first ("drift.lynr:16 boom_in_jsx")
   def lynr_lines(error)
     error.backtrace.grep(/drift\.lynr:/).map do |f|
-      "#{f[/drift\.lynr:\d+/]} #{f[/\.(\w+)'?\z/, 1]}"
+      "#{f[/drift\.lynr:\d+/]} #{Lyn::SourceMap.frame_method(f)}"
     end
   end
 
@@ -140,7 +140,7 @@ class SourceMapTest < Minitest::Test
 
   def test_http_errors_carry_mapped_lines
     logged = []
-    app = Lyn::Http::App.new(project(hot: true) { |c| c.error_logger = ->(e, _r) { logged << e.backtrace.first } })
+    app = Lyn::Http::App.new(project(hot: true) { |c| c.error_logger = ->(e, _r) { logged << Lyn::SourceMap.app_frames(e).first } })
     res = app.handle(Lyn::Http::Request.build(method: "GET", path: "/api/boom"))
     assert_equal 500, res.status
     body = JSON.parse(res.body_string)
@@ -151,6 +151,43 @@ class SourceMapTest < Minitest::Test
     prod = Lyn::Http::App.new(project)
     body = JSON.parse(prod.handle(Lyn::Http::Request.build(method: "GET", path: "/api/boom")).body_string)
     assert_equal({ "ok" => false, "error" => "Internal Server Error" }, body)
+  end
+
+  # Ruby 3.4 changed backtrace labels: "in 'Object#first_fn'" (with the owner) was "in `first_fn'" before
+  def test_frame_method_reads_both_backtrace_formats
+    {
+      "a.lynr:2:in 'Lyn::Compiled::M_Drift_ab12.first_fn'" => "first_fn",
+      "a.lynr:2:in 'Object#first_fn'" => "first_fn",
+      "a.lynr:2:in `first_fn'" => "first_fn",
+      "a.lynr:16:in 'block in Lyn::Compiled::M_Drift_ab12.Drift'" => "Drift",
+      "a.lynr:16:in `block in Drift'" => "Drift",
+      "a.lynr:23:in 'block (2 levels) in Lyn::Compiled::M_Drift_ab12.Nest'" => "Nest",
+      "a.lynr:23:in `block (2 levels) in Nest'" => "Nest",
+      "a.lynr:9:in 'rescue in Object#save'" => "save",
+      "a.lynr:9:in `rescue in block in save'" => "save",
+      "<internal:kernel>:307:in `Integer'" => "Integer",
+      "<internal:kernel>:288:in 'Kernel#Integer'" => "Integer",
+      "a.rb:1:in '<main>'" => "<main>",
+      "a.rb:1" => nil
+    }.each do |frame, name|
+      got = Lyn::SourceMap.frame_method(frame)
+      name.nil? ? assert_nil(got, frame) : assert_equal(name, got, frame)
+    end
+  end
+
+  # Before Ruby 3.5, Kernel#Integer and friends are Ruby code, so the innermost frame is <internal:...>: the frame
+  # shown for an error is the first app frame, in either backtrace format
+  def test_app_frames_skip_internal_frames_in_both_formats
+    lib = File.expand_path("../lib/lyn/http/app.rb", __dir__)
+    [
+      ["<internal:kernel>:307:in `Integer'", "/app/ui/pages/drift.lynr:37:in `boom'", "#{lib}:10:in `call'"],
+      ["<internal:kernel>:288:in 'Kernel#Integer'", "/app/ui/pages/drift.lynr:37:in 'Lyn::Compiled::M_D.boom'",
+       "#{lib}:10:in 'Lyn::Http::App#call'"]
+    ].each do |bt|
+      err = ArgumentError.new("x")
+      err.set_backtrace(bt)
+      assert_equal [bt[1]], Lyn::SourceMap.app_frames(err)
+    end
   end
 
   def test_hot_reload_uses_the_new_lines

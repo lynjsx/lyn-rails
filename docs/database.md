@@ -428,6 +428,18 @@ error: all of them happen or none do, and if the block raises nothing is written
 `Lyn::Db::Error` (it couldn't see the pending writes), and `insert` returns `true` there instead of the new id.
 Migrations run this way, so one that fails half way is not recorded and leaves no partial changes.
 
+Transactions nest. A nested `db.transaction` is a savepoint on native drivers that take `requires_new:`
+(ActiveRecord); on the built-in driver, a nested block that raises drops only its own writes when the outer block
+rescues the error. `db.transaction_level` is 0 outside a transaction and 2 inside a nested one, and
+`db.in_transaction?` is also true inside a transaction begun on the native connection directly
+(`ActiveRecord::Base.transaction`).
+
+`db.after_commit { ... }` runs its block once the transaction it is called in has committed, and drops it if that
+transaction (or the nested one it was called in) rolls back. Outside a transaction it runs at once. Model live
+notifications are sent this way. Inside a transaction begun on an ActiveRecord connection directly, ActiveRecord
+7.2+ runs the block after its COMMIT; other drivers can't say when such a transaction commits, so the block waits
+until it has ended (either way) and runs on the next `after_commit`, or when you call `db.flush_deferred`.
+
 ## Lightweight Models with Automatic `live()` Sync
 
 A **model** is a Ruby class that stands for one table. It's where you put the code that belongs to that
@@ -501,13 +513,13 @@ Every method is a **class method**, and every row is a plain hash. There are no 
 | --- | --- |
 | `table_name "posts"` | Set the table. Without it: the lowercased class name plus `s`. `User` → `users`, but `BlogPost` → `blogposts`. |
 | `fillable :a, :b` / `guarded :role` / `guarded` | Columns `create` and `update_by_id` may set: only these / all but these / all. With neither, they raise `Lyn::Db::Error`. Names are compared case-folded, as SQL reads them (`" ROLE"` is `role`). |
-| `live_channel "posts"` | After `create`, `update_by_id` and `destroy`, notify this live channel. |
+| `live_channel "posts"` | After `create`, `update_by_id` and `destroy`, notify this live channel (inside a transaction: once it commits). |
 | `Post.query` | A fresh query builder for the table. |
 | `Post.all` | Every row. There's no limit, so be careful on big tables. |
 | `Post.find(id)` | One row by `id`, or `nil`. |
 | `Post.where(...)` | Same as `Post.query.where(...)`. Finish with `.get`, `.first`, `.count`, ... |
-| `Post.create(hash)` | Insert, then return the new row as read back from the database. |
-| `Post.update_by_id(id, hash)` | Update one row, return it fresh (or `nil` if it doesn't exist). |
+| `Post.create(hash)` | Insert, then return the new row as read back from the database (the hash given, inside a built-in-driver transaction or on a native driver, where the new id isn't known). |
+| `Post.update_by_id(id, hash)` | Update one row, return it fresh (or `nil` if it doesn't exist, or inside a built-in-driver transaction). |
 | `Post.destroy(id)` | Delete one row, return `true`. |
 
 There are no built-in validations, associations or callbacks. You add them as plain class methods, the

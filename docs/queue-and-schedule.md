@@ -551,6 +551,12 @@ UTC, which is 22:15 the day before in New York. To pin it, set `TZ` in the cront
 * * * * * cd /srv/myapp && TZ=Europe/Paris /usr/local/bin/bundle exec lynr schedule:run . >> log/schedule.log 2>&1
 ```
 
+In a zone with daylight saving, tasks at a fixed time (minute and hour both not starting with `*`) run once a day
+anyway, as in Vixie cron: when clocks go back, `daily_at("...", "01:30")` runs at the first 01:30 and not again at
+the repeated one; when clocks go forward and skip 02:00-02:59, a 02:30 task runs at 03:00 instead. Tasks whose minute
+or hour starts with `*` follow the real clock: `hourly` runs in both copies of a repeated hour, and not in a
+skipped one.
+
 ### Testing a schedule without waiting
 
 `Lyn::Schedule.run_due!(time)` runs what is due at any time you choose, and returns the names it ran:

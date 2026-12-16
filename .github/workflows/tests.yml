@@ -1,0 +1,50 @@
+name: tests
+
+# Every push to main and every pull request: the test suite on the oldest Ruby the gemspec allows
+# (required_ruby_version >= 3.3), the newest, and one in between. Ruby 3.3 ships Prism 0.19, whose node
+# accessors have older names than Prism 1.x, so it is the run that catches compiler code written against 1.x.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Ruby ${{ matrix.ruby }}
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.3', '3.4', '4.0']
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # No Bundler: the gem has no runtime dependencies, and the suite runs on the Ruby's own Prism, rake and
+      # minitest (bundled gems), as `rake test` does locally. Through Bundler, minitest 6 would pull in a newer
+      # Prism and hide what Ruby 3.3's Prism 0.19 does
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      # The browser runtime and emitted JS are checked in Node
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      # Lyn::Db's default driver runs the sqlite3 command-line tool
+      - name: sqlite3 command-line tool
+        run: |
+          command -v sqlite3 || { sudo apt-get update && sudo apt-get install -y sqlite3; }
+          sqlite3 --version
+      - name: rake and minitest
+        run: |
+          ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
+          ruby -rprism -rrake -rminitest -e 'puts "Ruby #{RUBY_VERSION}, Prism #{Prism::VERSION}, rake #{Rake::VERSION}, minitest #{Minitest::VERSION}"'
+      - name: Tests
+        run: rake test
