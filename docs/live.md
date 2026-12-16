@@ -1,50 +1,570 @@
 # Realtime `live()` Subscriptions & LiveHub
 
-Subscribe any reactive state variable to server-pushed updates with `live()`—zero WebSocket boilerplate, zero client JS, and automatic scaling features built into `runtime/live.js`.
+This guide shows how to make a page update by itself when data changes on the server: a chat that shows new
+messages, a dashboard counter that goes up when an order arrives, a progress bar for a background job. You write
+two lines: `live(...)` in the component that shows the data, and `live_notify(...)` in the code that changes it.
+There is no WebSocket server to run and no JavaScript to write.
+
+If words like "island" or "server function" are new to you, read [concepts](concepts.md) first.
+
+## Words used in this guide
+
+- **Realtime update**: the page changes on its own, without the visitor clicking reload.
+- **Channel**: a name for one stream of news, like `"chat"`, `"orders"` or `"project:7"`. The server posts news to a
+  channel; browsers that follow that channel hear about it.
+- **Subscribe**: a component says "tell me when there is news on channel X". `live(...)` does this.
+- **Notify** (or publish, broadcast): the server posts news to a channel. `live_notify(...)` does this.
+- **Event**: one piece of news on a channel. It has an `id` (a number that only goes up), the `channel`, a
+  `payload` (any JSON data you choose) and `ts` (when it happened, in Unix seconds).
+- **Cursor**: the id of the last event a browser has seen. The browser sends it back so it only gets newer events.
+- **Polling**: the browser asks the server "anything new?" every few seconds. This is what Lyn's browser runtime does.
+- **Server-sent events (SSE)**: one long HTTP response that the server keeps open and writes events into as they
+  happen. Lyn's server offers this too, for your own scripts and tools (see
+  [below](#built-in-scalability-architecture)).
+- **LiveHub**: the part of Lyn that keeps the recent events in memory and answers the browsers.
+  `Lyn::Live` is a short name for `Lyn::Runtime::LiveHub`.
+
+## How it works, in four steps
+
+1. You open a channel in `bootstrap.rb`: `Lyn::Live.channel("chat")`. Every channel starts closed, so this step
+   is required.
+2. A component reads its data with `messages = live("chat", list_messages())`. On the server, Lyn calls
+   `list_messages()` and renders the page with the result, like any other state.
+3. In the browser, the island asks `GET /_lyn/live?channels=chat&since=<cursor>` every few seconds.
+4. When your code calls `live_notify("chat", ...)`, the next poll returns that event. The browser then calls
+   `list_messages()` again (through the normal RPC endpoint) and redraws the list with the fresh data.
+
+Everyone who has the page open sees the change within a few seconds, including the person who caused it.
 
 ## Subscribing in `.lynr` Components
 
+### Before you start: turn on `bootstrap.rb`
+
+Channels are opened in `bootstrap.rb`, a plain Ruby file that Lyn loads once when the app starts. `lynr new` does
+not create it and does not list it in `lyn.json`, so add the `"bootstrap"` line yourself:
+
+```json
+{
+  "sources": ["ui"],
+  "pages": "ui/pages",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "bootstrap": "bootstrap.rb",
+  "public": "public"
+}
+```
+
+Lyn loads `bootstrap.rb` with `require`, so it runs once per process. Hot reload picks up changes to `.lynr`
+files, but **restart `lynr serve` after you edit `bootstrap.rb`**.
+
+### Example 1: a live team chat
+
+First the data and the channel. This store keeps messages in memory to keep the example short; a real app would
+use a database table (see [database](database.md)).
+
 ```ruby
-# Explicit channel name
-def OrderBoard
-  orders = live("orders", list_orders())
-  return <ul>{orders.map { |o| <li key={o["id"]}>{o["title"]}</li> }}</ul>
+# bootstrap.rb
+# Runs once when the app starts (lynr serve, lynr queue:work, lynr schedule:run, AppTester).
+
+# A tiny in-memory chat store. A real app would use a database table.
+module ChatStore
+  @mutex = Mutex.new
+  @messages = []
+  @next_id = 1
+
+  class << self
+    def recent(limit = 50)
+      @mutex.synchronize { @messages.last(limit).map(&:dup) }
+    end
+
+    def add(author, text)
+      @mutex.synchronize do
+        msg = { "id" => @next_id, "author" => author, "text" => text, "at" => Time.now.strftime("%H:%M") }
+        @next_id += 1
+        @messages << msg
+        msg
+      end
+    end
+  end
 end
 
-# Parameterized channel (e.g. per-project or per-job updates)
-def ProjectBoard(project_id:)
-  tasks = live("project:#{project_id}", list_project_tasks(project_id))
-  return <div>{tasks.length} tasks</div>
+# Live channels are closed until you open them. Anyone may read the chat.
+Lyn::Live.channel("chat")
+```
+
+Now the page:
+
+```ruby
+# ui/pages/chat.lynr
+def list_messages
+  ChatStore.recent
 end
 
-# Single-argument form (channel inferred automatically from RPC name)
-def LiveFeed
-  items = live(list_feed())
-  return <div>{items.length} events</div>
+def send_message(author, text)
+  clean = validate({ author: author, text: text }, { author: "required|max:30", text: "required|max:500" })
+  ChatStore.add(clean["author"], clean["text"])
+  live_notify("chat", { "from" => clean["author"] })
+  ChatStore.recent
+end
+
+def Chat
+  messages = live("chat", list_messages())
+  author = state("Guest")
+  draft = state("")
+  error = state("")
+
+  submit = ->(e) do
+    e.preventDefault()
+    error = ""
+    begin
+      messages = send_message(author, draft)
+      draft = ""
+    rescue => ex
+      error = ex.message
+    end
+  end
+
+  return (
+    <section class="card">
+      <h1>Team chat</h1>
+      <ul>
+        {messages.map { |m| <li key={m["id"]}><strong>{m["author"]}</strong> ({m["at"]}): {m["text"]}</li> }}
+      </ul>
+      <form onSubmit={submit}>
+        <input value={author} onInput={->(e) { author = e.target.value }} />
+        <input value={draft} onInput={->(e) { draft = e.target.value }} placeholder="Say something..." />
+        <button type="submit">Send</button>
+      </form>
+      {error != "" ? <p class="error">{error}</p> : nil}
+    </section>
+  )
 end
 ```
+
+What each part does:
+
+- `list_messages` and `send_message` are **server functions**: lowercase `def`s that the component calls. They run
+  in Ruby on the server; the browser reaches them through `POST /_lyn/rpc`.
+- `messages = live("chat", list_messages())` renders the current messages and subscribes the island to `"chat"`.
+- `send_message` saves the message, then `live_notify("chat", ...)` tells every subscriber that something changed.
+  It also returns the new list, so the sender sees their message at once, without waiting for the next poll.
+- The payload `{ "from" => ... }` is only a hint here. Because `live()` was given a server function, the browsers
+  ignore the payload and call `list_messages()` again.
+
+Run it with `lynr serve .` and open `http://127.0.0.1:8080/chat` in two browser windows. Type in one; the message
+appears in the other within about two seconds.
+
+You can watch the same thing with `curl`, which is a good way to debug. Here is a real session against
+`lynr serve --port 8741`:
+
+```bash
+# Nothing has happened yet: cursor 0, no events
+curl -s "http://127.0.0.1:8741/_lyn/live?channels=chat&since=0"
+# {"cursor":0,"etag":"464a7f3193b12f76","events":[]}
+
+# Send a message the way the browser does (JSON body + X-Lyn-Rpc header)
+curl -s -X POST http://127.0.0.1:8741/_lyn/rpc -H 'Content-Type: application/json' -H 'X-Lyn-Rpc: 1' \
+  -d '{"fn":"send_message","args":["Ada","Hello team!"]}'
+# {"ok":true,"result":[{"id":1,"author":"Ada","text":"Hello team!","at":"12:27"}]}
+
+# The next poll returns the event
+curl -s "http://127.0.0.1:8741/_lyn/live?channels=chat&since=0"
+# {"cursor":1,"etag":"6c7d136c37952645","events":[{"id":1,"channel":"chat","payload":{"from":"Ada"},"ts":1797395235}]}
+
+# An empty message fails validation: HTTP 422 with the field errors
+curl -s -X POST http://127.0.0.1:8741/_lyn/rpc -H 'Content-Type: application/json' -H 'X-Lyn-Rpc: 1' \
+  -d '{"fn":"send_message","args":["Ada",""]}'
+# {"ok":false,"error":"Validation failed","data":{"errors":{"text":["is required"]}}}
+```
+
+### The three ways to call `live()`
+
+`live()` takes a channel and a starting value. What you pass as the starting value decides what the browser does
+when an event arrives.
+
+| You write | On the server | When an event arrives, the browser... |
+| --- | --- | --- |
+| `live("chat", list_messages())` | calls `list_messages()` | calls `list_messages()` again and shows the result |
+| `live("ticker", 0)` | uses `0` | uses the event's **payload** as the new value |
+| `live(recent_activity())` | calls `recent_activity()` and notes which channels it read | calls `recent_activity()` again |
+
+**Form 1: channel + server function (the one you will use most).** The second argument must be a plain call to a
+lowercase function **defined in the same `.lynr` file**, such as `list_messages()` or `project_tasks(project_id)`.
+Lyn remembers the function's name and its arguments, and turns the function into an RPC so the browser can call
+it again. A call with a receiver (`Note.all`, `OrderStore.all`) or a helper defined somewhere else (in
+`bootstrap.rb`, or a Lyn helper like `job_progress`) cannot be called again from the browser. Wrap it in a small
+function in the same file instead:
+
+```ruby
+# ui/components/orders_badge.lynr
+def order_stats
+  orders = OrderStore.all
+  { "count" => orders.length, "revenue_cents" => orders.sum { |o| o["total_cents"] } }
+end
+
+def OrdersBadge
+  stats = live("orders", order_stats())
+  return (
+    <div class="card">
+      <strong>{stats["count"]}</strong> orders today,
+      revenue ${format("%.2f", stats["revenue_cents"] / 100.0)}
+    </div>
+  )
+end
+```
+
+**Form 2: channel + plain value.** When the starting value is not a function call, the browser takes the event's
+payload as the new value. This suits small values that the notifier already knows, like a price or a counter:
+
+```ruby
+# ui/components/ticker.lynr
+def Ticker
+  price = live("ticker", 0)
+  return <p class="card">BTC: <strong>{price}</strong></p>
+end
+```
+
+```ruby
+# bootstrap.rb: open the channel
+Lyn::Live.channel("ticker")
+
+# anywhere on the server (a job, a webhook handler, a console):
+Lyn::Live.notify("ticker", 64000)
+```
+
+Every island showing `Ticker` now shows `64000`. An event with a `nil` payload is ignored in this form. Keep the
+payload the same shape as the starting value: if you start with a number and send a Hash, the page shows the Hash.
+
+**Form 3: one argument, channels found for you.** With a single argument, Lyn runs the function and records which
+channels it *read* while running. Nothing records reads by itself; you mark them, either with
+`Lyn::Live.record_read("name")` or, in Rails, with `Model.lyn_track` (see
+[Rails integration](rails-integration.md#4-realtime-activerecord-subscriptions-livemodel)):
+
+```ruby
+# ui/components/activity_feed.lynr
+def recent_activity
+  Lyn::Live.record_read("activity")
+  ActivityLog.last(10)
+end
+
+def ActivityFeed
+  items = live(recent_activity())
+  return <ul class="card">{items.map { |line| <li>{line}</li> }}</ul>
+end
+```
+
+The rendered island subscribes to `["activity"]` (`ActivityLog` here is an array defined in `bootstrap.rb`, and
+`Lyn::Live.channel("activity")` opens the channel). If the function records nothing, the island subscribes to a
+channel named `"default"`, which you would also have to open and notify. When in doubt, use form 1 and name the
+channel yourself.
+
+### Example 2: one channel per record
+
+Put an id in the channel name when different pages need different news. A task list for project 7 only cares about
+project 7:
+
+```ruby
+# ui/components/project_tasks.lynr
+def project_tasks(project_id)
+  TaskStore.for_project(project_id)
+end
+
+def ProjectTasks(project_id:)
+  tasks = live("project:#{project_id}", project_tasks(project_id))
+  return (
+    <div class="card">
+      <h2>Project {project_id}: {tasks.length} tasks</h2>
+      <ul>{tasks.map { |t| <li key={t["id"]}>{t["title"]}</li> }}</ul>
+    </div>
+  )
+end
+```
+
+Lyn stores the arguments with the subscription, so for `<ProjectTasks project_id={7} />` the browser later calls
+`project_tasks(7)`. This is what the page carries (real output):
+
+```json
+{"live":{"tasks":{"channels":["project:7"],"rpc":"project_tasks","args":[7],"cursor":0}}}
+```
+
+Publish to the same name when a task in that project changes: `live_notify("project:#{task["project_id"]}")`.
+Open all project channels with one wildcard rule; see [Channel Authorization](#channel-authorization).
 
 ## Publishing Updates from the Server
 
-Call `live_notify` from any server RPC, HTTP endpoint, ActiveRecord `LiveModel`, or background `Lyn::Queue` job:
+Inside a `.lynr` file, call `live_notify(channel, payload = nil)` from any server function or endpoint. Everywhere
+else (`bootstrap.rb`, job handlers, models, Rails code, a console) call `Lyn::Live.notify(channel, payload = nil)`,
+which does the same thing. (`live_notify`, `dispatch_job`, `job_progress` and `emit_event` are helpers that exist
+only inside `.lynr` files.)
 
 ```ruby
-live_notify("orders", { action: "created", id: order["id"] })
-live_notify("project:#{project_id}", { action: "moved" })
+# inside a server function in a .lynr file
+live_notify("orders", { "action" => "created", "id" => order["id"] })
+live_notify("project:#{project_id}", { "action" => "moved" })
+
+# anywhere else
+Lyn::Live.notify("chat")   # no payload: "something changed, fetch again"
 ```
 
-## Built-In Scalability Architecture
+### Example 3: a dashboard counter that goes up when an order is created
 
-- **Single multiplexed cursor poll**: Multiple `live()` islands on one page share ONE request to `GET /_lyn/live?channels=orders,jobs&cursor=N`.
-- **ETag / `304 Not Modified`**: Unchanged polls return empty `304` responses with zero JSON parsing.
-- **Adaptive backoff + ±15% jitter**: Automatically slows from `1.5s → 3s → 5s → 10s` when idle and resets instantly on tab focus or new activity.
-- **Cross-tab `BroadcastChannel`**: Sibling browser tabs share batches without multiplying server traffic.
-- **Server-Sent Events (`SSE`)**: Pass `?stream=1` or `Accept: text/event-stream` on `/_lyn/live` for push streaming.
+Orders arrive through a JSON endpoint (from a checkout page, a mobile app, a webhook). The dashboard shows the
+`OrdersBadge` component from above and updates without a reload.
+
+```ruby
+# bootstrap.rb (add to the file from Example 1)
+module OrderStore
+  @mutex = Mutex.new
+  @orders = []
+
+  class << self
+    def all
+      @mutex.synchronize { @orders.map(&:dup) }
+    end
+
+    def create(customer, total_cents)
+      @mutex.synchronize do
+        order = { "id" => @orders.length + 1, "customer" => customer, "total_cents" => total_cents }
+        @orders << order
+        order
+      end
+    end
+  end
+end
+
+Lyn::Live.channel("orders") { |user| true }
+```
+
+```ruby
+# ui/api/orders.lynr
+route "/api/orders", method: "POST"
+def create_order(customer, total_cents)
+  clean = validate({ customer: customer, total_cents: total_cents },
+                   { customer: "required|max:80", total_cents: "required|integer" })
+  order = OrderStore.create(clean["customer"], clean["total_cents"].to_i)
+  live_notify("orders", { "action" => "created", "id" => order["id"] })
+  order
+end
+```
+
+```ruby
+# ui/pages/dashboard.lynr
+def Dashboard
+  Page.title("Dashboard")
+  return (
+    <section>
+      <h1>Dashboard</h1>
+      <OrdersBadge />
+    </section>
+  )
+end
+```
+
+Open `/dashboard`, then create an order from a terminal:
+
+```bash
+curl -s -X POST http://127.0.0.1:8741/api/orders -H 'Content-Type: application/json' \
+  -d '{"customer":"Ada","total_cents":4900}'
+# {"id":1,"customer":"Ada","total_cents":4900}
+
+curl -s "http://127.0.0.1:8741/_lyn/live?channels=orders&since=0"
+# {"cursor":1,"etag":"7a1d8794971ba12f","events":[{"id":1,"channel":"orders","payload":{"action":"created","id":1},"ts":1797395261}]}
+
+# What the browser calls next (form 1: it runs order_stats again)
+curl -s -X POST http://127.0.0.1:8741/_lyn/rpc -H 'Content-Type: application/json' -H 'X-Lyn-Rpc: 1' \
+  -d '{"fn":"order_stats","args":[]}'
+# {"ok":true,"result":{"count":1,"revenue_cents":4900}}
+```
+
+The badge on the open dashboard changes from "0 orders today, revenue $0.00" to "1 orders today, revenue $49.00".
+
+### Other places that publish for you
+
+- **`Lyn::Db::Model`** with `live_channel "tasks"` publishes `{ action: "create" | "update" | "delete", id: }` on
+  every `create`, `update_by_id` and `destroy` (see [database](database.md)).
+- **Rails models** that `include Lyn::Rails::LiveModel` publish on `after_commit` to `"<table>"` and
+  `"<table>:<id>"` (see [Rails integration](rails-integration.md#4-realtime-activerecord-subscriptions-livemodel)).
+- **Background jobs** publish their progress on `"job:<id>"` and a summary on `"jobs"` (see
+  [queue and schedule](queue-and-schedule.md#live-progress-bar-in-ui-components)).
+- **Lyn Studio** has a Live Hub tab where you can send a test event to any channel by hand (see
+  [Studio](studio-lsp-testing.md#unified-lyn-studio-_lynstudio)).
+
+### What to put in the payload
+
+The payload goes to every browser allowed on that channel, so treat it as public to them. Send ids and short
+hints (`{ "action" => "created", "id" => 42 }`), not private data. With form 1 the browser fetches fresh data
+through your server function anyway, and that function can check who is asking.
 
 ## Channel Authorization
 
-Restrict which channels browsers may subscribe to in `bootstrap.rb`:
+Every channel is **closed by default**: a browser that asks for a channel nobody opened gets no events, even if
+events were published. You open channels in `bootstrap.rb` (or `config/initializers/lyn.rb` in Rails) with
+`Lyn::Live.channel(pattern) { |user, channel| ... }`. The block is a **guard**: it returns true to let a visitor
+follow the channel.
 
 ```ruby
-Lyn::Runtime::LiveHub.allow("orders", "tasks", "project:*", "job:*", "jobs")
+# bootstrap.rb
+Lyn::Live.channel("chat")                              # no block: everyone may follow
+Lyn::Live.channel("orders") { |user| !user.nil? }      # signed-in users only
+Lyn::Live.channel("jobs") { |user| Lyn::Auth.allowed?(user, "admin") }
+
+# "project:*" matches "project:7" but not "project:7:files" (a * stands for one part between colons).
+Lyn::Live.channel("project:*") do |user, channel|
+  project_id = channel.split(":").last.to_i
+  user && Array(user["project_ids"]).include?(project_id)
+end
 ```
+
+How it decides:
+
+- An exact name wins over a wildcard. Otherwise the first matching wildcard pattern is used.
+- `*` matches one part between colons: `"project:*"` matches `"project:7"`, not `"project:7:files"` and not
+  `"project"`. Add `"project:*:*"` if you need the longer names.
+- The block may take no arguments, `|user|`, or `|user, channel|`.
+- `user` is whoever your auth setup says is signed in: `config.auth_resolver`, or the `req.user` set by
+  `Lyn::Auth.session_middleware`, or Devise/Warden's user in Rails. It is `nil` for visitors who are not signed in.
+  See [auth](auth-and-middleware.md).
+- The guard is checked on every poll, so a user who loses access stops getting events.
+
+You can check a rule from a console or a test (real results for the rules above):
+
+```ruby
+Lyn::Live.authorized?("project:7", user: { "project_ids" => [7] })        # => true
+Lyn::Live.authorized?("project:9", user: { "project_ids" => [7] })        # => false
+Lyn::Live.authorized?("project:7", user: nil)                             # => false
+Lyn::Live.authorized?("project:7:files", user: { "project_ids" => [7] })  # => false
+Lyn::Live.authorized?("nobody-opened-this")                               # => false
+```
+
+> Older versions of this page showed `Lyn::Runtime::LiveHub.allow(...)`. That method does not exist; use
+> `Lyn::Live.channel(...)` as above.
+
+The guard only decides who hears about changes. The server function that `live()` calls again is a normal RPC,
+so protect it the normal way (with `auth` above the `def`, or a check inside it) if its data is private.
+
+## Built-In Scalability Architecture
+
+This section explains what travels over the network. You don't need it to use `live()`, but it helps when you
+debug.
+
+### Polling, cursors and ETags
+
+All `live()` islands on one page share **one** poll. The browser runtime (`runtime/live.js`, sent only on pages
+that use `live()`) collects every channel and asks:
+
+```text
+GET /_lyn/live?channels=chat,orders&since=12
+```
+
+- `since` is the cursor: the browser gets only events with a higher id. The first cursor comes from the page
+  itself, so a fresh page doesn't replay old events.
+- The answer is `{"cursor": <latest id>, "etag": "...", "events": [...]}`, with only the events of the channels this
+  user may follow.
+- **ETag / `304 Not Modified`**: the browser sends back the last ETag in `If-None-Match`. When nothing changed, the
+  server answers `304` with an empty body:
+
+```bash
+curl -s -i "http://127.0.0.1:8741/_lyn/live?channels=chat&since=1" -H 'If-None-Match: "6c7d136c37952645"' | head -1
+# HTTP/1.1 304 Not Modified
+```
+
+- **Adaptive backoff with jitter**: after a poll with news the browser waits about 1.5 seconds; each empty poll
+  makes it wait longer, `1.5s → 3s → 5s → 10s`. Each wait is moved by up to ±15% at random ("jitter"), so
+  thousands of open tabs don't all ask at the same moment. Any event resets the wait to 1.5 s.
+- **Hidden tabs don't poll.** When the tab comes back into view, it polls at once.
+- **Cross-tab sharing**: a tab that receives events passes them to your other open tabs of the same site with the
+  browser's `BroadcastChannel`, so those tabs update right away too.
+- When an event arrives for a form-1 subscription, each browser waits a random 0–150 ms before calling your server
+  function again, so a busy channel doesn't hit the server with every browser at the same instant.
+
+A request may name at most 64 channels (more gives `400`).
+
+### Server-Sent Events (SSE)
+
+Add `stream=1` and the server keeps the response open and writes each event as it happens:
+
+```bash
+curl -s -N "http://127.0.0.1:8741/_lyn/live?channels=chat&stream=1&since=0"
+```
+
+Real output, while someone sent a second chat message:
+
+```text
+id: 1
+data: {"id":1,"channel":"chat","payload":{"from":"Ada"},"ts":1797395235}
+
+id: 2
+data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
+
+```
+
+- Only `stream=1` turns streaming on (an `Accept: text/event-stream` header alone does not).
+- The stream first sends the events after `since` (or after the `Last-Event-ID` header, which a browser's
+  `EventSource` sends when it reconnects), then new ones as they come.
+- Each stream ends after about 25 seconds with a `: keepalive` comment. An `EventSource` reconnects by itself and
+  carries on from the last id.
+- At most 256 streams are open at once per process; the next one gets `503` with `Retry-After: 5`.
+- Lyn's own browser runtime uses polling, not this stream. The stream is there for your own JavaScript
+  (`new EventSource("/_lyn/live?channels=chat&stream=1")`), scripts and monitoring tools.
+
+### Limits to know
+
+- **Events live in the memory of one Ruby process.** LiveHub keeps the last 1000 events in that process. A
+  notification made in another process (a separate `lynr queue:work` worker, a second server, a Rails console,
+  Sidekiq, a second Puma worker in cluster mode) does not reach browsers polling this one. Run the web server as
+  a single process (threads are fine) and publish from that process. The
+  [queue guide](queue-and-schedule.md#running-the-worker) shows how to run jobs inside the web process for this
+  reason.
+- Restarting the server clears the events and restarts the cursor at 0. Open pages keep their higher cursor and
+  may miss events until the counter passes it, so reload open pages after a restart.
+
+## `Lyn::Live` reference
+
+| Method | What it does |
+| --- | --- |
+| `Lyn::Live.channel(pattern) { \|user, channel\| ... }` | Opens a channel or wildcard pattern; the block decides who may follow it (no block: everyone) |
+| `Lyn::Live.notify(channel, payload = nil)` | Publishes an event and returns it (`id`, `channel`, `payload`, `ts`) |
+| `live_notify(channel, payload = nil)` | The same, inside `.lynr` files |
+| `Lyn::Live.authorized?(channel, user: nil)` | Whether `user` may follow `channel` |
+| `Lyn::Live.cursor` | The id of the latest event |
+| `Lyn::Live.events_since(id, channels:, user: nil)` | What a poll would return: `{"cursor", "etag", "events"}` |
+| `Lyn::Live.recent_events(limit: 50)` | The latest events, newest first (what Studio shows) |
+| `Lyn::Live.channel_patterns` | The opened channel names and patterns |
+| `Lyn::Live.record_read(channel)` | Marks a channel as read, for the one-argument `live(fn())` form |
+| `Lyn::Live.reset!` | Forgets all channels and events (tests) |
+
+## Common mistakes and troubleshooting
+
+**The page never updates.** Check, in order:
+
+1. Is the channel open? Without `Lyn::Live.channel("name")` the poll returns `"events":[]` even after
+   `live_notify`. Try `curl "http://127.0.0.1:8080/_lyn/live?channels=name&since=0"`.
+2. Is `bootstrap.rb` loaded at all? `lyn.json` needs `"bootstrap": "bootstrap.rb"`. After editing `bootstrap.rb`,
+   restart the server.
+3. Do the names match exactly? `live("order", ...)` and `live_notify("orders")` are different channels.
+4. Was the notification made in the same process as the server? See [Limits to know](#limits-to-know).
+5. Is the guard returning false for this user? Test it with `Lyn::Live.authorized?`.
+
+**The browser console shows `[Lyn] live refresh job_progress failed: ... Unknown server function`.** The second
+argument of `live()` calls something the browser can't call again (a helper or a function from another file).
+Wrap it in a function defined in the same `.lynr` file (form 1).
+
+**The list turns into a Hash like `{"action":"created","id":3}` after an update.** You used form 2 by accident:
+`live("notes", Note.all)` has a receiver, so the browser uses the event payload as the new value. Write
+`def list_notes; Note.all; end` in the same file and call `live("notes", list_notes())`.
+
+**Updates arrive late.** An idle page polls only every 10 seconds; the first event brings it back to 1.5 seconds.
+That is the trade-off of polling. If your own JavaScript needs faster first updates, use the SSE stream.
+
+**Updates stop after a deploy or restart.** Reload the open pages; see [Limits to know](#limits-to-know).
+
+**Private data shows up in the browser's network tab.** Payloads go to everyone allowed on the channel. Send ids,
+and let the server function decide what each user may see.
+
+## Next steps
+
+- [Queue and schedule](queue-and-schedule.md): live progress bars for background jobs.
+- [Rails integration](rails-integration.md): `LiveModel` publishes ActiveRecord changes for you.
+- [Uploads and storage](uploads-and-storage.md) and the [live() and uploads overview](live-and-uploads.md).
+- [Studio, LSP and testing](studio-lsp-testing.md): send test events from Studio and test channels with `AppTester`.
+- [Auth](auth-and-middleware.md): where `user` in channel guards comes from.

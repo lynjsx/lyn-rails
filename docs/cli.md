@@ -2,22 +2,399 @@
 
 The `lynr` executable ships with `lyn-rails` and runs with zero external gems.
 
+You use it to create an app, run the development server, check your `.lynr` files for errors, see what routes your
+app has, and run background work. This page explains every command with real output, then lists common problems.
+
+## How to Run `lynr`
+
+| You installed Lyn with | Run commands as |
+| --- | --- |
+| `gem install lyn-rails` | `lynr check` |
+| A `Gemfile` (Bundler) | `bundle exec lynr check` |
+| A clone of the lyn-rails repository | `ruby -Ilib exe/lynr check` (from the repository folder) |
+
+The examples below use the short form `lynr`.
+
+**Which app does a command work on?** Most commands take an optional folder (written `[dir]` below). Without it,
+they use the current folder. The folder should contain `lyn.json`; if it does not, Lyn uses the default settings
+(`ui/` for sources, `ui/pages/` for pages). These two are the same:
+
+```bash
+cd my_app && lynr check
+lynr check my_app
+```
+
+**`bootstrap.rb` is loaded by most commands.** `serve`, `check`, `list`, `cache`, `clear`, `queue:work` and
+`schedule:run` all load the app, which runs the `bootstrap` file named in `lyn.json`. Anything that file needs (for
+example environment variables read with `Lyn::Env.require!`) must be available when you run those commands too,
+including in CI.
+
 ## Command Reference
 
 | Command | Description |
 | --- | --- |
 | `lynr new <dir>` | Scaffold a ready-to-run `.lynr` app (`lyn.json`, `ui/pages/`, `public/`) |
-| `lynr serve [dir] [--port 8080] [--host 127.0.0.1]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
-| `lynr serve [dir] --split=api` | Start a microservice role (`api`, `ui`, `worker`) setting `LYN_SPLIT_ROLE` |
-| `lynr check [dir] [--format=text\|json\|github]` | Parse & compile every `.lynr` file via Prism; exit 1 on any error |
+| `lynr serve [dir] [--port 8080] [--host 127.0.0.1] [--no-hot]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
+| `lynr serve [dir] --split=api` | Start a microservice role (`api`, `ui`, `worker`) setting `LYN_SPLIT_ROLE` (`--only` is an alias) |
+| `lynr check [dir] [--format=text\|json\|github]` | Parse & compile every `.lynr` file via Prism; exit 1 on the first error |
 | `lynr list [dir] [--json]` | List all discovered pages, JSON endpoints, components, and RPCs |
 | `lynr compile <file.lynr>` | Print compiled Ruby SSR module and tree-shaken JS bundle for inspection |
-| `lynr cache [dir]` | Pre-compile all `.lynr` files into `.lyn-cache/` for fast production boot |
+| `lynr cache [dir]` | Write the compiled Ruby and JS of every `.lynr` file into `.lyn-cache/compiled/` |
 | `lynr clear [dir]` | Remove `.lyn-cache/` |
 | `lynr queue:work [dir] [--once]` | Process durable background jobs (`--once` drains queued jobs and exits) |
 | `lynr schedule:run [dir]` | Run all due cron tasks registered in `Lyn::Schedule` (invoke every minute via cron) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print `lyn-rails` and Ruby version |
+| `lynr version` | Print `lyn-rails` and Ruby version (also `-v`, `--version`) |
+| `lynr help` | Print a short usage summary (also `-h`, `--help`, or no command at all) |
+
+Options can be written as `--port=8080` or `--port 8080`.
+
+## `lynr new`
+
+Creates a small working app in a new (or existing) folder.
+
+```bash
+lynr new my_app
+```
+
+```text
+Created lyn-rails app in /home/you/my_app
+Run: lynr serve my_app
+```
+
+It writes `lyn.json`, `public/style.css`, and three pages: `ui/pages/layout.lynr` (header and links),
+`ui/pages/index.lynr` (a counter and a button that calls a Ruby method on the server) and `ui/pages/about.lynr` (a
+static page). It does not create `.env`, `.gitignore` or `bootstrap.rb`.
+
+> **Careful**: if the folder already contains files with those names, `lynr new` overwrites them without asking.
+> Run it on a new folder.
+
+`lynr new` without a folder name prints `Usage: lynr new <directory>` and exits with status 1.
+
+## `lynr serve`
+
+Starts the built-in web server for development.
+
+```bash
+lynr serve --port 8080
+```
+
+```text
+[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
+[lyn-rails] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--port N` | `8080` | Port to listen on. |
+| `--host ADDR` | `127.0.0.1` | Address to listen on. `127.0.0.1` accepts connections from your own computer only. Use `0.0.0.0` to let other devices on your network (a phone, a VM) reach it. |
+| `--no-hot` | hot reload on | Turn off hot reload. This also turns off Lyn Studio and the detailed error messages. |
+| `--split=ROLE` / `--only=ROLE` | none | Run as one role of a split deployment. See [Microservices](microservices.md). |
+
+What **hot reload** does: on every request, the server checks whether any `.lynr` file changed, and recompiles
+only the changed ones. Refresh the browser to see your edit. `bootstrap.rb` and `lyn.json` are read once at
+startup, so restart the server (`Ctrl+C`, then `lynr serve` again) after changing them.
+
+What changes with `--no-hot`:
+
+```bash
+lynr serve --no-hot
+```
+
+```text
+[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: off)
+```
+
+- `.lynr` files are compiled once at startup; edits need a restart.
+- `/_lyn/studio` answers `404`.
+- An unexpected error in a server function or endpoint answers `{"ok":false,"error":"Internal Server Error"}`
+  instead of the real message and stack trace. This is what you want in production, because error messages can
+  reveal details about your code.
+
+With `--split`, the server prints the role first. When `LYN_SERVICE_SECRET` is set and the role is not `ui`, server
+function calls must carry a valid signature:
+
+```text
+Lyn split service role: api
+RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)
+[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
+```
+
+`lynr serve` keeps running until you press `Ctrl+C`.
+
+## `lynr check`
+
+Compiles every `.lynr` file without starting a server. Run it before committing, and in CI.
+
+```bash
+lynr check
+```
+
+```text
+No problems in 8 files (8 components, 2 server functions, 0 endpoints).
+```
+
+When a file has a syntax error, `lynr check` prints the file, line and column, and exits with status 1:
+
+```text
+/home/you/my_app/ui/pages/broken.lynr:2:21: Mismatched closing tag </div>; expected </p> (opened at line 2)
+```
+
+It stops at the **first** error. Fix it and run `lynr check` again until it reports no problems.
+
+Choose the output format with `--format`:
+
+| Format | Use it for | Output on error |
+| --- | --- | --- |
+| `text` (default) | Reading in a terminal | `file:line:col: message` |
+| `json` | Scripts and editors | `{"ok":false,"errors":[{"file":"...","line":2,"col":21,"message":"Mismatched closing tag </div>; expected </p> (opened at line 2)"}]}` |
+| `github` | GitHub Actions | `::error file=...,line=2,col=21::Mismatched closing tag </div>; expected </p> (opened at line 2)` |
+
+On success, `--format=json` prints a summary:
+
+```json
+{"ok":true,"files":8,"components":8,"rpcs":2,"endpoints":0,"errors":[]}
+```
+
+What `lynr check` does **not** catch: it checks syntax and compiles the files, but it does not run your pages.
+Mistakes such as calling a method that does not exist, a page whose component name does not match its file name,
+or two sibling tags in one `return (...)` only show up when you open the page or run `lynr list`. See
+[Troubleshooting](#troubleshooting).
+
+## `lynr list`
+
+Shows every URL, endpoint, server function and component Lyn found. Use it when a page answers 404, or to check
+which methods the browser can call.
+
+```bash
+lynr list
+```
+
+```text
+Pages:
+  GET /greeting                -> Greeting (/home/you/my_app/ui/pages/greeting.lynr)
+  GET /clicks                  -> Clicks (/home/you/my_app/ui/pages/clicks.lynr)
+  GET /about                   -> About (/home/you/my_app/ui/pages/about.lynr)
+  GET /hello                   -> Hello (/home/you/my_app/ui/pages/hello.lynr)
+  GET /                        -> Index (/home/you/my_app/ui/pages/index.lynr)
+  GET /users/:id               -> UserShow (/home/you/my_app/ui/pages/users/show.lynr)
+Endpoints:
+Server Functions (RPC): make_greeting, greet_server
+Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
+```
+
+- **Pages** are the URLs that render a component. `:id` marks a part of the URL that becomes a keyword argument.
+- **Endpoints** are lowercase methods with a `route` line. An app with an upload endpoint shows a line such as
+  `POST   /api/avatar           -> upload_avatar (/home/you/my_app/ui/api/upload.lynr)`.
+- **Server Functions (RPC)** are the lowercase methods the browser is allowed to call through `POST /_lyn/rpc`.
+  Every name here is reachable by anyone who can reach your app, so each one should validate its arguments and,
+  when needed, check the user (see [Auth](auth-and-middleware.md)). A method that is missing from this list cannot
+  be called from the browser.
+- **Components** lists every component name. Names are shared across files; if you expected two components with
+  the same name, one of them replaced the other.
+
+`--json` prints the same information as JSON (`pages`, `endpoints`, `rpcs`, `components`), for scripts:
+
+```json
+{
+  "pages": [
+    {
+      "path": "/greeting",
+      "component": "Greeting",
+      "file": "/home/you/my_app/ui/pages/greeting.lynr"
+    }
+  ],
+  "endpoints": [],
+  "rpcs": [
+    "make_greeting",
+    "greet_server"
+  ],
+  "components": [
+    "About",
+    "Clicks",
+    "Greeting",
+    "Hello",
+    "Index",
+    "Layout",
+    "NotFound",
+    "UserShow"
+  ]
+}
+```
+
+(Shortened: the real output lists every page in `"pages"`.)
+
+## `lynr compile`
+
+Shows what Lyn generates from one file: the Ruby module used on the server, and the JavaScript sent to the
+browser. You never need this to build an app, but it is the best way to see what is going on, or to check that a
+page really sends no JavaScript.
+
+```bash
+lynr compile ui/pages/about.lynr
+```
+
+```text
+=== RUBY (Lyn::Compiled::M_About_77182fc61579) ===
+# frozen_string_literal: true
+# Compiled by lyn-rails from /home/you/my_app/ui/pages/about.lynr
+
+module Lyn::Compiled::M_About_77182fc61579
+  extend ::Lyn::Runtime::Helpers
+
+  def self.About(children: nil)
+    Page.title("About — lyn-rails")
+    return ::Lyn::Runtime::RawHtml.wrap(::Lyn::Runtime::RawHtml.new("<section" + (" class=\"card\"") + ">" + ...))
+  end
+
+end
+
+Lyn::Compiled::M_About_77182fc61579::LYN_CLIENT_PROPS = {}.freeze
+=== JS (modules: ; rb: ) ===
+(0 bytes — static component)
+```
+
+(The long `RawHtml` line is shortened here.)
+
+For an interactive page, the JS part shows which runtime modules and Ruby helpers the page needs, and the
+generated handlers:
+
+```bash
+lynr compile ui/pages/clicks.lynr
+```
+
+```text
+=== JS (modules: ; rb: ) ===
+__lyn.register("Clicks", { events: [{ el: 0, event: "click", fn: (s, p, e) => { (s.count += 1); } }], texts: { "0": (s, p) => (s.count) } });
+```
+
+- `modules:` lists the parts of the browser runtime the file uses, such as `server` (calls to server functions),
+  `blocks` (markup that appears, disappears or repeats), `live`, `call`, `nav`.
+- `rb:` lists the Ruby methods translated to JavaScript, such as `upcase` or `map`. Only those are sent to the
+  browser. See [Ruby Functions in the Browser](browser-stdlib.md).
+- A call to a server function shows up as `await __lyn.callServer("name", [...])`. If you expected a server call
+  and see a plain `name(...)` instead, the method is not defined in the same file.
+
+The argument must be a path to a `.lynr` file. Without one, `lynr compile` prints
+`Usage: lynr compile <file.lynr>` and exits with status 1.
+
+## `lynr cache` and `lynr clear`
+
+`lynr cache` compiles every `.lynr` file and writes the result to the `cache` folder from `lyn.json` (default
+`.lyn-cache/`), one `.rb` file per source file and a `.js` file for each interactive one:
+
+```bash
+lynr cache
+```
+
+```text
+Compiled 8 files into /home/you/my_app/.lyn-cache
+```
+
+```text
+.lyn-cache/compiled/
+├── about.77182fc61579.rb
+├── clicks.783a95656ab5.js
+├── clicks.783a95656ab5.rb
+├── ...
+```
+
+The number in each file name is a fingerprint of the source, so it changes when the file changes.
+
+`lynr clear` deletes the whole folder:
+
+```text
+Cleared /home/you/my_app/.lyn-cache
+```
+
+> **Note**: the app does not read `.lyn-cache/` when it starts. The server always compiles `.lynr` files from
+> source at boot (which also checks them). Use `lynr cache` to inspect or archive the generated code, and add
+> `.lyn-cache/` to `.gitignore`.
+
+## `lynr queue:work`
+
+Runs background jobs that were queued with `dispatch_job(...)` / `Lyn::Queue.dispatch(...)`. Jobs are defined in
+`bootstrap.rb` with `Lyn::Queue.define`. See [Queue & Schedule](queue-and-schedule.md).
+
+```bash
+lynr queue:work --once
+```
+
+```text
+Processed 0 job(s).
+```
+
+```bash
+lynr queue:work
+```
+
+```text
+Lyn Rails queue worker started (Ctrl+C to stop)...
+```
+
+- `--once` runs every job that is ready, prints how many ran, and exits.
+- Without `--once`, the worker keeps running and checks for jobs a few times per second.
+
+Things to know, because the worker is a **separate process** from the web server:
+
+- The worker only sees jobs stored on disk. Call `Lyn::Queue.use_directory(...)` in `bootstrap.rb` (and make sure
+  `lyn.json` names `bootstrap.rb`). Without it, jobs live only in the memory of the process that queued them, and
+  the worker reports `Processed 0 job(s).`
+- The worker reads that folder **when it starts**. A long-running `lynr queue:work` does not see jobs queued after
+  it started. Running `lynr queue:work . --once` regularly (for example every minute from cron) picks up new jobs
+  each time.
+- Progress reported by a job in the worker process (`job.progress(...)`) does not reach `live()` subscribers of the
+  web server, which run in another process. For live progress bars, run jobs inside the web server process instead
+  (see [recipe 10 in the cookbook](snippets.md#10-background-job-with-live-progress-bar)).
+
+## `lynr schedule:run`
+
+Runs the scheduled tasks that are due **this minute**, then exits. Tasks are registered in `bootstrap.rb`:
+
+```ruby
+# bootstrap.rb
+Lyn::Schedule.every_minute("heartbeat") { |time| puts "heartbeat at #{time.strftime('%H:%M')}" }
+Lyn::Schedule.daily_at("nightly_report", "02:30") { puts "building report" }
+```
+
+```bash
+lynr schedule:run
+```
+
+```text
+heartbeat at 12:34
+Ran scheduled task(s): heartbeat
+```
+
+When nothing is due, it prints `No scheduled tasks due.`
+
+`lynr schedule:run` does not keep running by itself. Ask your system's scheduler to start it once a minute, for
+example with a crontab line:
+
+```text
+* * * * * cd /path/to/my_app && bundle exec lynr schedule:run . >> log/schedule.log 2>&1
+```
+
+Other helpers: `every_five_minutes`, `hourly(name, minute: 0)`, `weekly(name, day: 0, hhmm: "00:00")` and
+`cron(name, "*/15 * * * *")` for any 5-field cron expression. See [Queue & Schedule](queue-and-schedule.md).
+
+## `lynr lsp`
+
+Starts the Lyn language server on standard input/output (LSP 3.17). You do not run it by hand: your editor starts
+it to show `.lynr` errors as you type. See [Lyn Studio, LSP & Testing](studio-lsp-testing.md) for editor setup.
+
+## `lynr version` and `lynr help`
+
+```bash
+lynr version
+```
+
+```text
+lyn-rails 0.2.2 (Ruby 4.0.7)
+```
+
+`lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary
+and exits with status 1.
 
 ## CI / GitHub Actions Integration
 
@@ -28,11 +405,77 @@ Add a fast static check step with native GitHub annotations:
   run: bundle exec lynr check . --format=github
 ```
 
+On an error, GitHub Actions shows the message on the job summary; the step fails because `lynr check` exits with
+status 1. Remember that the check loads `bootstrap.rb`: give the step the environment variables it needs.
+
 ## Production Precompilation
 
-Pre-compile templates during your Docker or deploy build:
+Check the templates during your Docker or deploy build, so a broken file fails the build instead of the running
+app:
 
 ```bash
 bundle exec lynr check .
 bundle exec lynr cache .
 ```
+
+`lynr check` is the important step. `lynr cache` writes the generated code to `.lyn-cache/` for inspection; the
+app compiles from source at startup either way (see [the note above](#lynr-cache-and-lynr-clear)).
+
+Run your app in production with hot reload off. `Lyn::Http::App` is a Rack application (`call(env)`), so it can be
+mounted in Rails (see [Rails Integration](rails-integration.md)) or served by any Rack server. With the built-in
+server, use `lynr serve . --no-hot --host 0.0.0.0 --port 8080`.
+
+## Exit Codes
+
+| Command | Exit status 0 | Exit status 1 |
+| --- | --- | --- |
+| `lynr check` | No problems | A file has a compile error |
+| `lynr new`, `lynr compile` | Done | Missing or wrong argument (usage printed) |
+| `lynr help`, `lynr version` | Always | — |
+| Unknown command | — | Always (usage printed) |
+
+Scripts can rely on these, for example `lynr check || exit 1`.
+
+## Troubleshooting
+
+**`command not found: lynr`**
+: Use `bundle exec lynr` if Lyn is in your `Gemfile`. Otherwise run `gem env`, find "EXECUTABLE DIRECTORY", and
+  add it to your `PATH`.
+
+**`Address already in use - bind(2) for "127.0.0.1" port 8080 (Errno::EADDRINUSE)`**
+: Another program already uses the port, often a `lynr serve` you started earlier in another terminal. Stop it, or
+  choose another port with `--port 3001`.
+
+**`lynr check` says "No problems", but the page is broken**
+: `check` only compiles. Run `lynr list` to see whether the page and its server functions were found, open the page
+  with `lynr serve`, and look at the browser console. Common causes: a component name that does not match its file
+  name, a method called from another file, or a block variable named `p`, `s` or `e` inside an event handler (see
+  the [cookbook's common mistakes](snippets.md#common-mistakes)).
+
+**A page answers 404**
+: Run `lynr list`. If the page is missing, check that the file is under the `pages` folder from `lyn.json`, ends in
+  `.lynr`, and defines a component named after the file (`contact_us.lynr` → `def ContactUs` → `/contact-us`).
+
+**A method is missing from "Server Functions (RPC)"**
+: Only lowercase methods called from an event handler, a `call()` callback or a `live()` value **in the same file**
+  are listed. A method used only while building the page is intentionally not callable from the browser.
+
+**A command crashes with `KeyError` or another error from `bootstrap.rb`**
+: The command loaded `bootstrap.rb`, and it failed. Provide the environment variables it needs (or a `.env` file),
+  or fix the error it prints.
+
+**Studio answers 404**
+: Studio is only on with hot reload. Start the server without `--no-hot`, and open it through `localhost` or
+  `127.0.0.1`.
+
+**`lynr queue:work` never runs my job**
+: See the notes under [`lynr queue:work`](#lynr-queuework): set `Lyn::Queue.use_directory` in `bootstrap.rb`, and
+  restart the worker (or use `--once`) after jobs are queued.
+
+## Next Steps
+
+- [Getting Started](getting-started.md): create and run your first app.
+- [How Lyn Rails Works](concepts.md): what the generated Ruby and JavaScript are for.
+- [Lyn Studio, LSP & Testing](studio-lsp-testing.md): the developer dashboard, editor support and `AppTester`.
+- [Queue & Schedule](queue-and-schedule.md): defining jobs and scheduled tasks.
+- [Microservices](microservices.md): `--split` roles and signed service calls.

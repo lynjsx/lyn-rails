@@ -6,13 +6,19 @@ Write server-rendered HTML, reactive browser islands, HTML5 Drag-and-Drop, realt
 
 ```ruby
 # ui/pages/index.lynr
+def list_notes
+  Note.all
+end
+
 def save_note(text)
   clean = validate({ text: text }, { text: "required|min:2|max:140" })
   Note.create(body: clean["text"])
+  live_notify("notes")   # every open page re-runs list_notes()
+  list_notes
 end
 
 def Notes
-  notes = live("notes", Note.all)
+  notes = live("notes", list_notes())
   draft = state("")
   Page.title("Notes (#{notes.length})")
 
@@ -34,18 +40,31 @@ end
 | **Config & `.env`** | `Lyn::Env` | Zero-dep `.env` loader (`Env.load`, `Env.get`, `Env.int`, `Env.bool`, `Env.require!`) |
 | **Database & ORM** | `Lyn::Db` | Lazy `Db.register`, opt-in WAL SQLite3 + ActiveRecord/PG/MySQL adapters, fluent `Query`, `Model` with `live_channel`, `Migrator` |
 | **Cache & Redis** | `Lyn::Cache` | `MemoryStore`, `FileStore`, and pure-Ruby TCP RESP2 `RedisStore` (`remember`, `increment`, TTL) |
-| **Durable Queue** | `Lyn::Queue` | Retries + exponential backoff, dead-letter jobs, live `job.progress(pct, msg)` → `live("job:#{id}", job_progress(id))` |
+| **Durable Queue** | `Lyn::Queue` | Retries + exponential backoff, dead-letter jobs, live `job.progress(pct, msg)` progress bars (see [queue-and-schedule.md](docs/queue-and-schedule.md)) |
 | **Cron Scheduler** | `Lyn::Schedule` | 5-field cron matcher (`every_minute`, `hourly`, `daily_at`, `weekly`, `lynr schedule:run`) |
 | **Storage & S3/R2** | `Lyn::Storage` | `LocalDisk` + pure-Ruby AWS Signature V4 `S3Disk` (`put`, `get`, `delete`, `signed_url`) |
-| **Mailer** | `Lyn::Mail` | Component HTML emails (`deliver_component`), `ArrayDriver`, `LogDriver`, pure-Ruby `SmtpDriver` |
+| **Mailer** | `Lyn::Mail` | HTML emails rendered from components, `ArrayDriver`, `LogDriver`, pure-Ruby `SmtpDriver` (local relays/Mailpit; see [mail.md](docs/mail.md)) |
 | **Auth & Security** | `Lyn::Auth` | PBKDF2-HMAC-SHA256 passwords, HMAC-SHA256 signed sessions, CSRF, OAuth 2.0 PKCE, middleware |
 | **Realtime & Mesh** | `LiveHub`, `Events`, `Service` | Multiplexed ETag 304 + SSE `live()`, Domain Events, HMAC-signed microservice RPCs & `--split` |
 | **DX & Rails** | `Studio`, `Lsp`, `AppTester`, `Railtie` | Unified Lyn Studio (`/_lyn/studio`), LSP 3.17, `AppTester`, Rails `<%= lyn(...) %>` + `LiveModel` |
 
 ## Documentation
 
+### New to Lyn Rails? Start here
+
+Read these in order. Each guide starts simple and builds up to real use cases, and ends with common mistakes and where to go next.
+
+1. [Getting Started](docs/getting-started.md): install, create an app, and run it.
+2. [How Lyn Rails Works](docs/concepts.md): what runs on the server, what runs in the browser, and the words used across these docs.
+3. [Components & State](docs/components.md): build interactive UI with `state()` and event handlers.
+4. [Pages & Routing](docs/pages.md): add pages, URLs, layouts, and navigation.
+5. [Common Snippets & Cookbook](docs/snippets.md): copy-paste recipes for everyday tasks.
+
+Then pick the topics your app needs from the lists below.
+
 ### Getting Started
 - [Getting Started, Config & `.env`](docs/getting-started.md)
+- [How Lyn Rails Works (concepts & glossary)](docs/concepts.md)
 - [Common Snippets & Cookbook](docs/snippets.md)
 - [CLI Commands & Scaffolding](docs/cli.md)
 
@@ -65,8 +84,11 @@ end
 
 ### Realtime & Scale
 - [Realtime `live()` Subscriptions & LiveHub](docs/live.md)
+- [Live Updates with Uploads (overview)](docs/live-and-uploads.md)
 - [Durable Job Queue, Live `job_progress()` & Cron Scheduler](docs/queue-and-schedule.md)
-- [Microservices (`--split`) & Ruby on Rails Integration](docs/microservices.md)
+- [Microservices (`--split`)](docs/microservices.md)
+- [Using Lyn inside a Rails App](docs/rails-integration.md)
 
 ### Developer Experience
 - [Lyn Studio, LSP 3.17 & `AppTester`](docs/studio-lsp-testing.md)
+- [CLI, LSP, Testing, Errors & Backtraces](docs/cli-lsp-testing.md)

@@ -1,20 +1,33 @@
 # Getting Started, Config & `.env`
 
-Lyn Rails compiles inline JSX inside Ruby 3.3+ / 4.0+ (`.lynr` files) using Ruby's built-in **Prism** parser—requiring **0 external gems** and **no Node.js**.
+Lyn Rails lets you write web pages as Ruby methods that return HTML. The HTML goes straight into your Ruby code,
+in `.lynr` files:
+
+```ruby
+# ui/pages/hello.lynr
+def Hello
+  return <h1>Hello from Ruby {RUBY_VERSION}</h1>
+end
+```
+
+Lyn compiles these files with Ruby's built-in **Prism** parser (part of Ruby 3.3+ / 4.0+). It needs
+**0 external gems** and **no Node.js**.
+
+This guide takes you from an empty folder to a small app with a static page, an interactive page, a page that
+calls Ruby on the server, and a page with a URL parameter. It takes about 20 minutes. If you want to understand
+how things work under the hood first, read [How Lyn Rails Works](concepts.md).
 
 ## Requirements
 
-- Ruby **3.3+** or **4.0+** (ships with Prism in stdlib)
+- Ruby **3.3+** or **4.0+** (ships with Prism in stdlib). Check with `ruby -v`.
 - Zero external runtime gem dependencies
-- Optional: Ruby on Rails 7.1+ / 8.0+ when embedding inside Rails
+- Optional: Ruby on Rails 7.1+ / 8.0+ when embedding inside Rails (see [Rails Integration](rails-integration.md))
+
+You do not need Node.js, npm, a JavaScript bundler or a database to follow this guide.
 
 ## Installation
 
-Add to your `Gemfile` or install directly:
-
-```ruby
-gem "lyn-rails", "~> 0.2"
-```
+Install the gem directly:
 
 ```bash
 gem install lyn-rails
@@ -22,21 +35,346 @@ lynr version
 # lyn-rails 0.2.2 (Ruby 3.4.3)
 ```
 
+Or add it to your `Gemfile` and run `bundle install`:
+
+```ruby
+gem "lyn-rails", "~> 0.2"
+```
+
+With Bundler, put `bundle exec` in front of every command (`bundle exec lynr version`).
+
+`lynr version` prints the Lyn Rails version and the Ruby version it runs on. If you see `command not found: lynr`,
+see [Common mistakes](#common-mistakes) below.
+
 ## Scaffold & Run a Standalone App
+
+Create a new app in a folder called `my_app`:
 
 ```bash
 lynr new my_app
+```
+
+```text
+Created lyn-rails app in /home/you/my_app
+Run: lynr serve my_app
+```
+
+`lynr new` creates these files:
+
+```text
+my_app/
+├── lyn.json              # App settings (where your files are, navigation mode)
+├── public/
+│   └── style.css         # Static files, served as-is at /style.css
+└── ui/
+    └── pages/
+        ├── layout.lynr   # Wraps every page: header with Home and About links
+        ├── index.lynr    # The home page, GET /
+        └── about.lynr    # GET /about
+```
+
+Start the development server:
+
+```bash
 cd my_app
 lynr serve --port 8080
+```
+
+```text
+[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
+[lyn-rails] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
 ```
 
 Open:
 - App: `http://127.0.0.1:8080/`
 - Lyn Studio: `http://127.0.0.1:8080/_lyn/studio`
 
+On the home page you will see a click counter and a text box with a **Call Ruby Server** button. Click it: the
+browser asks the server to run a Ruby method and shows the answer, including the server's Ruby version and time.
+The **About** page is fully static: its component sends no JavaScript.
+
+**Lyn Studio** is a dashboard for developers. It lists your routes and server functions, recent requests,
+background jobs, live channels, and your environment variables with secrets hidden. It is only available while
+hot reload is on, and only from `localhost`/`127.0.0.1`.
+
+**Hot reload** is on by default with `lynr serve`: on each request the server checks your `.lynr` files and
+recompiles the ones you changed. Save a file, refresh the browser, and you see the change without restarting the
+server. Keep the server running while you work through the rest of this guide. Stop it with `Ctrl+C`.
+
+## Your first page
+
+Create a new file:
+
+```ruby
+# ui/pages/hello.lynr
+def Hello
+  Page.title("Hello")
+
+  return (
+    <section class="card">
+      <h1>Hello, Lyn!</h1>
+      <p>Today is {Time.now.strftime("%A")}.</p>
+    </section>
+  )
+end
+```
+
+Open `http://127.0.0.1:8080/hello`. You will see the heading and "Today is Wednesday." (with today's day). The
+server sends this HTML inside the layout:
+
+```html
+<section class="card"><h1>Hello, Lyn!</h1><p>Today is Wednesday.</p></section>
+```
+
+What is going on:
+
+- **The file name gives the URL.** `ui/pages/hello.lynr` answers `GET /hello`.
+- **The method name must match the file name**, in CamelCase: `hello.lynr` needs `def Hello`, and
+  `team_members.lynr` would need `def TeamMembers` (and would answer `/team-members`).
+- **A capitalized method is a component.** It returns markup. The markup goes inside `return ( ... )`; the
+  parentheses let it span several lines.
+- **`{ ... }` runs Ruby.** `{Time.now.strftime("%A")}` is evaluated on the server and its result is written into
+  the HTML. Text is HTML-escaped automatically, so a value like `<script>` shows up as text. `nil`, `true` and
+  `false` show nothing.
+- **`Page.title("Hello")`** sets the browser tab title.
+- **The layout wraps the page.** The header with **Home** and **About** links comes from `ui/pages/layout.lynr`,
+  which receives your page as `children`.
+- **This page is static.** It has no changing values and no event handlers, so the server sends finished HTML and
+  no JavaScript for it.
+
+## Make it interactive
+
+Now a page with a button that changes something:
+
+```ruby
+# ui/pages/clicks.lynr
+def Clicks
+  count = state(0)
+
+  return (
+    <section class="card">
+      <h1>Click counter</h1>
+      <p>You clicked {count} times.</p>
+      <button onClick={-> { count += 1 }}>Click me</button>
+    </section>
+  )
+end
+```
+
+Open `http://127.0.0.1:8080/clicks` and click the button three times. The text changes to "You clicked 3 times."
+without reloading the page.
+
+- **`state(0)`** creates a value that can change while the page is open, starting at `0`.
+- **`onClick={-> { count += 1 }}`** is an event handler: a Ruby lambda that runs in the browser when the button is
+  clicked. Lyn translated it to JavaScript for you.
+- **Assigning to `count`** updates every place on the page that shows it. Only the number changes; nothing else is
+  redrawn and nothing is sent to the server.
+
+Because this component has state and an event handler, it is an **island**: an interactive area in an otherwise
+static page. Read [How Lyn Rails Works](concepts.md) to see exactly what the server sends.
+
+## Call Ruby on the server
+
+Event handlers run in the browser. When a handler needs the server (a database, files, the server's clock, a
+secret API key), put that work in a **lowercase** method in the same file and call it from the handler:
+
+```ruby
+# ui/pages/greeting.lynr
+def make_greeting(name)
+  clean = name.to_s.strip
+  clean = "stranger" if clean.empty?
+  "Hello, #{clean}! The server clock says #{Time.now.strftime('%H:%M')}."
+end
+
+def Greeting
+  name    = state("")
+  message = state("")
+
+  return (
+    <section class="card">
+      <h1>Say hello to the server</h1>
+      <input value={name} placeholder="Your name" onInput={->(e) { name = e.target.value }} />
+      <button onClick={-> { message = make_greeting(name) }}>Send</button>
+      {message != "" ? <p>{message}</p> : nil}
+    </section>
+  )
+end
+```
+
+Open `/greeting`, type "Ana" and click **Send**. The page shows "Hello, Ana! The server clock says 12:29.".
+
+- **`onInput={->(e) { name = e.target.value }}`** copies what you type into the `name` state. `e` is the browser
+  event; `e.target.value` is the text in the input. Setting `value={name}` keeps the input and the state in sync.
+- **`make_greeting(name)` inside the click handler** is sent to the server. Lyn registers `make_greeting` as a
+  **server function**, the browser posts the arguments to `/_lyn/rpc`, the server runs the method, and the result
+  is assigned to `message`. You do not write `fetch`, `async` or `await`.
+- **`{message != "" ? <p>{message}</p> : nil}`** shows the paragraph only when there is a message. `nil` renders
+  nothing.
+
+> **Security**: a server function can be called by anyone who can reach your app, with any arguments, not only by
+> your page. Treat its arguments like form input: clean and validate them (the built-in `validate(...)` helper
+> helps), and protect methods that need a signed-in user with `auth`. See
+> [Auth & Middleware](auth-and-middleware.md).
+
+## Pages with URL parameters
+
+To build one page for many URLs (`/users/1`, `/users/2`, ...), put a `route` line above the component and give the
+component a keyword argument with the same name as the `:id` placeholder:
+
+```ruby
+# ui/pages/users/show.lynr
+route "/users/:id"
+def UserShow(id:)
+  Page.title("User ##{id}")
+
+  return (
+    <section class="card">
+      <h1>User number {id}</h1>
+      <p>This page was built for the URL /users/{id}.</p>
+    </section>
+  )
+end
+```
+
+Open `/users/7`: the heading says "User number 7" and the tab title is "User #7".
+
+- The value of `id` is always a **string** (`"7"`). Convert it with `id.to_i` before looking up a record.
+- Without a `route` line, required keyword arguments are added to the file-based URL instead. For example
+  `ui/pages/users/profile.lynr` with `def Profile(id:)` answers `/users/profile/:id`.
+- File names with square brackets, such as `users/[id].lynr`, do **not** create a route in Lyn Rails. Use one of
+  the two ways above.
+
+## A custom 404 page
+
+Without one, unknown URLs get a bare "404 Not Found". Add a `NotFound` component anywhere under `ui/pages/`:
+
+```ruby
+# ui/pages/not_found.lynr
+def NotFound
+  Page.title("Page not found")
+
+  return (
+    <section class="card">
+      <h1>We could not find that page</h1>
+      <p><a href="/">Go back home</a></p>
+    </section>
+  )
+end
+```
+
+Now `/does-not-exist` shows this page inside your layout, with HTTP status 404.
+
+## Check your work
+
+Two commands help you catch mistakes before you open the browser. Run them from the app folder:
+
+```bash
+lynr check
+```
+
+```text
+No problems in 8 files (8 components, 2 server functions, 0 endpoints).
+```
+
+`lynr check` compiles every `.lynr` file and stops at the first syntax error it finds, printing file, line and
+column:
+
+```text
+/home/you/my_app/ui/pages/broken.lynr:2:21: Mismatched closing tag </div>; expected </p> (opened at line 2)
+```
+
+`lynr list` shows every URL and server function the app has:
+
+```bash
+lynr list
+```
+
+```text
+Pages:
+  GET /greeting                -> Greeting (/home/you/my_app/ui/pages/greeting.lynr)
+  GET /clicks                  -> Clicks (/home/you/my_app/ui/pages/clicks.lynr)
+  GET /about                   -> About (/home/you/my_app/ui/pages/about.lynr)
+  GET /hello                   -> Hello (/home/you/my_app/ui/pages/hello.lynr)
+  GET /                        -> Index (/home/you/my_app/ui/pages/index.lynr)
+  GET /users/:id               -> UserShow (/home/you/my_app/ui/pages/users/show.lynr)
+Endpoints:
+Server Functions (RPC): make_greeting, greet_server
+Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
+```
+
+If a page you created is missing from this list, its component name probably does not match its file name. See
+[CLI Commands](cli.md) for every command.
+
+## Project Structure
+
+As an app grows, this layout works well. Only `lyn.json` and `ui/pages/` are required. `lynr new` does not create
+`.env`, `.gitignore`, `bootstrap.rb` or the other folders: add them when you need them.
+
+```text
+my_app/
+├── .env                  # Local environment variables (keep it out of Git)
+├── .gitignore            # List .env and .lyn-cache/ here
+├── lyn.json              # App config (sources, pages, navigation, public, bootstrap)
+├── bootstrap.rb          # Startup hook (Env, Db, Cache, Queue jobs, Schedule, live channels)
+├── public/
+│   └── style.css         # Static assets served directly
+└── ui/
+    ├── api/
+    │   └── endpoints.lynr     # JSON endpoints: lowercase methods with `route "/api/..."`
+    ├── components/
+    │   └── badges.lynr        # Components shared by several pages
+    └── pages/
+        ├── layout.lynr        # Shared page shell: def Layout(children:)
+        ├── index.lynr         # GET /
+        ├── about.lynr         # GET /about
+        ├── not_found.lynr     # def NotFound: shown for unknown URLs (404)
+        └── users/
+            └── show.lynr      # route "/users/:id" above def UserShow(id:)
+```
+
+- Every `.lynr` file under a folder listed in `"sources"` is compiled. Its components can be used from any other
+  file, so component names must be unique across the whole app.
+- Only files under `"pages"` become URLs (plus any component with a `route` line).
+- Lowercase methods can only be called from the same file. Shared Ruby code (a store, an API client) belongs in a
+  plain Ruby file loaded from `bootstrap.rb`.
+- Files in `public/` are served as they are, at the same path: `public/style.css` is `/style.css`. Files and
+  folders whose name starts with a dot (such as `.env`) are never served.
+
+## `lyn.json` Reference
+
+This is the file `lynr new` writes, plus the optional `bootstrap` key:
+
+```json
+{
+  "sources": ["ui"],
+  "pages": "ui/pages",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "public": "public",
+  "bootstrap": "bootstrap.rb"
+}
+```
+
+| Key | Default | What it does |
+| --- | --- | --- |
+| `sources` | `["ui"]` | Folders searched (with their subfolders) for `.lynr` files. |
+| `pages` | `"ui/pages"` | Folder whose files become URLs. Set it to `false` to turn off file-based pages and use only `route` lines. |
+| `navigation` | `"spa"` | `"spa"`: links inside the app are handled by the small `nav.js` script. Any other value, such as `"mpa"`: links are ordinary links, and pages without islands load no JavaScript at all. See [Pages](pages.md). |
+| `public` | `"public"` | Folder of static files served as they are. |
+| `bootstrap` | none | Ruby file loaded once when the app starts. Without this key, no bootstrap file is loaded. |
+| `cache` | `".lyn-cache"` | Folder that `lynr cache` writes compiled output to and `lynr clear` deletes. |
+
+All paths are relative to the folder that holds `lyn.json`. Other keys are ignored. In particular, there is no
+`lyn.json` switch for Lyn Studio: it is on whenever hot reload is on (`lynr serve` without `--no-hot`).
+
 ## Environment Variables & `.env`
 
-Load `.env` files in `bootstrap.rb` (or `config/initializers/lyn.rb`) with `Lyn::Env` — zero `dotenv` gem required:
+Settings that change between your laptop and production (ports, passwords, API keys) belong in environment
+variables, not in code. Lyn includes `Lyn::Env` to read them and to load a `.env` file, with no `dotenv` gem
+required.
+
+First, make sure Lyn runs your startup file: add `"bootstrap": "bootstrap.rb"` to `lyn.json` (see above). Then
+load `.env` in `bootstrap.rb` (or in `config/initializers/lyn.rb` in a Rails app):
 
 ```ruby
 # bootstrap.rb
@@ -47,6 +385,16 @@ DEBUG     = Lyn::Env.bool("LYN_DEBUG", false)
 SECRET    = Lyn::Env.require!("LYN_APP_SECRET")
 DB_PATH   = Lyn::Env.get("DB_PATH", "storage/app.sqlite3")
 ```
+
+| Method | Returns |
+| --- | --- |
+| `Lyn::Env.load(path)` | Reads `KEY=value` lines into `ENV` and returns them as a hash. A variable that is already set is **not** overwritten (pass `overwrite: true` to change that). A missing file is skipped. |
+| `Lyn::Env.get(key, default = nil)` | The value as a string, or `default` when it is missing or empty. |
+| `Lyn::Env.int(key, default = 0)` | The value converted with `to_i`, or `default`. |
+| `Lyn::Env.bool(key, default = false)` | `true` for `1`, `true`, `yes` or `on` (any case), `false` for any other value, `default` when missing. |
+| `Lyn::Env.require!(key)` | The value, or raises `KeyError` ("Required environment variable ... is missing"). |
+
+Inside `.lynr` files you can also write `env("KEY", "default")`, which does the same as `Lyn::Env.get`.
 
 Example `.env`:
 
@@ -59,43 +407,79 @@ REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 S3_BUCKET=my-assets
 S3_REGION=auto
-S3_ENDPOINT=https://account-id.r2.cloudflarestorage.com
+S3_ENDPOINT=https://account-id.r2.cloudflarestorage.com/my-assets
 S3_ACCESS_KEY=your-access-key
 S3_SECRET_KEY=your-secret-key
 ```
 
-> **Security**: Never commit `.env` to Git. Keys matching `SECRET`, `TOKEN`, `PASSWORD`, `KEY`, `AUTH`, `DSN`, or `DATABASE_URL` are automatically redacted inside **Lyn Studio → Overview → Environment**.
+Lyn does not read these `S3_*` names by itself: your `bootstrap.rb` passes them to `Lyn::Storage::S3Disk.new(...)`.
+The example is for Cloudflare R2, where the endpoint must **end with the bucket name**. For Amazon S3, leave
+`S3_ENDPOINT` out and set a real region such as `S3_REGION=eu-west-1` (the default `auto` only works for R2). See
+[Uploads & Storage](uploads-and-storage.md) for the full setup.
 
-## Project Structure
+The format is one `KEY=value` per line. Blank lines and lines starting with `#` are ignored, a leading `export `
+is allowed, values may be wrapped in `"double"` or `'single'` quotes, and a ` # comment` after an unquoted value
+is dropped.
 
-```text
-my_app/
-├── .env                  # Local environment variables (gitignored)
-├── lyn.json              # App config (sources, pages, navigation, public)
-├── bootstrap.rb          # Startup hook (Env, Db, Cache, Queue jobs, Schedule)
-├── public/
-│   └── style.css         # Static assets served directly
-└── ui/
-    ├── api/
-    │   └── endpoints.lynr
-    ├── components/
-    │   └── badges.lynr
-    └── pages/
-        ├── layout.lynr   # Persistent SPA shell (<lyn-slot>)
-        ├── index.lynr    # GET /
-        ├── about.lynr    # GET /about
-        └── users/[id].lynr
-```
+To create a random secret, run `ruby -rsecurerandom -e 'puts SecureRandom.hex(32)'`.
 
-## `lyn.json` Reference
+> **Security**: Never commit `.env` to Git. Keys matching `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `KEY`,
+> `CREDENTIAL`, `AUTH`, `PRIVATE`, `DSN`, or `DATABASE_URL` are automatically redacted inside
+> **Lyn Studio → Overview → Environment**.
 
-```json
-{
-  "sources": ["ui"],
-  "pages": "ui/pages",
-  "cache": ".lyn-cache",
-  "navigation": "spa",
-  "public": "public",
-  "studio": true
-}
-```
+Keep `.env` in the app folder, never inside `public/`. In production, set real environment variables on the
+server instead of shipping a `.env` file.
+
+## Common mistakes
+
+**`command not found: lynr`**
+: The gem's executables folder is not on your `PATH`, or the gem is installed with Bundler only. Use
+  `bundle exec lynr ...`, or run `gem env`, find "EXECUTABLE DIRECTORY", and add it to your `PATH`.
+
+**My new page shows 404**
+: The component name must match the file name in CamelCase: `ui/pages/contact_us.lynr` needs `def ContactUs`
+  (URL `/contact-us`). Run `lynr list` to see the URLs Lyn found. Also check that the file is inside the `pages`
+  folder from `lyn.json` and ends in `.lynr`.
+
+**Only the last element shows up**
+: A component returns one value. `return (<h1>A</h1> <p>B</p>)` returns only the `<p>`, and `lynr check` does not
+  warn about it. Wrap siblings in one element (`<div>...</div>`) or in a fragment (`<>...</>`), which adds no
+  extra tag.
+
+**My method is treated as a helper, not a component**
+: Component names start with a capital letter: `def Profile`, not `def profile`. A lowercase tag such as
+  `<profile />` is treated as a plain HTML tag.
+
+**The form reloads the page when I submit it**
+: Call `e.preventDefault()` in the `onSubmit` handler, **with the parentheses**. Without them the method is only
+  read, not called, and the browser submits the form the normal way.
+
+**`undefined method` for a method defined in another file**
+: Lowercase methods are private to their `.lynr` file. Move the method into the file that calls it, or into a
+  plain Ruby module loaded from `bootstrap.rb`.
+
+**`bootstrap.rb` never runs, or `.env` values are missing**
+: Add `"bootstrap": "bootstrap.rb"` to `lyn.json`. Remember that `Lyn::Env.load` does not overwrite variables
+  that are already set in your shell.
+
+**`lynr check` crashes in CI with `KeyError`**
+: `lynr check`, `lynr list` and the other commands load `bootstrap.rb` too. If it calls `Lyn::Env.require!`, set
+  that variable in CI as well.
+
+**`Address already in use - bind(2)`**
+: Another program (maybe another `lynr serve`) uses that port. Stop it, or pick another port:
+  `lynr serve --port 3001`.
+
+**My change does not show up**
+: Refresh the browser: the page does not reload by itself. Check that the server was started without `--no-hot`.
+  `bootstrap.rb` and other plain Ruby files are only read at startup, so restart the server after changing them.
+
+## Next steps
+
+- [How Lyn Rails Works](concepts.md): what runs on the server, what runs in the browser, and a glossary.
+- [Common Snippets & Cookbook](snippets.md): a todo list, a search box, a signup form with validation, pagination,
+  a settings page and more.
+- [Components, State & `call()`](components.md): props, state, event handlers, forms.
+- [Pages, Layouts & Routing](pages.md): layouts, redirects, navigation.
+- [JSON Endpoints](endpoints.md) and [Database](database.md): store and serve real data.
+- [CLI Commands](cli.md): every `lynr` command and option.
