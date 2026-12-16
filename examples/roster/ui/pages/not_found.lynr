@@ -1,0 +1,11 @@
+def NotFound
+  Page.title("Page Not Found — ShiftGrid")
+
+  return (
+    <section class="panel empty-state">
+      <h1>Page Not Found</h1>
+      <p>No ShiftGrid page exists at <code>{Page.path}</code>.</p>
+      <a href="/" class="btn btn-primary">Return to Weekly Schedule</a>
+    </section>
+  )
+end

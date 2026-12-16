@@ -1,0 +1,203 @@
+def catalog_add_to_cart(sku)
+  SiteStore.add_to_cart(sku, 1)
+end
+
+def fmt_catalog_price(cents)
+  format("$%.2f", cents.to_f / 100.0)
+end
+
+def sort_products(items, mode)
+  if mode == "price_asc"
+    items.sort_by { |prod| prod["price_cents"] }
+  elsif mode == "price_desc"
+    items.sort_by { |prod| -prod["price_cents"] }
+  elsif mode == "name"
+    items.sort_by { |prod| prod["name"] }
+  else
+    items
+  end
+end
+
+route "/products"
+def ProductsIndex
+  all_products = state(SiteStore.products)
+  cart = context("site_cart", SiteStore.cart)
+  query = state("")
+  category = state("all")
+  sort_mode = state("featured")
+  last_added = state("")
+
+  needle = query.strip.downcase
+  matched = all_products.select { |prod|
+    cat_ok = category == "all" || prod["category"] == category
+    text = "#{prod['name']} #{prod['origin']} #{prod['tagline']} #{prod['category_label']}".downcase
+    cat_ok && (needle == "" || text.include?(needle))
+  }
+  visible = sort_products(matched, sort_mode)
+
+  Page.title(query.strip == "" ? "Catalog — Koto Tea & Craft" : "Search: #{query.strip} — Koto Tea & Craft")
+
+  sync_url = ->(q_val, cat_val, srt_val) do
+    parts = []
+    trimmed = q_val.strip
+    parts = parts + ["q=#{encodeURIComponent(trimmed)}"] unless trimmed.empty?
+    parts = parts + ["category=#{cat_val}"] if cat_val != "all"
+    parts = parts + ["sort=#{srt_val}"] if srt_val != "featured"
+    url = parts.empty? ? "/products" : "/products?#{parts.join('&')}"
+    navigate(url, shallow: true, replace: true)
+  end
+
+  add_item = ->(sku) do
+    cart = catalog_add_to_cart(sku)
+    last_added = sku
+  end
+
+  return (
+    <div
+      onMount={->(el) {
+        srch = el.ownerDocument.defaultView.location.search
+        sp = URLSearchParams.new(srch)
+        q_param = sp.get("q")
+        query = q_param if q_param && q_param != ""
+        cat_param = sp.get("category")
+        category = cat_param if cat_param && cat_param != ""
+        sort_param = sp.get("sort")
+        sort_mode = sort_param if sort_param && sort_param != ""
+        nil
+      }}
+    >
+      <div class="section-head">
+        <div>
+          <div class="eyebrow">Small-Batch Collection</div>
+          <h1>Tea &amp; Craft Catalog</h1>
+          <p class="muted small" style="margin: 4px 0 0;">
+            Showing {visible.length} of {all_products.length} handcrafted items
+          </p>
+        </div>
+      </div>
+
+      <section class="toolbar">
+        <div class="chip-row" role="group" aria-label="Category filter">
+          <button
+            type="button"
+            class={category == "all" ? "chip active" : "chip"}
+            onClick={-> { category = "all"; sync_url.call(query, "all", sort_mode) }}
+          >All ({all_products.length})</button>
+          <button
+            type="button"
+            class={category == "tea" ? "chip active" : "chip"}
+            onClick={-> { category = "tea"; sync_url.call(query, "tea", sort_mode) }}
+          >Teas</button>
+          <button
+            type="button"
+            class={category == "ceramics" ? "chip active" : "chip"}
+            onClick={-> { category = "ceramics"; sync_url.call(query, "ceramics", sort_mode) }}
+          >Ceramics</button>
+          <button
+            type="button"
+            class={category == "tools" ? "chip active" : "chip"}
+            onClick={-> { category = "tools"; sync_url.call(query, "tools", sort_mode) }}
+          >Tools</button>
+        </div>
+
+        <div class="toolbar-controls">
+          <input
+            type="search"
+            value={query}
+            onInput={->(e) {
+              raw = e.target.value
+              query = raw
+              sync_url.call(raw, category, sort_mode)
+            }}
+            placeholder="Filter by tea, kiln, origin..."
+            aria-label="Filter catalog"
+          />
+          <select
+            value={sort_mode}
+            aria-label="Sort products"
+            onChange={->(e) {
+              val = e.target.value
+              sort_mode = val
+              sync_url.call(query, category, val)
+            }}
+          >
+            <option value="featured">Sort: Featured</option>
+            <option value="name">Sort: Name A–Z</option>
+            <option value="price_asc">Price: Low to High</option>
+            <option value="price_desc">Price: High to Low</option>
+          </select>
+        </div>
+      </section>
+
+      {visible.empty? ? (
+        <div class="empty-state">
+          <p><strong>No products match "{query.strip}".</strong></p>
+          <p class="small">Try clearing your search or choosing another category.</p>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            onClick={-> {
+              query = ""
+              category = "all"
+              sort_mode = "featured"
+              navigate("/products", shallow: true, replace: true)
+            }}
+          >Reset Filters</button>
+        </div>
+      ) : (
+        <div class="product-grid">
+          {visible.map { |prod|
+            <article key={prod["sku"]} class="product-card">
+              <div class="product-art" style={"border-top: 3px solid #{prod['accent']}"}>
+                <span class="art-badge">{prod["badge"]}</span>
+                {prod["category"] == "tea" ? (
+                  <svg class="ic-hero" viewBox="0 0 24 24" fill="none" stroke={prod["accent"]} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+                    <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+                  </svg>
+                ) : (prod["category"] == "tools" ? (
+                  <svg class="ic-hero" viewBox="0 0 24 24" fill="none" stroke={prod["accent"]} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 2v8" />
+                    <path d="M9 10h6l2 10H7l2-10Z" />
+                    <path d="M10 10v10" />
+                    <path d="M14 10v10" />
+                  </svg>
+                ) : (
+                  <svg class="ic-hero" viewBox="0 0 24 24" fill="none" stroke={prod["accent"]} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
+                    <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
+                    <path d="M6 2v3" />
+                    <path d="M10 2v3" />
+                    <path d="M14 2v3" />
+                  </svg>
+                ))}
+              </div>
+
+              <div class="product-body">
+                <div class="product-cat">{prod["category_label"]} · {prod["origin"]}</div>
+                <h3 class="product-title">
+                  <a href={"/products/#{prod['sku']}"}>{prod["name"]}</a>
+                </h3>
+                <p class="product-tagline">{prod["tagline"]}</p>
+                <div class="small muted">{prod["unit"]}</div>
+                <div class="product-foot">
+                  <span class="price">{fmt_catalog_price(prod["price_cents"])}</span>
+                  <div style="display: flex; gap: 6px;">
+                    <a href={"/products/#{prod['sku']}"} class="btn btn-ghost btn-sm">Details</a>
+                    <button
+                      type="button"
+                      class="btn btn-primary btn-sm"
+                      onClick={-> { add_item.call(prod["sku"]) }}
+                    >
+                      {last_added == prod["sku"] ? "Added" : "Add"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          }}
+        </div>
+      )}
+    </div>
+  )
+end

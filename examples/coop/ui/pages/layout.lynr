@@ -1,0 +1,170 @@
+def coop_set_theme(next_theme)
+  CoopStore.set_theme(next_theme)
+end
+
+def fmt_layout_php(val)
+  raw_str = format("%.2f", val.to_f)
+  parts = raw_str.split(".")
+  whole = parts[0]
+  frac = parts[1]
+  neg = whole.start_with?("-")
+  digits = neg ? whole.slice(1, whole.length) : whole
+  len = digits.length
+  grouped = (0...len).map { |idx|
+    ch = digits.slice(idx, 1)
+    rem = len - idx
+    idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
+  }.join
+  neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
+end
+
+def Layout(children:)
+  Page.head('<link rel="stylesheet" href="/style.css">')
+
+  theme = context("coop_theme", CoopStore.theme)
+  member = context("coop_member", CoopStore.active_member)
+  pending_approvals = context("coop_pending", CoopStore.pending_approvals_count)
+  cur_path = Page.path
+
+  toggle_theme = -> do
+    next_mode = theme == "dark" ? "light" : "dark"
+    theme = next_mode
+    coop_set_theme(next_mode)
+  end
+
+  return (
+    <div class={theme == "dark" ? "layout dark" : "layout"}>
+      <aside class="sidebar">
+        <a href="/" class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 21h18" />
+              <path d="M3 10h18" />
+              <path d="M5 6l7-3 7 3" />
+              <path d="M4 10v11" />
+              <path d="M20 10v11" />
+              <path d="M8 14v3" />
+              <path d="M12 14v3" />
+              <path d="M16 14v3" />
+            </svg>
+          </span>
+          <div>
+            <div class="brand-title">BayaniCoop</div>
+            <div class="brand-sub">Member Portal · .lynr</div>
+          </div>
+        </a>
+
+        <div>
+          <div class="nav-section-label">Member Services</div>
+          <nav class="nav-list" aria-label="Member navigation">
+            <a href="/" class={cur_path == "/" ? "nav-link active" : "nav-link"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="3" width="7" height="9" rx="1" />
+                <rect x="14" y="3" width="7" height="5" rx="1" />
+                <rect x="14" y="12" width="7" height="9" rx="1" />
+                <rect x="3" y="16" width="7" height="5" rx="1" />
+              </svg>
+              <span>Dashboard</span>
+            </a>
+
+            <a href="/savings" class={cur_path == "/savings" ? "nav-link active" : "nav-link"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M19 5c-1.5 0-2.8 1.4-3 2-3.5-1.5-11-.3-11 5 0 1.8 0 3 2 4.5V20h4v-2h3v2h4v-4c1-.5 1.7-1 2-2h2v-4h-2c0-1-.5-1.5-1-2V5z" />
+                <path d="M2 9v1c0 1.1.9 2 2 2h1" />
+              </svg>
+              <span>Savings &amp; CBU</span>
+            </a>
+
+            <a href="/loans" class={cur_path == "/loans" ? "nav-link active" : "nav-link"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="2" y="5" width="20" height="14" rx="2" />
+                <path d="M2 10h20" />
+              </svg>
+              <span>Loans &amp; Calculator</span>
+            </a>
+          </nav>
+        </div>
+
+        <div>
+          <div class="nav-section-label">Governance &amp; Demo</div>
+          <nav class="nav-list" aria-label="Officer navigation">
+            <a href="/approvals" class={cur_path == "/approvals" ? "nav-link active" : "nav-link"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 11l3 3L22 4" />
+                <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11" />
+              </svg>
+              <span>Officer Approvals</span>
+              {pending_approvals > 0 ? <span class="nav-pill">{pending_approvals}</span> : nil}
+            </a>
+
+            <a href="/login" class={cur_path == "/login" ? "nav-link active" : "nav-link"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+              <span>Switch Persona</span>
+            </a>
+          </nav>
+        </div>
+
+        <div class="sidebar-footer">
+          <div class="user-chip">
+            <div class="avatar">{member["initials"]}</div>
+            <div>
+              <div class="user-chip-name">{member["name"]}</div>
+              <div class="user-chip-role">{member["member_code"]} · {member["role_title"]}</div>
+            </div>
+          </div>
+
+          <a href="/login" class="side-btn">
+            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="m16 3 4 4-4 4" />
+              <path d="M20 7H4" />
+              <path d="m8 21-4-4 4-4" />
+              <path d="M4 17h16" />
+            </svg>
+            <span>Switch Demo Role</span>
+          </a>
+
+          <button type="button" class="side-btn" onClick={toggle_theme}>
+            {theme == "dark" ? (
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2" />
+                <path d="M12 20v2" />
+                <path d="M2 12h2" />
+                <path d="M20 12h2" />
+              </svg>
+            ) : (
+              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+              </svg>
+            )}
+            <span>{theme == "dark" ? "Light Mode" : "Dark Mode"}</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main-col">
+        <header class="topbar">
+          <div class="topbar-brand">
+            BayaniCoop Multi-Purpose Cooperative · Signed in as <strong>{member["name"]}</strong> ({member["role_title"]})
+          </div>
+          <div class="topbar-actions">
+            <span class="badge badge-primary">CBU: {fmt_layout_php(member["share_capital"])}</span>
+            <span class="badge badge-success">Savings: {fmt_layout_php(member["regular_savings"])}</span>
+            <span class={member["is_officer"] ? "badge badge-info" : "badge"}>
+              {member["is_officer"] ? "Officer Access" : "Member Access"}
+            </span>
+          </div>
+        </header>
+
+        <main class="content">
+          {children}
+        </main>
+      </div>
+    </div>
+  )
+end

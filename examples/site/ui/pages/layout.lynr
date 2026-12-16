@@ -1,0 +1,250 @@
+def site_set_theme(next_theme)
+  SiteStore.set_theme(next_theme)
+end
+
+def site_update_cart_qty(sku, delta)
+  SiteStore.update_cart_qty(sku, delta)
+end
+
+def site_remove_cart_item(sku)
+  SiteStore.remove_from_cart(sku)
+end
+
+def site_checkout
+  SiteStore.checkout!
+end
+
+def fmt_usd(cents)
+  format("$%.2f", cents.to_f / 100.0)
+end
+
+def Layout(children:)
+  Page.head('<link rel="stylesheet" href="/site.css">')
+
+  theme = context("site_theme", SiteStore.theme)
+  cart = context("site_cart", SiteStore.cart)
+  cart_open = state(false)
+  drawer_z = state(z_index(:modal))
+  order_msg = state("")
+  order_err = state("")
+  checking_out = state(false)
+
+  cart_count = cart.sum { |ci| ci["qty"] }
+  subtotal_cents = cart.sum { |ci| ci["price_cents"] * ci["qty"] }
+  shipping_cents = subtotal_cents == 0 || subtotal_cents >= 5000 ? 0 : 600
+  total_cents = subtotal_cents + shipping_cents
+  cur_path = Page.path
+
+  open_cart = -> do
+    order_err = ""
+    drawer_z = z_index_next(:modal)
+    cart_open = true
+  end
+
+  close_cart = -> do
+    z_index_release(:modal, drawer_z)
+    cart_open = false
+  end
+
+  toggle_theme = -> do
+    next_mode = theme == "dark" ? "light" : "dark"
+    theme = next_mode
+    site_set_theme(next_mode)
+  end
+
+  adjust_qty = ->(sku, delta) do
+    order_msg = ""
+    order_err = ""
+    cart = site_update_cart_qty(sku, delta)
+  end
+
+  remove_item = ->(sku) do
+    order_msg = ""
+    order_err = ""
+    cart = site_remove_cart_item(sku)
+  end
+
+  do_checkout = -> do
+    checking_out = true
+    order_err = ""
+    begin
+      res = site_checkout()
+      cart = res["cart"]
+      order_msg = "Order #{res['order_ref']} confirmed for #{res['item_count']} item(s) (#{res['total_display']})."
+    rescue => ex
+      order_err = ex.message
+    end
+    checking_out = false
+  end
+
+  return (
+    <div class={theme == "dark" ? "site dark" : "site"}>
+      <header class="topbar">
+        <div class="topbar-inner">
+          <a class="brand" href="/">
+            <span class="brand-mark" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+                <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+              </svg>
+            </span>
+            <span>
+              <span>Koto Tea &amp; Craft</span>
+              <span class="brand-sub">Lyn Rails Storefront</span>
+            </span>
+          </a>
+
+          <nav class="nav-links" aria-label="Main navigation">
+            <a href="/" class={cur_path == "/" ? "active" : ""}>Home</a>
+            <a href="/products" class={cur_path.start_with?("/products") ? "active" : ""}>Products</a>
+            <a href="/about" class={cur_path == "/about" ? "active" : ""}>About (0 JS)</a>
+          </nav>
+
+          <div class="nav-actions">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-label="Toggle color theme"
+              onClick={toggle_theme}
+            >
+              {theme == "dark" ? (
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2" />
+                  <path d="M12 20v2" />
+                  <path d="m4.93 4.93 1.41 1.41" />
+                  <path d="m17.66 17.66 1.41 1.41" />
+                  <path d="M2 12h2" />
+                  <path d="M20 12h2" />
+                  <path d="m6.34 17.66-1.41 1.41" />
+                  <path d="m19.07 4.93-1.41 1.41" />
+                </svg>
+              ) : (
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+              )}
+              <span>{theme == "dark" ? "Light" : "Dark"}</span>
+            </button>
+
+            <button
+              type="button"
+              class="btn btn-sm cart-btn"
+              onClick={open_cart}
+            >
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
+                <path d="M3 6h18" />
+                <path d="M16 10a4 4 0 0 1-8 0" />
+              </svg>
+              <span>Cart</span>
+              <span class="cart-badge">{cart_count}</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main class="main-wrap">
+        {children}
+      </main>
+
+      <footer class="site-footer">
+        <div class="footer-inner">
+          <span>Koto Tea &amp; Craft — Direct-trade Japanese teas and small-kiln stoneware.</span>
+          <span>Built with pure .lynr &amp; CSS (zero custom JavaScript)</span>
+        </div>
+      </footer>
+
+      {cart_open ? (
+        <div
+          class="drawer-backdrop"
+          style={"z-index: #{drawer_z}"}
+          onClick={close_cart}
+        >
+          <aside class="drawer" role="dialog" aria-modal="true" aria-label="Shopping cart" onClick={->(e) { e.stopPropagation() }}>
+            <div class="drawer-head">
+              <h2>Your Cart ({cart_count})</h2>
+              <button type="button" class="btn btn-ghost btn-icon" aria-label="Close cart" onClick={close_cart}>
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <div class="drawer-body">
+              {order_msg != "" ? <div class="alert alert-ok">{order_msg}</div> : nil}
+              {order_err != "" ? <div class="alert alert-err">{order_err}</div> : nil}
+
+              {cart.empty? ? (
+                <div class="empty-state">
+                  <p>Your tea basket is empty.</p>
+                  <p class="small">Explore our first-flush teas and Tokoname ceramics to add items.</p>
+                  <a href="/products" class="btn btn-primary btn-sm" onClick={close_cart}>Browse Catalog</a>
+                </div>
+              ) : (
+                cart.map { |ci|
+                  <div key={ci["sku"]} class="cart-line">
+                    <div class="cart-line-top">
+                      <div>
+                        <strong>{ci["name"]}</strong>
+                        <div class="small muted">{ci["unit"]} · {fmt_usd(ci["price_cents"])} each</div>
+                      </div>
+                      <button
+                        type="button"
+                        class="btn btn-ghost btn-icon"
+                        aria-label="Remove item"
+                        onClick={-> { remove_item.call(ci["sku"]) }}
+                      >
+                        <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M3 6h18" />
+                          <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                          <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                        </svg>
+                      </button>
+                    </div>
+                    <div class="cart-line-controls">
+                      <div class="qty-picker">
+                        <button type="button" aria-label="Decrease quantity" onClick={-> { adjust_qty.call(ci["sku"], -1) }}>
+                          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14" /></svg>
+                        </button>
+                        <span>{ci["qty"]}</span>
+                        <button type="button" aria-label="Increase quantity" onClick={-> { adjust_qty.call(ci["sku"], 1) }}>
+                          <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
+                        </button>
+                      </div>
+                      <strong>{fmt_usd(ci["price_cents"] * ci["qty"])}</strong>
+                    </div>
+                  </div>
+                }
+              )}
+            </div>
+
+            <div class="drawer-foot">
+              <div class="summary-row">
+                <span class="muted">Subtotal</span>
+                <span>{fmt_usd(subtotal_cents)}</span>
+              </div>
+              <div class="summary-row">
+                <span class="muted">Shipping (free over $50)</span>
+                <span>{shipping_cents == 0 ? "Free" : fmt_usd(shipping_cents)}</span>
+              </div>
+              <div class="summary-row summary-total">
+                <span>Total</span>
+                <span>{fmt_usd(total_cents)}</span>
+              </div>
+              <button
+                type="button"
+                class="btn btn-primary"
+                disabled={cart.empty? || checking_out}
+                onClick={do_checkout}
+              >
+                {checking_out ? "Processing Order..." : "Complete Checkout"}
+              </button>
+            </div>
+          </aside>
+        </div>
+      ) : nil}
+    </div>
+  )
+end

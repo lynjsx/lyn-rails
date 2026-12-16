@@ -1,0 +1,15 @@
+def NotFound
+  Page.title("Page Not Found — Koto Tea & Craft")
+
+  return (
+    <section class="empty-state">
+      <div class="eyebrow">HTTP 404</div>
+      <h1 style="margin: 6px 0 10px;">Page Not Found</h1>
+      <p>Nothing lives at <code>{Page.path}</code> in the Koto storefront.</p>
+      <div style="display: flex; gap: 10px; justify-content: center; margin-top: 18px; flex-wrap: wrap;">
+        <a href="/" class="btn btn-primary">Go Home</a>
+        <a href="/products" class="btn">Browse Products</a>
+      </div>
+    </section>
+  )
+end

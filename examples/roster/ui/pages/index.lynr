@@ -1,0 +1,502 @@
+def fetch_roster
+  RosterStore.week_roster_payload
+end
+
+def claim_shift_rpc(shift_id)
+  RosterStore.claim_open_shift(shift_id.to_i)
+end
+
+def unassign_shift_rpc(shift_id)
+  RosterStore.unassign_shift(shift_id.to_i)
+end
+
+def delete_shift_rpc(shift_id)
+  RosterStore.delete_shift(shift_id.to_i)
+end
+
+def publish_drafts_rpc
+  RosterStore.publish_drafts!
+end
+
+def add_shift_rpc(emp_id, dept_id, day_idx, start_time, end_time, shift_type, status, notes)
+  RosterStore.add_shift(
+    employee_id: emp_id.to_i,
+    department_id: dept_id.to_i,
+    day_index: day_idx.to_i,
+    start_time: start_time,
+    end_time: end_time,
+    shift_type: shift_type,
+    status: status,
+    notes: notes
+  )
+end
+
+def clamp_pct(val)
+  val > 100 ? 100 : (val < 0 ? 0 : val)
+end
+
+def Index
+  roster = live("roster", fetch_roster())
+  active_user = context("roster_user", RosterStore.active_user)
+
+  dept_filter = state("ALL")
+  search = state("")
+  notice = state("")
+  err_msg = state("")
+
+  modal_open = state(false)
+  modal_z = state(z_index(:modal))
+  form_emp_id = state(0)
+  form_dept_id = state(1)
+  form_day_idx = state(0)
+  form_start = state("07:00")
+  form_end = state("15:30")
+  form_type = state("morning")
+  form_status = state("published")
+  form_notes = state("")
+  form_err = state("")
+  saving = state(false)
+
+  can_manage = active_user["role"] == "manager" || active_user["role"] == "lead"
+  needle = search.strip.downcase
+  visible_employees = roster["employees"].select { |emp|
+    dept_ok = dept_filter == "ALL" || emp["dept_code"] == dept_filter
+    blob = "#{emp['name']} #{emp['title']} #{emp['skills']} #{emp['dept_name']}".downcase
+    dept_ok && (needle == "" || blob.include?(needle))
+  }
+  summary = roster["summary"]
+  open_total = summary["open"]
+
+  Page.title(open_total > 0 ? "(#{open_total} open) ShiftGrid Hospital Roster" : "ShiftGrid Hospital Roster")
+
+  open_add_modal = ->(emp_id, dept_id, day_idx) do
+    form_emp_id = emp_id
+    form_dept_id = dept_id > 0 ? dept_id : 1
+    form_day_idx = day_idx
+    form_start = "07:00"
+    form_end = "15:30"
+    form_type = "morning"
+    form_status = emp_id > 0 ? "published" : "open"
+    form_notes = ""
+    form_err = ""
+    modal_z = z_index_next(:modal)
+    modal_open = true
+  end
+
+  close_modal = -> do
+    z_index_release(:modal, modal_z)
+    modal_open = false
+    form_err = ""
+  end
+
+  do_claim = ->(shift_id) do
+    err_msg = ""
+    begin
+      roster = claim_shift_rpc(shift_id)
+      notice = "Open shift claimed and added to #{active_user['name']}'s schedule."
+    rescue => ex
+      err_msg = ex.message
+    end
+  end
+
+  do_unassign = ->(shift_id) do
+    err_msg = ""
+    begin
+      roster = unassign_shift_rpc(shift_id)
+      notice = "Shift moved back to the Open Shifts pool."
+    rescue => ex
+      err_msg = ex.message
+    end
+  end
+
+  do_delete = ->(shift_id) do
+    err_msg = ""
+    begin
+      roster = delete_shift_rpc(shift_id)
+      notice = "Shift removed from weekly schedule."
+    rescue => ex
+      err_msg = ex.message
+    end
+  end
+
+  do_publish = -> do
+    err_msg = ""
+    begin
+      roster = publish_drafts_rpc()
+      notice = "All draft shifts published to clinical staff."
+    rescue => ex
+      err_msg = ex.message
+    end
+  end
+
+  submit_shift = ->(e) do
+    e.preventDefault()
+    saving = true
+    form_err = ""
+    begin
+      roster = add_shift_rpc(
+        form_emp_id,
+        form_dept_id,
+        form_day_idx,
+        form_start,
+        form_end,
+        form_type,
+        form_status,
+        form_notes
+      )
+      notice = "New shift added to the weekly schedule."
+      z_index_release(:modal, modal_z)
+      modal_open = false
+    rescue => ex
+      form_err = ex.message
+    end
+    saving = false
+  end
+
+  return (
+    <div class="page">
+      <header class="page-head">
+        <div>
+          <h1>Weekly Shift Schedule · {roster["week_label"]}</h1>
+          <p class="muted">
+            Hospital staffing grid across ER, ICU, Pediatrics, and Surgery · SQLite backed
+          </p>
+        </div>
+
+        <div class="head-actions">
+          {can_manage ? (
+            <>
+              <button type="button" class="btn btn-ghost" onClick={do_publish} disabled={summary["draft"] == 0}>
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 6 9 17l-5-5" />
+                </svg>
+                <span>Publish Drafts ({summary["draft"]})</span>
+              </button>
+              <button type="button" class="btn btn-primary" onClick={-> { open_add_modal.call(0, 1, 0) }}>
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 5v14" />
+                  <path d="M5 12h14" />
+                </svg>
+                <span>Add Shift</span>
+              </button>
+            </>
+          ) : (
+            <span class="pill pill-info">Staff View · Claim open shifts below</span>
+          )}
+        </div>
+      </header>
+
+      {notice != "" ? <div class="alert alert-ok">{notice}</div> : nil}
+      {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+
+      <section class="kpi-strip">
+        <div class="kpi-card">
+          <div class="kpi-label">Assigned Shifts</div>
+          <div class="kpi-val">{summary["assigned"]}</div>
+          <div class="kpi-sub">{summary["published"]} published · {summary["draft"]} draft</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Open Shifts</div>
+          <div class={summary["open"] > 0 ? "kpi-val text-warn" : "kpi-val"}>{summary["open"]}</div>
+          <div class="kpi-sub">Available to claim immediately</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Weekly Hours &amp; Overtime</div>
+          <div class="kpi-val">{summary["total_hours"]}h</div>
+          <div class={summary["overtime_hours"] > 0 ? "kpi-sub text-danger" : "kpi-sub text-ok"}>
+            {summary["overtime_hours"] > 0 ? "#{summary['overtime_hours']}h OT across #{summary['overtime_staff']} staff (>40h)" : "100% overtime compliant"}
+          </div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Projected Labor Cost</div>
+          <div class="kpi-val">${summary["labor_cost"]}</div>
+          <div class="kpi-sub">Weekly cap: ${summary["total_budget"]}</div>
+        </div>
+      </section>
+
+      <section class="toolbar">
+        <div class="dept-pills" role="group" aria-label="Department filter">
+          <button
+            type="button"
+            class={dept_filter == "ALL" ? "chip active" : "chip"}
+            onClick={-> { dept_filter = "ALL" }}
+          >All Units</button>
+          {roster["departments"].map { |dept|
+            <button
+              key={dept["id"]}
+              type="button"
+              class={dept_filter == dept["code"] ? "chip active" : "chip"}
+              onClick={-> { dept_filter = dept["code"] }}
+            >
+              <span class="dot" style={"background: #{dept['color']}"}></span>
+              <span>{dept["code"]} · {dept["name"]}</span>
+            </button>
+          }}
+        </div>
+
+        <div class="toolbar-right">
+          <input
+            type="search"
+            class="search-input"
+            value={search}
+            onInput={->(e) { search = e.target.value }}
+            placeholder="Search clinician, title, skill..."
+            aria-label="Filter clinicians"
+          />
+        </div>
+      </section>
+
+      <div class="roster-wrap">
+        <table class="roster-table">
+          <thead>
+            <tr>
+              <th class="col-emp">Clinician ({visible_employees.length})</th>
+              {roster["days"].map { |day|
+                <th
+                  key={day["date"]}
+                  class={day["is_today"] ? "col-day today" : (day["is_weekend"] ? "col-day weekend" : "col-day")}
+                >
+                  <div class="day-head">
+                    <span class="day-dow">{day["dow"]}</span>
+                    <span class="day-num">{day["month"]} {day["day_num"]}</span>
+                  </div>
+                </th>
+              }}
+            </tr>
+          </thead>
+
+          <tbody>
+            <tr class="open-row">
+              <td class="emp-cell">
+                <div>
+                  <span class="open-badge">OPEN</span>
+                  <strong>Open Shifts Pool</strong>
+                </div>
+                <div class="muted small" style="margin-top: 4px;">
+                  Click Claim to pick up shift as {active_user["name"]}
+                </div>
+              </td>
+
+              {roster["days"].map { |day|
+                <td key={day["date"]} class={day["is_weekend"] ? "shift-cell weekend" : "shift-cell"}>
+                  {(roster["open_shifts"][day["index"].to_s] || []).select { |sh| dept_filter == "ALL" || sh["dept_code"] == dept_filter }.map { |sh|
+                    <div key={sh["id"]} class="shift-pill shift-open" style={"border-left-color: #{sh['dept_color']}"}>
+                      <div class="shift-top">
+                        <span class="shift-time">{sh["start_time"]}–{sh["end_time"]}</span>
+                        <span class="shift-dept">{sh["dept_code"]}</span>
+                      </div>
+                      <div class="shift-meta">{sh["hours"]}h · {sh["notes"] != "" ? sh["notes"] : "Open coverage"}</div>
+                      <div class="shift-actions">
+                        <button type="button" class="mini-btn mini-claim" onClick={-> { do_claim.call(sh["id"]) }}>
+                          Claim
+                        </button>
+                        {can_manage ? (
+                          <button type="button" class="mini-btn mini-del" onClick={-> { do_delete.call(sh["id"]) }}>
+                            Delete
+                          </button>
+                        ) : nil}
+                      </div>
+                    </div>
+                  }}
+                  {can_manage ? (
+                    <button
+                      type="button"
+                      class="cell-add"
+                      onClick={-> { open_add_modal.call(0, 1, day["index"]) }}
+                    >+ Open</button>
+                  ) : nil}
+                </td>
+              }}
+            </tr>
+
+            {visible_employees.map { |emp|
+              <tr key={emp["id"]}>
+                <td class="emp-cell">
+                  <div class="emp-top">
+                    <span class="dot" style={"background: #{emp['dept_color']}"}></span>
+                    <strong>{emp["name"]}</strong>
+                    {emp["is_overtime"] ? (
+                      <span class="pill pill-danger">OT +{emp["overtime_hours"]}h</span>
+                    ) : nil}
+                  </div>
+                  <div class="muted small">{emp["dept_code"]} · {emp["title"]}</div>
+                  <div class="util-row">
+                    <div class="util-bar">
+                      <div
+                        class={emp["is_overtime"] ? "util-fill over" : "util-fill"}
+                        style={"width: #{clamp_pct(emp['util_pct'])}%"}
+                      ></div>
+                    </div>
+                    <span class="small muted">{emp["week_hours"]}/{emp["max_hours_week"]}h</span>
+                  </div>
+                </td>
+
+                {roster["days"].map { |day|
+                  <td
+                    key={day["date"]}
+                    class={day["is_today"] ? "shift-cell today" : (day["is_weekend"] ? "shift-cell weekend" : "shift-cell")}
+                  >
+                    {emp["off"][day["index"].to_s] ? (
+                      <div class="off-pill">
+                        <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+                          <circle cx="12" cy="12" r="9" />
+                          <path d="m4.9 4.9 14.2 14.2" />
+                        </svg>
+                        <span>{emp["off"][day["index"].to_s]} Off</span>
+                      </div>
+                    ) : nil}
+
+                    {(emp["shifts"][day["index"].to_s] || []).map { |sh|
+                      <div
+                        key={sh["id"]}
+                        class={sh["status"] == "draft" ? "shift-pill shift-draft" : (sh["shift_type"] == "night" ? "shift-pill shift-night" : "shift-pill")}
+                        style={"border-left-color: #{sh['dept_color']}"}
+                      >
+                        <div class="shift-top">
+                          <span class="shift-time">{sh["start_time"]}–{sh["end_time"]}</span>
+                          <span class="shift-dept">{sh["status"] == "draft" ? "DRAFT" : sh["dept_code"]}</span>
+                        </div>
+                        <div class="shift-meta">{sh["hours"]}h · {sh["notes"] != "" ? sh["notes"] : sh["shift_type"].capitalize}</div>
+                        {can_manage ? (
+                          <div class="shift-actions">
+                            <button type="button" class="mini-btn" onClick={-> { do_unassign.call(sh["id"]) }}>Unassign</button>
+                            <button type="button" class="mini-btn mini-del" onClick={-> { do_delete.call(sh["id"]) }}>Delete</button>
+                          </div>
+                        ) : nil}
+                      </div>
+                    }}
+
+                    {can_manage && !emp["off"][day["index"].to_s] ? (
+                      <button
+                        type="button"
+                        class="cell-add"
+                        onClick={-> { open_add_modal.call(emp["id"], emp["department_id"], day["index"]) }}
+                      >+ Shift</button>
+                    ) : nil}
+                  </td>
+                }}
+              </tr>
+            }}
+          </tbody>
+
+          <tfoot>
+            <tr class="coverage-row">
+              <td class="emp-cell">
+                <strong>Daily Coverage</strong>
+                <div class="muted small">Assigned vs Min Target</div>
+              </td>
+              {roster["coverage"].map { |cov|
+                <td key={cov["date"]} class="cov-cell">
+                  <span class={cov["shortfall"] > 0 ? "pill pill-warn" : "pill pill-ok"}>
+                    {cov["assigned"]} / {cov["target"]}
+                  </span>
+                  {cov["open"] > 0 ? <div class="small muted">{cov["open"]} open</div> : nil}
+                </td>
+              }}
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+
+      {modal_open ? (
+        <div class="modal-backdrop" style={"z-index: #{modal_z}"} onClick={close_modal}>
+          <div class="modal-card" role="dialog" aria-modal="true" aria-label="Schedule new shift" onClick={->(e) { e.stopPropagation() }}>
+            <div class="modal-head">
+              <h2>Add Shift to Weekly Roster</h2>
+              <button type="button" class="btn btn-sm btn-ghost" aria-label="Close modal" onClick={close_modal}>
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M18 6 6 18" />
+                  <path d="m6 6 12 12" />
+                </svg>
+              </button>
+            </div>
+
+            <form class="stack" onSubmit={submit_shift}>
+              <div class="form-grid">
+                <label class="field">
+                  <span>Clinician</span>
+                  <select
+                    value={form_emp_id}
+                    onChange={->(e) {
+                      raw = e.target.value
+                      form_emp_id = raw.to_i
+                      form_status = raw.to_i == 0 ? "open" : "published"
+                    }}
+                  >
+                    <option value="0">— Open / Unassigned Shift —</option>
+                    {roster["employees"].map { |emp|
+                      <option key={emp["id"]} value={emp["id"]}>{emp["name"]} ({emp["dept_code"]} · {emp["week_hours"]}h)</option>
+                    }}
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Hospital Unit</span>
+                  <select
+                    value={form_dept_id}
+                    onChange={->(e) {
+                      raw = e.target.value
+                      form_dept_id = raw.to_i
+                    }}
+                  >
+                    {roster["departments"].map { |dept|
+                      <option key={dept["id"]} value={dept["id"]}>{dept["code"]} — {dept["name"]}</option>
+                    }}
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Day of Week</span>
+                  <select
+                    value={form_day_idx}
+                    onChange={->(e) {
+                      raw = e.target.value
+                      form_day_idx = raw.to_i
+                    }}
+                  >
+                    {roster["days"].map { |day|
+                      <option key={day["index"]} value={day["index"]}>{day["label"]}</option>
+                    }}
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Shift Type</span>
+                  <select value={form_type} onChange={->(e) { form_type = e.target.value }}>
+                    <option value="morning">Morning</option>
+                    <option value="afternoon">Afternoon</option>
+                    <option value="night">Night</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Start Time</span>
+                  <input type="time" value={form_start} onInput={->(e) { form_start = e.target.value }} required />
+                </label>
+
+                <label class="field">
+                  <span>End Time</span>
+                  <input type="time" value={form_end} onInput={->(e) { form_end = e.target.value }} required />
+                </label>
+
+                <label class="field full">
+                  <span>Shift Notes</span>
+                  <input type="text" value={form_notes} onInput={->(e) { form_notes = e.target.value }} placeholder="e.g. Trauma triage bay, OR Suite 2..." />
+                </label>
+              </div>
+
+              {form_err != "" ? <div class="alert alert-danger">{form_err}</div> : nil}
+
+              <div class="modal-foot">
+                <button type="button" class="btn btn-ghost" onClick={close_modal}>Cancel</button>
+                <button type="submit" class="btn btn-primary" disabled={saving}>
+                  {saving ? "Saving..." : "Create Shift"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : nil}
+    </div>
+  )
+end
