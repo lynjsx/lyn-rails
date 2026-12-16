@@ -97,7 +97,9 @@ class CommonHardeningTest < Minitest::Test
 
   def make_app(&blk)
     cfg = Lyn::Config.new(root: @dir)
-    cfg.error_logger = nil
+    # Kept, not printed: a failing status assertion can show what the server raised (see server_errors)
+    @server_errors = []
+    cfg.error_logger = ->(err, _req) { @server_errors << "#{err.class}: #{err.message}\n  #{Array(err.backtrace).first(8).join("\n  ")}" }
     blk&.call(cfg)
     Lyn::Http::App.new(Lyn::Project.new(cfg))
   end
@@ -267,7 +269,7 @@ class CommonHardeningTest < Minitest::Test
       app.admin(ability: "admin")
       hdr = { "Content-Type" => "application/json", "X-Lyn-Admin" => "1", "Host" => "localhost" }
       login = app.handle(req("POST", "/_lyn/admin/api/login", headers: hdr, body: '{"email":"a@x.io","password":"pw"}'))
-      assert_equal 200, login.status
+      assert_equal 200, login.status, @server_errors.join("\n")
       assert_match(/; Secure/, login.headers["set-cookie"], "Secure in production even behind a TLS proxy")
       new_hash = Lyn::Db.table("users").where("id", 1).first["password_hash"]
       refute_equal old_hash, new_hash, "a weak hash is upgraded at login (H-15)"
