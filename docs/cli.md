@@ -91,11 +91,29 @@ lynr serve --port 8080
 | `--no-hot` | hot reload on | Turn off hot reload. This also turns off Lyn Studio and the detailed error messages. |
 | `--split=ROLE` / `--only=ROLE` | none | Run as one role of a split deployment. See [Microservices](microservices.md). |
 
-What **hot reload** does: on every request, the server checks whether any `.lynr` file changed, and recompiles
-only the changed ones. Refresh the browser to see your edit. `bootstrap.rb` and `lyn.json` are read once at
-startup, so restart the server (`Ctrl+C`, then `lynr serve` again) after changing them.
+### Hot Module Replacement (HMR)
 
-What changes with `--no-hot`:
+`lynr serve` enables **automatic, state-preserving Hot Module Replacement (HMR)** by default — no manual browser
+refresh needed:
+
+- **Live `.lynr` component swap**: when you save a `.lynr` file (or `.rb` helper under `ui/`, `app/`, `lib/`), the
+  server recompiles only changed files and the browser swaps the updated page in place — preserving every island's
+  `state()` (matched by component and position), `context()`, and scroll position, while replacing updated handlers
+  and markup.
+- **Instant CSS hot-swap**: saving a stylesheet under `public/**/*.css` reloads only `<link rel="stylesheet">` tags
+  in place without touching the DOM or resetting state.
+- **Live compile error overlay**: saving a syntax or JSX error shows a red overlay at the top of the page with the
+  exact `.lynr` file, line, column, and error message. Saving the fix clears the overlay and updates the page
+  automatically, keeping your island state intact.
+- **SSE push + automatic poll fallback**: `lynr serve`'s built-in `DevServer` streams Server-Sent Events on
+  `GET /_lyn/hmr` (`Accept: text/event-stream`), pushing new fingerprints within ~150 ms. When mounted inside Rack,
+  Puma, or Rails in development, `GET /_lyn/hmr` answers with JSON (`{"code":"...","css":"...","version":"..."}`,
+  `cache-control: no-store`) and `hmr.js` falls back to polling automatically.
+- **Dev-only & loopback-only**: `/_lyn/hmr` enforces the same loopback and `Host` checks as Lyn Studio (`403` to
+  other hosts/machines). `bootstrap.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
+  when changing startup configuration.
+
+What changes with `--no-hot` (or in production when `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`):
 
 ```bash
 lynr serve --no-hot
@@ -106,7 +124,8 @@ lynr serve --no-hot
 ```
 
 - `.lynr` files are compiled once at startup; edits need a restart.
-- `/_lyn/studio` answers `404`.
+- Pages omit `<meta name="lyn-hmr">` and `hmr.js` (static pages ship **0 bytes of JS**).
+- `/_lyn/hmr` and `/_lyn/studio` answer `404`.
 - An unexpected error in a server function or endpoint answers `{"ok":false,"error":"Internal Server Error"}`
   instead of the real message and stack trace. This is what you want in production, because error messages can
   reveal details about your code.

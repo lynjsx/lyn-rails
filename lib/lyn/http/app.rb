@@ -141,6 +141,10 @@ module Lyn
         dispatch_with_middleware(req)
       end
 
+      def hmr_access_refusal(req)
+        @studio.access_refusal(req)
+      end
+
       @sse_streams = 0
       @sse_mutex = Mutex.new
       class << self
@@ -207,7 +211,49 @@ module Lyn
         # Dev mode: where it happened, as "ui/pages/index.lynr:12" (paths relative to the project)
         root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
         trace = Lyn::SourceMap.app_frames(err, limit: 5).map { |f| f.delete_prefix(root) }
+        return render_dev_error_html(err, trace) if wants_html_error?(err, req)
         Response.json({ "ok" => false, "error" => err.message, "exception" => err.class.name, "trace" => trace }, status: 500)
+      end
+
+      def wants_html_error?(err, req)
+        cfg = @project.config
+        return false if req.path == cfg.rpc_path || req.path == cfg.live_path
+        accept = req.header("accept").to_s.downcase
+        return true if accept.include?("text/html") || req.header("x-lyn-navigate") == "1"
+        return false if accept.include?("application/json") || req.content_type.downcase.include?("json")
+        return false if req.path.start_with?("/api/")
+        err.is_a?(CompileError) && req.method == "GET"
+      end
+
+      def render_dev_error_html(err, trace)
+        cfg = @project.config
+        kind = err.is_a?(CompileError) ? "Compile error" : err.class.name
+        root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
+        msg = err.message.to_s.gsub(root, "")
+        lines = ["#{kind}: #{msg}"]
+        unless trace.empty?
+          lines << ""
+          trace.each { |frame| lines << "  #{frame}" }
+        end
+        escaped = Runtime::RawHtml.escape(lines.join("\n"))
+        assets = Runtime::RawHtml.escape(cfg.assets_path)
+        html = <<~HTML
+          <!DOCTYPE html>
+          <html lang="en">
+          <head>
+          <meta charset="utf-8">
+          <title>Lyn error</title>
+          <meta name="lyn-hmr" content="/_lyn/hmr">
+          </head>
+          <body>
+          <pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;padding:1.5rem;color:#b91c1c">#{escaped}</pre>
+          <script src="#{assets}/lyn.js" data-lyn-runtime></script>
+          <script src="#{assets}/nav.js" data-lyn-runtime></script>
+          <script src="#{assets}/hmr.js" data-lyn-runtime></script>
+          </body>
+          </html>
+        HTML
+        Response.html(html, status: 500, headers: { "cache-control" => "no-store" })
       end
 
       # The signed-in user. With config.auth_resolver, its answer is final: nil means signed out, even if a
@@ -227,21 +273,20 @@ module Lyn
       end
 
       def route_request(req)
-        @project.refresh! if @project.config.hot_reload
         cfg = @project.config
         path = req.path
 
-        # 0. Built-in Lyn Studio Developer UI (`/_lyn/studio`)
-        if cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/"))
-          return @studio.handle(req)
+        # 0. Dev hot-reload fingerprint (`GET /_lyn/hmr`): handled BEFORE `@project.refresh!` so a
+        # compile/syntax error in a `.lynr` file still returns 200 OK with the updated `code` hash
+        # (enabling `hmr.js` to fetch the page and show the live error overlay). Loopback-only, dev-only.
+        if path == "/_lyn/hmr" && req.method == "GET" && cfg.hot_reload && !Lyn::Config.production?
+          if (refusal = @studio.access_refusal(req))
+            return refusal
+          end
+          return Response.json(@project.hmr_fingerprint, status: 200, headers: { "cache-control" => "no-store" })
         end
 
-        # 0b. Built-in Application Admin Console (`/_lyn/admin`)
-        if @admin_panel && @admin_panel.handles?(path)
-          return @admin_panel.handle(req)
-        end
-
-        # 1. Runtime JS assets (`/_lyn/assets/{lyn,nav,hmr}.js`)
+        # 1. Runtime JS assets (`/_lyn/assets/{lyn,nav,hmr}.js`): served before `refresh!` so error pages can load hmr.js
         if path.start_with?(cfg.assets_path + "/") && req.method == "GET"
           asset_name = path.delete_prefix(cfg.assets_path + "/")
           content = Runtime::BrowserRuntime.asset_content(asset_name)
@@ -256,22 +301,26 @@ module Lyn
           )
         end
 
-        # 2. Server Function RPC (`POST /_lyn/rpc`)
+        @project.refresh! if cfg.hot_reload
+
+        # 2. Built-in Lyn Studio Developer UI (`/_lyn/studio`)
+        if cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/"))
+          return @studio.handle(req)
+        end
+
+        # 2b. Built-in Application Admin Console (`/_lyn/admin`)
+        if @admin_panel && @admin_panel.handles?(path)
+          return @admin_panel.handle(req)
+        end
+
+        # 3. Server Function RPC (`POST /_lyn/rpc`)
         if path == cfg.rpc_path && req.method == "POST"
           return handle_rpc(req)
         end
 
-        # 3. Realtime live() polling & SSE (`GET /_lyn/live`)
+        # 4. Realtime live() polling & SSE (`GET /_lyn/live`)
         if path == cfg.live_path && req.method == "GET"
           return handle_live(req)
-        end
-
-        # 4. Dev hot-reload poll (`GET /_lyn/hmr`): a dev tool, so it answers this machine only, as Studio does
-        if path == "/_lyn/hmr" && req.method == "GET" && cfg.hot_reload && !Lyn::Config.production?
-          if (refusal = @studio.access_refusal(req))
-            return refusal
-          end
-          return Response.json({ "version" => @project.version_token })
         end
 
         # 5. Static files in `public/`

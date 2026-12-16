@@ -32,7 +32,7 @@ module Lyn
           islands: islands,
           assets_path: project.config.assets_path,
           spa: spa,
-          hot: project.config.hot_reload
+          hot: project.config.hot_reload && !Lyn::Config.production?
         )
         scripts.respond_to?(:html_safe) ? scripts.html_safe : scripts
       end

@@ -1,7 +1,10 @@
-# Lyn Studio, LSP 3.17 & `AppTester`
+# Hot Module Replacement (HMR), Lyn Studio, LSP 3.17 & `AppTester`
 
-Three tools help you while you build a Lyn app:
+Four built-in tools help you while you build a Lyn app:
 
+- **Hot Module Replacement (HMR)**, which updates open browser tabs automatically whenever you save a `.lynr` or
+  `.css` file — preserving island `state()`, `context()`, and scroll position, and showing a live error overlay on
+  compile errors.
 - **Lyn Studio**, a web page inside your running app that shows its routes, server functions, live events, jobs,
   requests and compile errors, and lets you try them.
 - **The language server (`lynr lsp`)**, which gives your editor error underlines, an outline and hover help for
@@ -20,6 +23,49 @@ The command reference and how errors and backtraces work are in [CLI, LSP and te
   "the response status is 200".
 - **Loopback**: the network address of the machine itself (`127.0.0.1`, `::1`, `localhost`). A request from
   loopback comes from a program on the same computer.
+
+## Hot Module Replacement (HMR)
+
+`lynr serve` (and Rails in development mode when `config.hot_reload = true`) enables **automatic, state-preserving
+HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn Rails.
+
+### How it works
+
+1. **Page markers (dev only)**: every full page includes `<meta name="lyn-hmr" content="/_lyn/hmr">` in `<head>`,
+   loads `lyn.js`, `nav.js`, and `hmr.js` (each tagged `data-lyn-runtime`), and tags the inline component bundle
+   with `data-lyn-components`.
+2. **SSE push first, poll fallback**:
+   - On `lynr serve`, `DevServer` handles `GET /_lyn/hmr` with `Accept: text/event-stream` as a native Server-Sent
+     Events stream, pushing `data: {"code":"...","css":"...","version":"..."}\n\n` immediately on connect and
+     within ~150 ms of any file change.
+   - Under Rack, Puma, or Rails (`Lyn::Rails::Middleware`), `GET /_lyn/hmr` returns JSON
+     `{"code":"...","css":"...","version":"..."}` with `cache-control: no-store`, and `hmr.js` automatically falls
+     back to polling twice a second.
+3. **Stat-only fingerprints (`Project#hmr_fingerprint`)**:
+   - `code` hashes `(relpath, mtime, size)` for all `.lynr` files in `sources`, `lyn.json`, `bootstrap.rb`, and
+     `.rb` files under `ui/`, `app/`, and `lib/` — without compiling anything.
+   - `css` hashes `(relpath, mtime, size)` for all `.css` files under `public/`.
+4. **State-preserving live updates**:
+   - **`.lynr` change** (`code` hash changes): `hmr.js` fetches the current URL, recompiles only changed `.lynr`
+     files on the server, swaps the body in place, executes the new `script[data-lyn-components]` bundle, and
+     re-hydrates every island while restoring its current `state()`, `context()`, and scroll position (matched by
+     component name and position on the page).
+   - **`.css` change** (only `css` hash changes): `hmr.js` cache-busts same-origin `<link rel="stylesheet">` tags
+     with `?lyn-hmr=<timestamp>` without touching the DOM or resetting state.
+   - **Live compile error overlay**: because `/_lyn/hmr` is stat-only and runs before recompilation, introducing a
+     syntax or JSX error still pushes a new `code` hash. Fetching the page returns HTTP `500` with `<title>Lyn error</title>`
+     and a `<pre>` block containing the compile error, which `hmr.js` displays in a dismiss-on-save red overlay.
+     Failed compiles never poison file timestamps, so saving the fix recovers immediately on the next swap.
+
+### Disabled in `--no-hot` and production
+
+HMR is strictly a local development feature:
+
+- Passing `--no-hot` to `lynr serve` or running with `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`
+  omits `<meta name="lyn-hmr">` and `hmr.js`, keeps static pages at **0 bytes of JS**, and returns `404` for
+  `/_lyn/hmr`.
+- Even in development, `/_lyn/hmr` enforces the exact same loopback peer and `Host` checks as Lyn Studio (`403`
+  from remote machines or unrecognized `Host` headers).
 
 ## Unified Lyn Studio (`/_lyn/studio`)
 

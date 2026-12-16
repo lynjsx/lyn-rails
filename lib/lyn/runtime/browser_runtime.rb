@@ -81,9 +81,9 @@ module Lyn
             end
           end
 
-          parts << %(<script src="#{assets_path}/lyn.js"></script>)
-          parts << %(<script src="#{assets_path}/nav.js"></script>) if spa || used_mods["nav"]
-          parts << %(<script src="#{assets_path}/hmr.js"></script>) if hot
+          parts << %(<script src="#{assets_path}/lyn.js" data-lyn-runtime></script>)
+          parts << %(<script src="#{assets_path}/nav.js" data-lyn-runtime></script>) if spa || used_mods["nav"] || hot
+          parts << %(<script src="#{assets_path}/hmr.js" data-lyn-runtime></script>) if hot
 
           inline = []
           INLINE_MODULES.each do |mod|
@@ -97,7 +97,7 @@ module Lyn
           unless inline.empty?
             # </script in any case, or <!--, would end or derail the inline script
             safe_js = inline.join("\n").gsub(%r{</(script)}i, '<\\/\\1').gsub("<!--", '<\\!--')
-            parts << "<script>#{safe_js}</script>"
+            parts << "<script data-lyn-components>#{safe_js}</script>"
           end
 
           parts.join("\n")

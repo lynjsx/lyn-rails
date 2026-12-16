@@ -47,7 +47,7 @@ end
 | **Auth & RBAC** | `Lyn::Auth`, `Lyn::Permissions` | PBKDF2-HMAC-SHA256 passwords, HMAC-SHA256 signed sessions, CSRF, OAuth 2.0 PKCE, Granular RBAC Permission Objects (`<div permission="key">`, `permission(...)`, `isAllowed`/`is_allowed`, Roles & User Groups), middleware |
 | **Admin Console** | `Lyn::Admin`, `Lyn::AdminPanel` | Built-in `/_lyn/admin` console (dev + production): 9 typed renderers, CSV Import/Export, Login + Localhost Quick Admin Picker, SVG-only icons, fixed 9-guide Docs dock, Access Control tab (see [admin.md](docs/admin.md)) |
 | **Realtime & Mesh** | `LiveHub`, `Events`, `Service` | Multiplexed ETag 304 + SSE `live()`, Domain Events, HMAC-signed microservice RPCs & `--split` |
-| **DX & Rails** | `Studio`, `Lsp`, `AppTester`, `Railtie` | Unified Lyn Studio (`/_lyn/studio`, with `Admin ↗` link to `/_lyn/admin`), LSP 3.17, `AppTester`, Rails `<%= lyn(...) %>` + `LiveModel` |
+| **DX & Rails** | `HMR`, `Studio`, `Lsp`, `AppTester`, `Railtie` | State-preserving HMR (SSE push + poll fallback, instant CSS hot-swap, live error overlay), unified Lyn Studio (`/_lyn/studio`, with `Admin ↗` link to `/_lyn/admin`), LSP 3.17, `AppTester`, Rails `<%= lyn(...) %>` + `LiveModel` |
 
 ## Documentation
 
@@ -94,5 +94,5 @@ Then pick the topics your app needs from the lists below.
 - [Using Lyn inside a Rails App](docs/rails-integration.md)
 
 ### Developer Experience
-- [Lyn Studio, LSP 3.17 & `AppTester`](docs/studio-lsp-testing.md)
+- [Hot Module Replacement (HMR), Lyn Studio, LSP 3.17 & `AppTester`](docs/studio-lsp-testing.md)
 - [CLI, LSP, Testing, Errors & Backtraces](docs/cli-lsp-testing.md)

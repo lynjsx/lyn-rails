@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "socket"
 require "stringio"
 require "io/wait"
@@ -20,12 +21,15 @@ module Lyn
         500 => "Internal Server Error", 503 => "Service Unavailable"
       }.freeze
 
-      def initialize(app, host: "127.0.0.1", port: 8080)
+      def initialize(app, host: "127.0.0.1", port: 8080, hmr_interval: 0.15)
         @app = app
         @host = host
         @port = port.to_i
+        @hmr_interval = hmr_interval.to_f
         @running = false
         @server = nil
+        @sse_mutex = Mutex.new
+        @sse_sockets = []
       end
 
       attr_reader :host, :port
@@ -58,7 +62,11 @@ module Lyn
       end
 
       def stop
-        @running = false
+        @sse_mutex.synchronize do
+          @running = false
+          @sse_sockets.each { |s| s.close rescue nil }
+          @sse_sockets.clear
+        end
         @server&.close
       rescue IOError
         nil
@@ -155,6 +163,17 @@ module Lyn
           end
         end
 
+        cfg = @app.project.config
+        if env["REQUEST_METHOD"] == "GET" && env["PATH_INFO"] == "/_lyn/hmr" &&
+           cfg.hot_reload && !Lyn::Config.production? &&
+           headers["accept"].to_s.downcase.include?("text/event-stream")
+          hmr_req = Request.new(env)
+          if @app.hmr_access_refusal(hmr_req).nil?
+            stream_hmr_sse(sock)
+            return
+          end
+        end
+
         status, res_headers, res_body = @app.call(env)
         reason = STATUS_TEXT.fetch(status.to_i, "OK")
 
@@ -185,6 +204,57 @@ module Lyn
         write_error(sock, 500, "Internal Server Error")
       ensure
         sock.close rescue nil
+      end
+
+      def stream_hmr_sse(sock)
+        admitted = @sse_mutex.synchronize do
+          if @running
+            @sse_sockets << sock
+            true
+          else
+            false
+          end
+        end
+        return unless admitted
+
+        sock.write(
+          "HTTP/1.1 200 OK\r\n" \
+          "content-type: text/event-stream; charset=utf-8\r\n" \
+          "cache-control: no-store\r\n" \
+          "x-accel-buffering: no\r\n" \
+          "connection: close\r\n\r\n"
+        )
+        last = @app.project.hmr_fingerprint
+        sock.write("data: #{JSON.generate(last)}\n\n")
+        sock.flush
+
+        ticks = 0
+        while @running
+          if sock.wait_readable(@hmr_interval)
+            chunk = sock.read_nonblock(1024, exception: false)
+            break if chunk.nil?
+          end
+          break unless @running
+
+          now = @app.project.hmr_fingerprint
+          if now["code"] != last["code"] || now["css"] != last["css"]
+            last = now
+            sock.write("data: #{JSON.generate(last)}\n\n")
+            sock.flush
+            ticks = 0
+          else
+            ticks += 1
+            if ticks >= 100
+              sock.write(": keepalive\n\n")
+              sock.flush
+              ticks = 0
+            end
+          end
+        end
+      rescue IOError, Errno::EPIPE, Errno::ECONNRESET, Errno::EBADF
+        nil
+      ensure
+        @sse_mutex.synchronize { @sse_sockets.delete(sock) }
       end
     end
   end

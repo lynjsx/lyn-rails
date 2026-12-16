@@ -41,7 +41,7 @@ module Lyn
           islands: islands,
           assets_path: project.config.assets_path,
           spa: project.config.navigation == "spa",
-          hot: project.config.hot_reload
+          hot: project.config.hot_reload && !Lyn::Config.production?
         )
 
         csrf = respond_to?(:form_authenticity_token, true) ? send(:form_authenticity_token) : nil

@@ -35,6 +35,7 @@ module Lyn
       @compiled_files = {}
       @modules = {}
       @mtimes = {}
+      @file_stats = {}
       @components = {}
       @page_routes = []
       @endpoint_routes = []
@@ -52,29 +53,86 @@ module Lyn
       Digest::SHA1.hexdigest(@mtimes.sort.map { |k, v| "#{k}:#{v}" }.join("|"))[0, 12]
     end
 
+    # Stat-only fingerprint of project code and public CSS for dev HMR (`/_lyn/hmr`).
+    # Never compiles `.lynr` files, so compile/syntax errors still yield a new `code` hash
+    # and trigger `hmr.js` to fetch the page and display the live error overlay.
+    def hmr_fingerprint
+      root = @config.root.chomp(File::SEPARATOR)
+      root_prefix = root + File::SEPARATOR
+
+      code_files = []
+      @config.source_paths.each do |dir|
+        next unless Dir.exist?(dir)
+        Dir.glob(File.join(dir, "**", "*.lynr")).each { |f| code_files << File.expand_path(f) }
+      end
+
+      lyn_json = File.join(root, "lyn.json")
+      code_files << lyn_json if File.file?(lyn_json)
+
+      bp = @config.bootstrap_path
+      code_files << bp if bp && File.file?(bp)
+      default_bp = File.join(root, "bootstrap.rb")
+      code_files << default_bp if File.file?(default_bp)
+
+      rb_dirs = (@config.source_paths + %w[ui app lib].map { |d| File.expand_path(d, root) }).uniq
+      rb_dirs.each do |dir|
+        next unless Dir.exist?(dir)
+        Dir.glob(File.join(dir, "**", "*.rb")).each { |f| code_files << File.expand_path(f) }
+      end
+
+      css_files = []
+      pub = @config.public_path
+      if Dir.exist?(pub)
+        Dir.glob(File.join(pub, "**", "*.css")).each { |f| css_files << File.expand_path(f) }
+      end
+
+      code_hash = fingerprint_files(code_files, root_prefix)
+      css_hash = fingerprint_files(css_files, root_prefix)
+      { "code" => code_hash, "css" => css_hash, "version" => code_hash }
+    end
+
     def refresh!(force: false)
       @mutex.synchronize do
         load_bootstrap!
         files = discover_files
-        changed = force || files.sort != @mtimes.keys.sort || files.any? { |f| File.mtime(f).to_f != @mtimes[f] }
+        changed = force || files.sort != @file_stats.keys.sort || files.any? { |f| file_stamp(f) != @file_stats[f] }
         return false unless changed
 
-        # Recompile only changed files
+        # Stage recompilation so a compile/syntax error never poisons @mtimes/@file_stats or active tables
+        new_compiled = @compiled_files.dup
+        new_modules = @modules.dup
         new_mtimes = {}
+        new_stats = {}
+        replaced_const_names = []
+
         files.each do |file|
-          mt = File.mtime(file).to_f
+          stamp = file_stamp(file)
+          mt = stamp ? stamp[0] + (stamp[1] / 1_000_000_000.0) : File.mtime(file).to_f
           new_mtimes[file] = mt
-          if force || @mtimes[file] != mt || !@compiled_files.key?(file)
+          new_stats[file] = stamp
+          if force || @file_stats[file] != stamp || !@compiled_files.key?(file)
+            old_cf = @compiled_files[file]
             cf = Compiler::FileCompiler.compile_file(file)
-            @compiled_files[file] = cf
-            @modules[file] = load_compiled_module(cf)
+            mod = load_compiled_module(cf)
+            new_compiled[file] = cf
+            new_modules[file] = mod
+            if old_cf && old_cf.module_name != cf.module_name
+              replaced_const_names << old_cf.module_name
+            end
           end
         end
-        (@compiled_files.keys - files).each do |removed|
-          @compiled_files.delete(removed)
-          @modules.delete(removed)
+
+        (new_compiled.keys - files).each do |removed|
+          old_cf = new_compiled.delete(removed)
+          new_modules.delete(removed)
+          replaced_const_names << old_cf.module_name if old_cf
         end
+
+        @compiled_files = new_compiled
+        @modules = new_modules
         @mtimes = new_mtimes
+        @file_stats = new_stats
+        prune_unused_modules(replaced_const_names)
         rebuild_tables!
         true
       end
@@ -154,7 +212,7 @@ module Lyn
         islands: islands,
         assets_path: @config.assets_path,
         spa: @config.navigation == "spa",
-        hot: @config.hot_reload
+        hot: @config.hot_reload && !Lyn::Config.production?
       )
 
       html = wrap_document(content.to_s, page_snap, scripts, csrf_token: csrf_token)
@@ -213,11 +271,50 @@ module Lyn
       found.uniq
     end
 
+    HMR_SKIP_SEGMENTS = %w[node_modules vendor .git .lyn-cache tmp].freeze
+
+    def file_stamp(path)
+      st = File.stat(path)
+      [st.mtime.tv_sec, st.mtime.tv_nsec, st.size]
+    rescue SystemCallError
+      nil
+    end
+
+    def fingerprint_files(paths, root_prefix)
+      entries = []
+      paths.uniq.sort.each do |path|
+        rel = path.start_with?(root_prefix) ? path.delete_prefix(root_prefix) : path
+        next if rel.split(File::SEPARATOR).any? { |seg| HMR_SKIP_SEGMENTS.include?(seg) }
+        begin
+          st = File.stat(path)
+          next unless st.file?
+          entries << "#{rel}:#{st.mtime.to_f}:#{st.mtime.nsec}:#{st.size}"
+        rescue SystemCallError
+          next
+        end
+      end
+      Digest::SHA1.hexdigest(entries.join("\n"))
+    end
+
+    def prune_unused_modules(candidate_names)
+      return if candidate_names.empty?
+      active = @compiled_files.values.each_with_object({}) { |cf, h| h[cf.module_name] = true }
+      candidate_names.uniq.each do |mod_name|
+        next if active[mod_name]
+        short = mod_name.sub(/\ALyn::Compiled::/, "")
+        Lyn::Compiled.send(:remove_const, short) if Lyn::Compiled.const_defined?(short, false)
+      end
+    end
+
     def load_compiled_module(cf)
       # Define module freshly in Ruby
       short = cf.module_name.sub(/\ALyn::Compiled::/, "")
       Lyn::Compiled.send(:remove_const, short) if Lyn::Compiled.const_defined?(short, false)
-      Object.class_eval(cf.ruby_code, cf.file, 1)
+      begin
+        Object.class_eval(cf.ruby_code, cf.file, 1)
+      rescue SyntaxError => e
+        raise CompileError.new(e.message, file: cf.file, line: 1, col: 1)
+      end
       SourceMap.register(cf.module_name, cf.file, cf.line_map) if cf.line_map
       Lyn::Compiled.const_get(short)
     end
@@ -375,6 +472,7 @@ module Lyn
       csrf_meta = csrf_token ? %(<meta name="csrf-token" content="#{Runtime::RawHtml.escape(csrf_token)}">) : ""
       rpc_meta = @config.rpc_path != "/_lyn/rpc" ? %(<meta name="lyn-rpc" content="#{Runtime::RawHtml.escape(@config.rpc_path)}">) : ""
       nav_meta = @config.navigation == "spa" ? '<meta name="lyn-navigation" content="spa">' : ""
+      hmr_meta = (@config.hot_reload && !Lyn::Config.production?) ? '<meta name="lyn-hmr" content="/_lyn/hmr">' : ""
       perms_meta = if defined?(Lyn::Permissions) && Lyn::Permissions.active?
                      perms_json = JSON.generate(Lyn::Permissions.effective_permissions)
                      %(<meta name="lyn-permissions" content="#{Runtime::RawHtml.escape(perms_json)}">)
@@ -390,6 +488,7 @@ module Lyn
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>#{title}</title>
         #{nav_meta}
+        #{hmr_meta}
         #{csrf_meta}
         #{rpc_meta}
         #{perms_meta}
