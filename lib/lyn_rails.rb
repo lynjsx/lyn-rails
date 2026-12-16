@@ -81,6 +81,13 @@ module Lyn
       AdminPanel.reset_rate_limits!
       Events.reset!
       Service.reset!
+      # Line maps of modules compiled for the project just dropped (each load registers its own again), and this
+      # thread's request state, so the next app or test doesn't start with the last one's context or islands
+      SourceMap.reset!
+      Runtime::ContextStore.reset!
+      Runtime::ZIndex.reset!
+      Runtime::ComponentContext.reset!
+      Runtime::Page.reset!
     end
   end
 end

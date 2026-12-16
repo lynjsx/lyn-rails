@@ -201,7 +201,7 @@ module Lyn
         when Prism::LocalVariableWriteNode
           emit_var_write(node.name.to_s, node.value)
         when Prism::LocalVariableOperatorWriteNode
-          emit_var_op_write(node.name.to_s, node.binary_operator.to_s, node.value)
+          emit_var_op_write(node.name.to_s, prism_op_write_operator(node).to_s, node.value)
         when Prism::LocalVariableOrWriteNode
           v = emit_var_ref(node.name.to_s)
           "(#{v} = __pe.rb.truthy(#{v}) ? #{v} : #{emit_expr(node.value)})".tap { use_rb("truthy") }
@@ -221,7 +221,7 @@ module Lyn
           use_rb("truthy")
           pred = emit_expr(node.predicate)
           cons = node.statements ? emit_expr(node.statements) : "null"
-          alt = node.else_clause ? emit_expr(node.else_clause.statements) : "null"
+          alt = prism_else(node)&.statements ? emit_expr(prism_else(node).statements) : "null"
           "(!__pe.rb.truthy(#{pred}) ? (#{cons}) : (#{alt}))"
         when Prism::CaseNode
           emit_case_expr(node)
@@ -265,7 +265,7 @@ module Lyn
           use_rb("truthy")
           pred = emit_expr(node.predicate)
           body = node.statements ? emit_statements(node.statements.body) : ""
-          els = node.else_clause&.statements ? " else { #{emit_statements(node.else_clause.statements.body)} }" : ""
+          els = prism_else(node)&.statements ? " else { #{emit_statements(prism_else(node).statements.body)} }" : ""
           "if (!__pe.rb.truthy(#{pred})) { #{body} }#{els}"
         when Prism::BeginNode
           emit_begin_stmt(node, as_return: as_return)
@@ -283,7 +283,7 @@ module Lyn
             as_return ? "let #{name} = #{val}; return #{name};" : "let #{name} = #{val};"
           end
         when Prism::LocalVariableOperatorWriteNode
-          expr = emit_var_op_write(node.name.to_s, node.binary_operator.to_s, node.value)
+          expr = emit_var_op_write(node.name.to_s, prism_op_write_operator(node).to_s, node.value)
           as_return ? "return #{expr};" : "#{expr};"
         else
           expr = emit_expr(node)
@@ -467,6 +467,22 @@ module Lyn
 
       private
 
+      # Prism renamed these accessors in 1.x (Ruby 3.4+). Ruby 3.3, the oldest Ruby the gem supports, ships
+      # Prism 0.19, which has only the old names: `operator` and `consequent`.
+      def prism_op_write_operator(node)
+        node.respond_to?(:binary_operator) ? node.binary_operator : node.operator
+      end
+
+      # The `else` of a case or unless (CaseNode / UnlessNode#else_clause, formerly #consequent)
+      def prism_else(node)
+        node.respond_to?(:else_clause) ? node.else_clause : node.consequent
+      end
+
+      # What follows an if: an elsif (IfNode) or an else (ElseNode) (IfNode#subsequent, formerly #consequent)
+      def prism_subsequent(node)
+        node.respond_to?(:subsequent) ? node.subsequent : node.consequent
+      end
+
       def prop_read(name)
         @used_props[name] = true
         "p.#{name}"
@@ -618,11 +634,11 @@ module Lyn
         use_rb("truthy")
         pred = emit_expr(node.predicate)
         cons = node.statements ? emit_expr(node.statements) : "null"
-        alt = case node.subsequent
+        alt = case prism_subsequent(node)
               when Prism::IfNode
-                emit_if_expr(node.subsequent)
+                emit_if_expr(prism_subsequent(node))
               when Prism::ElseNode
-                node.subsequent.statements ? emit_expr(node.subsequent.statements) : "null"
+                prism_subsequent(node).statements ? emit_expr(prism_subsequent(node).statements) : "null"
               else
                 "null"
               end
@@ -633,11 +649,11 @@ module Lyn
         use_rb("truthy")
         pred = emit_expr(node.predicate)
         body = node.statements ? emit_statements(node.statements.body) : ""
-        tail = case node.subsequent
+        tail = case prism_subsequent(node)
                when Prism::IfNode
-                 " else #{emit_if_stmt(node.subsequent)}"
+                 " else #{emit_if_stmt(prism_subsequent(node))}"
                when Prism::ElseNode
-                 stmts = node.subsequent.statements ? emit_statements(node.subsequent.statements.body) : ""
+                 stmts = prism_subsequent(node).statements ? emit_statements(prism_subsequent(node).statements.body) : ""
                  " else { #{stmts} }"
                else
                  ""
@@ -655,7 +671,7 @@ module Lyn
           body = when_node.statements ? emit_expr(when_node.statements) : "null"
           "if (#{conds.join(' || ')}) return (#{body});"
         end
-        els = node.else_clause&.statements ? "return (#{emit_expr(node.else_clause.statements)});" : "return null;"
+        els = prism_else(node)&.statements ? "return (#{emit_expr(prism_else(node).statements)});" : "return null;"
         if subj
           "((__v) => { #{branches.join(' ')} #{els} })(#{subj})"
         else
@@ -934,7 +950,9 @@ module Lyn
 
       def permissions_receiver?(node)
         return true if node.is_a?(Prism::ConstantReadNode) && node.name == :Permissions
-        if node.is_a?(Prism::ConstantPathNode) && node.name == :Permissions
+        # ConstantPathNode#name is Prism 1.x; Prism 0.19 (Ruby 3.3) has only #child, a ConstantReadNode
+        if node.is_a?(Prism::ConstantPathNode) &&
+           (node.respond_to?(:name) ? node.name : node.child.name) == :Permissions
           parent = node.parent
           return parent.nil? || (parent.is_a?(Prism::ConstantReadNode) && parent.name == :Lyn)
         end

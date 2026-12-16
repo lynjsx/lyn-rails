@@ -59,31 +59,82 @@ module Lyn
         query(sql, params).first
       end
 
-      def in_transaction?
-        !@tx_buffer.nil?
+      # How many #transaction blocks are open on this connection: 0 outside one, 2 inside a nested one.
+      def transaction_level
+        @tx_depth || 0
       end
 
-      # Native connections use their own transaction. The sqlite3 CLI runs each statement as its own process, so
-      # here the writes in the block are collected and run as one BEGIN IMMEDIATE ... COMMIT script that stops at
-      # the first error (-bail): all of them happen or none do. If the block raises, nothing is written.
+      # Whether a transaction is open: one begun by #transaction, or one begun on the native connection directly
+      # (ActiveRecord::Base.transaction, SQLite3::Database#transaction). Lyn's own depth is checked first: a
+      # driver's "in transaction" flag can miss a transaction it didn't begin itself (Lyn PHP's pdo_sqlite missed
+      # its BEGIN IMMEDIATE), and the sqlite3 CLI driver has no open connection to ask.
+      def in_transaction?
+        transaction_level > 0 || native_transaction_open?
+      end
+
+      # Runs the block once the #transaction it is called in has committed, or now when none is open. A rollback
+      # drops it: of the whole transaction, or of the nested #transaction it was registered in. Use it for what
+      # must only happen if the data is really there: live notifications, emails, cache invalidation.
+      #
+      # In a transaction begun on the native connection directly, ActiveRecord 7.2+ runs the block after that
+      # transaction's COMMIT (and drops it on rollback); other adapters can't be followed, so the block is held
+      # until the transaction has ended, however it ended (#flush_deferred), and then runs.
+      def after_commit(&callback)
+        raise ArgumentError, "after_commit needs a block" unless callback
+        flush_deferred
+        level = transaction_level
+        if level > 0
+          ((@after_commit ||= {})[level] ||= []) << callback
+        elsif native_transaction_open?
+          defer_until_native_commit(callback)
+        else
+          callback.call
+        end
+        nil
+      end
+
+      # Runs the after_commit blocks that were held for a transaction begun on the native connection directly,
+      # once no transaction is open. Lyn calls this on its next after_commit and after each #transaction; call it
+      # yourself in a long-running process that writes in such transactions and then sits idle.
+      def flush_deferred
+        return if @deferred.nil? || @deferred.empty? || in_transaction?
+        pending = @deferred
+        @deferred = []
+        run_callbacks(pending)
+      end
+
+      # Native connections use their own transaction (a savepoint, when nested, on adapters that take
+      # `requires_new:`). The sqlite3 CLI runs each statement as its own process, so here the writes in the block
+      # are collected and run as one BEGIN IMMEDIATE ... COMMIT script that stops at the first error (-bail): all
+      # of them happen or none do. If the block raises, nothing is written; if a nested block raises (and the
+      # outer one rescues it), only that block's writes are dropped, as with a savepoint.
       def transaction(&block)
-        if @native && @native.respond_to?(:transaction)
-          return @native.transaction(&block)
-        end
-        return yield(self) if @tx_buffer # nested: part of the outer transaction
-        @tx_buffer = []
+        depth = transaction_level
+        @tx_depth = depth + 1
+        committed = false
         begin
-          result = yield self
-          stmts = @tx_buffer
-          @tx_buffer = nil
-          unless stmts.empty?
-            ensure_wal!
-            run_sqlite_cli("BEGIN IMMEDIATE;\n#{stmts.map { |st| "#{st};" }.join("\n")}\nCOMMIT;", json: false, bail: true)
-          end
-          result
+          result, committed = if @native && @native.respond_to?(:transaction)
+                                native_transaction(depth > 0, &block)
+                              else
+                                cli_transaction(&block)
+                              end
         ensure
-          @tx_buffer = nil
+          @tx_depth = depth
+          callbacks = @after_commit&.delete(depth + 1) || []
         end
+        if !committed
+          # Rolled back (ActiveRecord::Rollback, which the adapter swallows): what was to run after it won't
+        elsif depth > 0
+          # A nested transaction ended: its callbacks now wait for the transaction around it
+          ((@after_commit ||= {})[depth] ||= []).concat(callbacks) unless callbacks.empty?
+        elsif native_transaction_open?
+          # Our outermost block joined a transaction begun on the native connection: there is no COMMIT yet
+          callbacks.each { |cb| defer_until_native_commit(cb) }
+        else
+          run_callbacks(callbacks)
+          flush_deferred
+        end
+        result
       end
 
       def table(name)
@@ -138,6 +189,93 @@ module Lyn
 
       private
 
+      # [result, committed]. ActiveRecord swallows ActiveRecord::Rollback and returns nil, so "committed" means the
+      # block ran to its end; an exception from the block propagates as usual.
+      def native_transaction(nested, &block)
+        completed = false
+        run = proc do |*args|
+          value = block.call(*args)
+          completed = true
+          value
+        end
+        result = if nested && native_accepts?(:transaction, :requires_new)
+                   @native.transaction(requires_new: true, &run)
+                 else
+                   @native.transaction(&run)
+                 end
+        [result, completed]
+      end
+
+      def cli_transaction
+        if @tx_buffer
+          # Nested: part of the outer script. If it raises, its own writes go, like a rolled-back savepoint
+          mark = @tx_buffer.length
+          begin
+            return [yield(self), true]
+          rescue Exception # rubocop:disable Lint/RescueException -- re-raised: any exit by exception drops the writes
+            @tx_buffer.slice!(mark..)
+            raise
+          end
+        end
+        @tx_buffer = []
+        begin
+          result = yield self
+          stmts = @tx_buffer
+          @tx_buffer = nil
+          unless stmts.empty?
+            ensure_wal!
+            run_sqlite_cli("BEGIN IMMEDIATE;\n#{stmts.map { |st| "#{st};" }.join("\n")}\nCOMMIT;", json: false, bail: true)
+          end
+          [result, true]
+        ensure
+          @tx_buffer = nil
+        end
+      end
+
+      def native_accepts?(meth, keyword)
+        @native.method(meth).parameters.any? { |type, name| (type == :key || type == :keyreq) && name == keyword || type == :keyrest }
+      rescue NameError
+        false
+      end
+
+      # A transaction the application opened on the native connection itself. For ActiveRecord, only a joinable
+      # one counts: the transaction transactional tests wrap each test in isn't, and never commits.
+      def native_transaction_open?
+        return false unless @native
+        if @native.respond_to?(:transaction_open?)
+          return false unless @native.transaction_open?
+          tx = @native.respond_to?(:current_transaction) ? @native.current_transaction : nil
+          !tx.respond_to?(:joinable?) || tx.joinable?
+        elsif @native.respond_to?(:transaction_active?)
+          !!@native.transaction_active? # sqlite3 gem
+        else
+          false
+        end
+      rescue StandardError
+        false
+      end
+
+      def defer_until_native_commit(callback)
+        tx = @native.respond_to?(:current_transaction) ? @native.current_transaction : nil
+        user_tx = tx.respond_to?(:user_transaction) ? tx.user_transaction : nil
+        if user_tx.respond_to?(:after_commit)
+          user_tx.after_commit(&callback) # ActiveRecord 7.2+: after the real COMMIT, dropped on rollback
+        else
+          (@deferred ||= []) << callback
+        end
+      end
+
+      # In order; if one raises the others still run, and the first error is raised (the data is committed).
+      def run_callbacks(callbacks)
+        first = nil
+        callbacks.each do |cb|
+          cb.call
+        rescue StandardError => e
+          first ||= e
+        end
+        raise first if first
+      end
+
       def ensure_wal!
         return unless @wal && !@wal_applied && @path != ":memory:"
         @wal_applied = true
@@ -160,7 +298,13 @@ module Lyn
         args << "-bail" if bail
         args << "-json" if json
         args << @path
-        stdout, stderr, status = Open3.capture3(*args, stdin_data: "#{sql}\n")
+        begin
+          stdout, stderr, status = Open3.capture3(*args, stdin_data: "#{sql}\n")
+        rescue SystemCallError => e
+          # Missing from PATH, or not executable: say which program, and what to do, not only "ENOENT"
+          raise Error, "Could not start the sqlite3 command-line tool (#{e.message}): install sqlite3, or connect " \
+                       "a native adapter (Lyn::Db.connect(native: ActiveRecord::Base.connection))"
+        end
         raise Error, "SQLite error: #{stderr.strip} (SQL: #{sql})" unless status.success?
         stdout
       end
@@ -367,18 +511,23 @@ module Lyn
           query.where(col, op_or_val, val)
         end
 
+        # The created row, or the attributes given when the new id isn't known: on a native connection, and inside
+        # a sqlite3 CLI Db.transaction (its writes run at COMMIT, so the row can't be read back yet)
         def create(attrs)
           attrs = mass_assignable(attrs)
           id = query.insert(attrs)
+          id = nil unless id.is_a?(Integer)
           broadcast(:create, id)
           id ? find(id) : attrs
         end
 
+        # The updated row; nil inside a sqlite3 CLI Db.transaction, where it can't be read back before COMMIT
         def update_by_id(id, attrs)
           attrs = mass_assignable(attrs)
           query.where("id", id).update(attrs)
           broadcast(:update, id)
-          find(id)
+          conn = Db.connection
+          conn.driver == :sqlite_cli && conn.in_transaction? ? nil : find(id)
         end
 
         def destroy(id)
@@ -389,9 +538,12 @@ module Lyn
 
         private
 
+        # Sent once the write's transaction has committed, and not at all if it rolls back (Connection#after_commit)
         def broadcast(action, id)
           return unless @live_channel
-          Runtime::LiveHub.notify(@live_channel, { action: action.to_s, id: id })
+          channel = @live_channel
+          payload = { action: action.to_s, id: id }
+          Db.connection.after_commit { Runtime::LiveHub.notify(channel, payload) }
         end
       end
     end
