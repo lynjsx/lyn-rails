@@ -28,7 +28,12 @@ Lyn::Service.register(
 receipt = Lyn::Service.call("billing", "charge_invoice", [invoice_id, amount_cents])
 ```
 
-Verify incoming service signatures on the receiving node with `Lyn::Service.verify_signature(req.raw_body, req.header("x-lyn-service-sig"), secret)`.
+Signatures cover the body and the time they were made (`X-Lyn-Service-Sig: t=<unix time>,v1=<hex>`) and are
+valid for 5 minutes, so a captured call can't be replayed later. On the receiving node, set the same secret
+(`LYN_SERVICE_SECRET`, or `config.service_secret`): RPC then refuses any request whose signature is invalid or
+expired. `lynr serve --split=<role>` (any role but `ui`) with a secret set also refuses **unsigned** RPC; elsewhere,
+set `config.require_service_signature = true`. To check by hand, use
+`Lyn::Service.verify_signature(req.raw_body, req.header("x-lyn-service-sig"), secret)`.
 
 ## 2. Domain Events (`Lyn::Events`)
 
@@ -55,6 +60,6 @@ When `lyn-rails` is in your Rails `Gemfile`, `Lyn::Rails::Railtie` wires everyth
     include Lyn::Rails::LiveModel
   end
   ```
-- **Rack / Rails Middleware**: Mounts `/_lyn/assets/*`, `POST /_lyn/rpc`, `GET /_lyn/live`, and `/_lyn/studio` while inheriting Rails CSRF and Devise/Warden authentication.
+- **Rack / Rails Middleware**: Mounts `/_lyn/assets/*`, `POST /_lyn/rpc`, `GET /_lyn/live`, and `/_lyn/studio` with Devise/Warden authentication and Lyn's cross-site protection (see [Auth](auth-and-middleware.md#cross-site-request-protection) to add Rails' CSRF token check).
 
 See also the dedicated [Rails Integration Guide](rails-integration.md).

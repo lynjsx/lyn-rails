@@ -111,13 +111,15 @@ class RuntimeAndAppTest < Minitest::Test
     prof = tester.get("/_lyn/studio/api/profiler").assert_ok.json
     assert prof["entries"].any? { |e| e["path"] == "/api/health" && e["status"] == 200 }
 
-    tester.post_json("/_lyn/studio/api/live/notify", { "channel" => "tasks", "payload" => { "from" => "studio" } })
+    # Studio's own UI sends X-Lyn-Studio: 1 with every request (POSTs without it are refused)
+    tester.post_json("/_lyn/studio/api/live/notify", { "channel" => "tasks", "payload" => { "from" => "studio" } },
+                     headers: { "X-Lyn-Studio" => "1" })
           .assert_ok
           .assert_json_path("ok", true)
     live = tester.get("/_lyn/studio/api/live").assert_ok.json
     assert live["events"].any? { |e| e["channel"] == "tasks" && e["payload"] == { "from" => "studio" } }
 
-    tester.post_json("/_lyn/studio/api/profiler/clear", {}).assert_ok
+    tester.post_json("/_lyn/studio/api/profiler/clear", {}, headers: { "X-Lyn-Studio" => "1" }).assert_ok
     assert_empty tester.get("/_lyn/studio/api/profiler").assert_ok.json["entries"]
   end
 

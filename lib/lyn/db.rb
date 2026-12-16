@@ -63,16 +63,32 @@ module Lyn
       end
 
       def quote_ident(name)
-        %("#{name.to_s.gsub(/[^A-Za-z0-9_]/, '')}")
+        clean = name.to_s.gsub(/[^A-Za-z0-9_]/, "")
+        # The adapter's own quoting: MySQL reads "name" as a string, not a column
+        return @native.quote_column_name(clean) if @native.respond_to?(:quote_column_name)
+        %("#{clean}")
       end
 
+      # A value as an SQL literal. On a native connection that can quote (every ActiveRecord adapter), the
+      # adapter does it: doubling quotes is not enough on MySQL/MariaDB, where \' is an escape and
+      # "\' OR 1=1 -- " would end the string early.
       def quote_val(val)
+        if val.is_a?(Float) && !val.finite?
+          raise Error, "Cannot bind #{val} as an SQL value"
+        end
+        if @native.respond_to?(:quote)
+          return @native.quote(val.is_a?(Symbol) ? val.to_s : val)
+        end
         case val
         when nil then "NULL"
         when true then "1"
         when false then "0"
         when Integer, Float then val.to_s
-        else "'#{val.to_s.gsub("'", "''")}'"
+        else
+          str = val.to_s
+          # The sqlite3 CLI reads SQL as C strings: a NUL would cut the statement short
+          raise Error, "Cannot bind a string containing a NUL byte" if str.include?("\0")
+          "'#{str.gsub("'", "''")}'"
         end
       end
 

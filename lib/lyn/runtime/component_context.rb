@@ -55,8 +55,14 @@ module Lyn
           end
           payload = { "state" => state, "props" => props }
           payload["live"] = live if live && !live.empty?
-          json = JSON.generate(payload).gsub("</", '<\/')
+          json = script_json(payload)
           RawHtml.new("#{body}<script type=\"application/json\" data-pe-state=\"#{RawHtml.escape(id)}\">#{json}</script>")
+        end
+
+        # JSON for inside <script>: < > & and the JS line separators as \u escapes, so no value can close the
+        # script (</script>, </SCRIPT >) or open an HTML comment (<!--) that swallows what follows
+        def script_json(value)
+          JSON.generate(value).gsub(/[<>&\u2028\u2029]/) { |c| format("\\u%04x", c.ord) }
         end
 
         def call_component(name, current_mod, kwargs)

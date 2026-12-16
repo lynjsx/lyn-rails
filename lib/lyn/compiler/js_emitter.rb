@@ -9,7 +9,7 @@ module Lyn
     # Emits minimal, tree-shaken JavaScript for interactive components in a .lynr file.
     # Static components emit 0 bytes of JavaScript!
     class JsEmitter
-      EmitResult = Struct.new(:js_code, :used_modules, :used_rb, :component_js, keyword_init: true)
+      EmitResult = Struct.new(:js_code, :used_modules, :used_rb, :component_js, :client_props, keyword_init: true)
 
       def initialize(analysis, island_plans)
         @analysis = analysis
@@ -17,6 +17,8 @@ module Lyn
         @used_modules = {}
         @used_rb = {}
         @component_js = {}
+        @client_props = {}
+        @current_props = nil
       end
 
       def emit
@@ -39,6 +41,7 @@ module Lyn
         end
 
         @island_plans.each do |comp_name, plan|
+          @current_props = (@client_props[comp_name] ||= {})
           js = emit_island(plan, server_fns, browser_fns, component_names)
           @component_js[comp_name] = js
           parts << js
@@ -48,7 +51,8 @@ module Lyn
           js_code: parts.join("\n"),
           used_modules: @used_modules.keys,
           used_rb: @used_rb.keys,
-          component_js: @component_js
+          component_js: @component_js,
+          client_props: @client_props.transform_values(&:keys)
         )
       end
 
@@ -273,6 +277,7 @@ module Lyn
       end
 
       def merge_usage(trans)
+        trans.used_props.each_key { |k| @current_props[k] = true } if @current_props
         trans.used_rb.each_key { |k| @used_rb[k] = true }
         trans.used_modules.each_key { |k| @used_modules[k] = true }
       end

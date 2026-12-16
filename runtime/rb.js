@@ -13,7 +13,34 @@
     return v !== false && v !== null && v !== undefined;
   }
 
+  // A Ruby hash is a JS object whose own keys are its keys. Anything else an object answers to (__proto__,
+  // constructor, toString) is JavaScript's: reading it as a key and writing into what came back would change
+  // every object on the page (prototype pollution: h[k1][k2] = v with k1 = "__proto__" from data).
+  function hasOwn(o, k) {
+    return Object.prototype.hasOwnProperty.call(o, k);
+  }
+
   const rb = {
+    // h[k] in browser code: own keys only (a string's characters and an array's elements are its own too)
+    at(o, k) {
+      if (o === null || o === undefined) return null;
+      if (typeof o === 'string') {
+        const i = Number(k);
+        const c = o.charAt(i < 0 ? o.length + i : i);
+        return Number.isInteger(i) && c !== '' ? c : null;
+      }
+      if (typeof o !== 'object') return null;
+      if (Array.isArray(o) && typeof k === 'number' && k < 0) k = o.length + k;
+      const v = hasOwn(o, k) && !(k === 'length' && Array.isArray(o)) ? o[k] : undefined;
+      return v === undefined ? null : v;
+    },
+    // h[k] = v in browser code: '__proto__' is a key like any other, as JSON.parse makes it
+    aset(o, k, v) {
+      if (o === null || typeof o !== 'object') throw new TypeError("undefined method '[]=' for " + (o === null ? 'nil' : typeof o));
+      if (k === '__proto__') Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
+      else o[k] = v;
+      return v;
+    },
     truthy(v) {
       return v !== false && v !== null && v !== undefined;
     },
@@ -323,7 +350,8 @@
       return isHash(h) ? Object.values(h) : [];
     },
     merge(a, b) {
-      return Object.assign({}, isHash(a) ? a : {}, isHash(b) ? b : {});
+      // spread defines own keys: Object.assign would set a '__proto__' key as the result's prototype
+      return { ...(isHash(a) ? a : {}), ...(isHash(b) ? b : {}) };
     },
     fetch(h, key, fallback) {
       if (isHash(h) && Object.prototype.hasOwnProperty.call(h, String(key))) return h[String(key)];
@@ -333,7 +361,7 @@
       let cur = obj;
       for (const k of keys) {
         if (cur === null || cur === undefined) return null;
-        cur = cur[k];
+        cur = rb.at(cur, k);
       }
       return cur === undefined ? null : cur;
     },

@@ -2,6 +2,7 @@
 
 require "socket"
 require "stringio"
+require "io/wait"
 require_relative "app"
 
 module Lyn
@@ -11,10 +12,12 @@ module Lyn
       STATUS_TEXT = {
         200 => "OK", 201 => "Created", 204 => "No Content",
         301 => "Moved Permanently", 302 => "Found", 304 => "Not Modified",
+        308 => "Permanent Redirect",
         400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden",
-        404 => "Not Found", 415 => "Unsupported Media Type", 419 => "Page Expired",
-        422 => "Unprocessable Entity", 429 => "Too Many Requests",
-        500 => "Internal Server Error"
+        404 => "Not Found", 408 => "Request Timeout", 413 => "Payload Too Large",
+        415 => "Unsupported Media Type", 419 => "Page Expired",
+        422 => "Unprocessable Entity", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
+        500 => "Internal Server Error", 503 => "Service Unavailable"
       }.freeze
 
       def initialize(app, host: "127.0.0.1", port: 8080)
@@ -37,8 +40,9 @@ module Lyn
         end
         $stdout.flush
 
-        trap("INT") { stop } if Thread.current == Thread.main
-        trap("TERM") { stop } if Thread.current == Thread.main
+        # Closing the listening socket inside the trap itself would fight the accept() it interrupts
+        trap("INT") { Thread.new { stop } } if Thread.current == Thread.main
+        trap("TERM") { Thread.new { stop } } if Thread.current == Thread.main
 
         while @running
           begin
@@ -59,22 +63,77 @@ module Lyn
 
       private
 
+      MAX_LINE = 8 * 1024
+      MAX_HEADERS = 100
+      READ_TIMEOUT = 15
+
+      class BadRequest < StandardError
+        attr_reader :status
+
+        def initialize(message, status = 400)
+          @status = status
+          super(message)
+        end
+      end
+
+      # One line of the request head: at most MAX_LINE bytes, within READ_TIMEOUT (a client that sends nothing,
+      # or a byte a minute, must not hold its thread forever)
+      def read_line(sock)
+        raise BadRequest.new("Request Timeout", 408) unless sock.wait_readable(READ_TIMEOUT)
+        line = sock.gets("\n", MAX_LINE + 1)
+        raise BadRequest.new("Request Header Fields Too Large", 431) if line && line.bytesize > MAX_LINE && !line.end_with?("\n")
+        line
+      end
+
+      def read_body(sock, len)
+        buf = +""
+        while buf.bytesize < len
+          raise BadRequest.new("Request Timeout", 408) unless sock.wait_readable(READ_TIMEOUT)
+          chunk = sock.readpartial([len - buf.bytesize, 64 * 1024].min)
+          buf << chunk
+        end
+        buf
+      rescue EOFError
+        buf
+      end
+
+      def write_error(sock, status, message)
+        reason = STATUS_TEXT.fetch(status, "Error")
+        sock.write("HTTP/1.1 #{status} #{reason}\r\ncontent-type: text/plain\r\ncontent-length: #{message.bytesize}\r\nconnection: close\r\n\r\n#{message}")
+      rescue StandardError
+        nil
+      end
+
+      def write_headers(sock, headers)
+        headers.each do |k, v|
+          name = k.to_s
+          next unless Response::HEADER_NAME.match?(name)
+          sock.write("#{name}: #{Response.clean_header_value(v)}\r\n")
+        end
+      end
+
       def serve_client(sock)
-        req_line = sock.gets
+        req_line = read_line(sock)
         return unless req_line
 
         method, raw_target, _proto = req_line.strip.split(" ", 3)
         return unless method && raw_target
 
         headers = {}
-        while (line = sock.gets)
+        count = 0
+        while (line = read_line(sock))
           break if line == "\r\n" || line == "\n"
+          count += 1
+          raise BadRequest.new("Request Header Fields Too Large", 431) if count > MAX_HEADERS
           k, v = line.split(":", 2)
           headers[k.strip.downcase] = v.strip if k && v
         end
 
         len = headers["content-length"].to_i
-        body = len > 0 ? sock.read(len).to_s : ""
+        raise BadRequest.new("Bad Request") if len.negative?
+        limit = @app.project.config.max_body_bytes
+        raise BadRequest.new("Payload Too Large", 413) if limit && len > limit
+        body = len > 0 ? read_body(sock, len) : ""
 
         path, qs = raw_target.split("?", 2)
         env = {
@@ -99,7 +158,7 @@ module Lyn
         if res_body.is_a?(Enumerator)
           # Streaming SSE response
           sock.write("HTTP/1.1 #{status} #{reason}\r\n")
-          res_headers.each { |k, v| sock.write("#{k}: #{v}\r\n") }
+          write_headers(sock, res_headers)
           sock.write("connection: close\r\n\r\n")
           sock.flush
           res_body.each do |chunk|
@@ -109,19 +168,17 @@ module Lyn
         else
           payload = res_body.is_a?(Array) ? res_body.join : res_body.to_s
           sock.write("HTTP/1.1 #{status} #{reason}\r\n")
-          res_headers.each { |k, v| sock.write("#{k}: #{v}\r\n") }
+          write_headers(sock, res_headers.reject { |k, _| k.to_s.downcase == "content-length" })
           sock.write("content-length: #{payload.bytesize}\r\n")
           sock.write("connection: close\r\n\r\n")
           sock.write(payload) unless method.upcase == "HEAD"
           sock.flush
         end
+      rescue BadRequest => e
+        write_error(sock, e.status, e.message)
       rescue StandardError => e
-        begin
-          msg = "Internal Server Error: #{e.message}"
-          sock.write("HTTP/1.1 500 Internal Server Error\r\ncontent-type: text/plain\r\ncontent-length: #{msg.bytesize}\r\nconnection: close\r\n\r\n#{msg}")
-        rescue StandardError
-          nil
-        end
+        warn "[lyn-rails] dev server: #{e.class}: #{e.message}"
+        write_error(sock, 500, "Internal Server Error")
       ensure
         sock.close rescue nil
       end

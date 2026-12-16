@@ -5,6 +5,7 @@ require "base64"
 require "json"
 require "securerandom"
 require "cgi"
+require_relative "errors"
 
 module Lyn
   # Zero-dependency Auth, PBKDF2 password hashing, HMAC-SHA256 signed sessions,
@@ -13,8 +14,47 @@ module Lyn
     class << self
       attr_writer :secret
 
+      # The key sessions are signed with: Auth.secret = ..., else LYN_APP_SECRET. A missing secret raises in
+      # production (a default everyone knows would let anyone sign {"role":"admin"}); elsewhere a random one is
+      # made for this process, so sessions last until it restarts.
       def secret
-        @secret ||= ENV["LYN_APP_SECRET"] || "lyn-dev-secret-change-in-production"
+        return @secret if @secret && !@secret.to_s.empty?
+        env_secret = ENV["LYN_APP_SECRET"].to_s
+        return @secret = env_secret unless env_secret.empty?
+        if production?
+          raise Lyn::Error, "LYN_APP_SECRET is not set: set it (or Lyn::Auth.secret) to a long random value"
+        end
+        unless @warned_secret
+          @warned_secret = true
+          warn "[lyn-rails] LYN_APP_SECRET is not set: signing sessions with a random key until this process exits"
+        end
+        @secret = SecureRandom.hex(32)
+      end
+
+      def production?
+        %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].any? { |k| ENV[k].to_s.downcase == "production" }
+      end
+
+      # Whether user may do what `auth "ability"` asks. Checked in order: user.can?(ability); abilities / role
+      # (hash keys or methods); admin? / role "admin". Anything else is denied: a user object that says nothing
+      # about abilities gets none.
+      def allowed?(user, ability)
+        return false if user.nil?
+        return true if ability.nil? || ability.to_s.empty?
+
+        want = ability.to_s
+        return !!user.can?(want) if user.respond_to?(:can?)
+
+        abilities = read_attr(user, :abilities)
+        return true if abilities && Array(abilities).map(&:to_s).include?(want)
+
+        role = read_attr(user, :role)
+        roles = Array(read_attr(user, :roles)).map(&:to_s)
+        roles << role.to_s if role
+        return true if roles.include?(want) || roles.include?("admin")
+        return true if user.respond_to?(:admin?) && user.admin? == true
+
+        false
       end
 
       # PBKDF2-HMAC-SHA256 password hashing (stdlib OpenSSL)
@@ -56,6 +96,15 @@ module Lyn
         nil
       end
 
+      def read_attr(user, name)
+        if user.is_a?(Hash)
+          user.key?(name.to_s) ? user[name.to_s] : user[name]
+        elsif user.respond_to?(name)
+          user.public_send(name)
+        end
+      end
+      private :read_attr
+
       def generate_csrf_token
         SecureRandom.urlsafe_base64(24)
       end
@@ -66,6 +115,8 @@ module Lyn
       end
 
       def secure_compare(a, b)
+        a = a.to_s
+        b = b.to_s
         return false unless a.bytesize == b.bytesize
         OpenSSL.fixed_length_secure_compare(a, b)
       rescue NoMethodError

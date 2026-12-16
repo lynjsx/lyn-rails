@@ -95,7 +95,8 @@ module Lyn
           inline.concat(island_scripts)
 
           unless inline.empty?
-            safe_js = inline.join("\n").gsub("</script", "<\\/script")
+            # </script in any case, or <!--, would end or derail the inline script
+            safe_js = inline.join("\n").gsub(%r{</(script)}i, '<\\/\\1').gsub("<!--", '<\\!--')
             parts << "<script>#{safe_js}</script>"
           end
 

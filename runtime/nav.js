@@ -8,7 +8,7 @@
  * so that layout and its islands keep their state, then updates the URL, title, scroll and focus. Anything
  * that can't be done in place (another site, a non-Lyn response, a new deploy) is a normal page load.
  */
-__lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
+__lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady }) => {
   const nav = {
     controller: null,
     seq: 0,
@@ -241,7 +241,8 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
    */
   async function navigate(href, options) {
     const opts = options || {};
-    const url = new URL(href, global.location.href);
+    const url = pageUrl(href);
+    if (!url) return;
     if (opts.shallow && !opts.reload && url.origin === global.location.origin) {
       if (!emit('lyn:navigate', { url: url.href, shallow: true }, true)) return;
       ++nav.seq;
@@ -287,7 +288,9 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     }
     if (seq !== nav.seq) return; // a newer navigation started
 
-    if (!page || page.html === null) {
+    // Where the request ended up, after redirects: another site's page is never swapped into this one
+    const finalUrl = page ? new URL(page.url, global.location.href) : null;
+    if (!page || page.html === null || finalUrl.origin !== global.location.origin) {
       fullLoad(page ? page.url : url.href);
       return;
     }
@@ -297,7 +300,6 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
       return;
     }
 
-    const finalUrl = new URL(page.url, global.location.href);
     if (!finalUrl.hash && url.hash) finalUrl.hash = url.hash;
     if (!opts.pop) {
       saveScroll();
@@ -315,7 +317,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     if (opts.pop && opts.state) {
       global.scrollTo(opts.state.scrollX || 0, opts.state.scrollY || 0);
     } else if (finalUrl.hash) {
-      const target = document.getElementById(decodeURIComponent(finalUrl.hash.slice(1)));
+      const target = elementForFragment(finalUrl.hash.slice(1));
       if (target) target.scrollIntoView(); else global.scrollTo(0, 0);
     } else {
       global.scrollTo(0, 0);
@@ -324,6 +326,21 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     if (!opts.pop) announce(slot);
     emit('lyn:navigated', { url: finalUrl.href, status: page.status }, false);
   }
+
+  /** The element a #fragment names, found as a browser finds it: by the fragment as written, then decoded. */
+  function elementForFragment(fragment) {
+    const el = document.getElementById(fragment);
+    if (el) return el;
+    try {
+      return document.getElementById(decodeURIComponent(fragment));
+    } catch (_) {
+      return null; // a % that starts no escape (#100%): the fragment as written was all there was to look for
+    }
+  }
+
+  // Links whose path names signing out: hovering one must not end the session. Any other link that changes
+  // something when followed needs data-no-prefetch (better: make it a button that posts).
+  const SIGN_OUT = /\/(log-?out|log-?off|sign-?out|sign-?off)(\/|$)/i;
 
   function startNavigation() {
     markActiveLinks();
@@ -344,7 +361,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, whenReady }) => {
     const onHover = (event, delay) => {
       const a = event.target.closest ? event.target.closest('a[href]') : null; // not on the document itself
       const url = linkTarget(a, null);
-      if (!url || a.hasAttribute('data-no-prefetch')) return;
+      if (!url || a.hasAttribute('data-no-prefetch') || SIGN_OUT.test(url.pathname)) return;
       clearTimeout(hoverTimer);
       hoverTimer = setTimeout(() => prefetch(url), delay);
     };

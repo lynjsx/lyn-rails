@@ -114,7 +114,7 @@ module Lyn
         fetch alert confirm prompt encodeURIComponent decodeURIComponent parseInt parseFloat
       ].freeze
 
-      attr_reader :used_rb, :used_modules, :needs_async
+      attr_reader :used_rb, :used_modules, :needs_async, :used_props
 
       def initialize(
         jsx_nodes: [],
@@ -132,6 +132,7 @@ module Lyn
         @state_vars = state_vars        # { name => true }
         @derived_vars = derived_vars    # { name => prism_node }
         @prop_vars = prop_vars          # { name => true }
+        @used_props = {}                # props the browser code reads: only these are shipped to the page
         @local_handlers = local_handlers # { name => lambda_node }
         @call_runners = call_runners    # { var_name => call_index }
         @server_fns = server_fns        # { fn_name => true }
@@ -419,6 +420,11 @@ module Lyn
 
       private
 
+      def prop_read(name)
+        @used_props[name] = true
+        "p.#{name}"
+      end
+
       def use_rb(name)
         @used_rb[name] = true
       end
@@ -478,7 +484,7 @@ module Lyn
       def emit_var_ref(name)
         return name if @locals[name]
         return "s.#{name}" if @state_vars[name]
-        return "p.#{name}" if @prop_vars[name]
+        return prop_read(name) if @prop_vars[name]
         name
       end
 
@@ -488,7 +494,7 @@ module Lyn
         if @derived_vars.key?(name)
           return "(#{emit_expr(@derived_vars[name])})"
         end
-        return "p.#{name}" if @prop_vars[name]
+        return prop_read(name) if @prop_vars[name]
         if @call_runners.key?(name)
           @used_modules["call"] = true
           return "(...__a) => s.__call(#{@call_runners[name]}, ...__a)"
@@ -661,14 +667,17 @@ module Lyn
         end
 
         # 2. Index access `arr[i]` and index assign `arr[i] = v`
+        # (own keys only, through rb.at / rb.aset: h["__proto__"] must not reach Object.prototype)
         if node.receiver && m == "[]"
           recv = emit_expr(node.receiver)
           idx = emit_expr(args.first)
-          return "(#{recv}?.[#{idx}] ?? null)"
+          use_rb("at")
+          return "__pe.rb.at(#{recv}, #{idx})"
         end
         if node.receiver && m == "[]=" && args.length == 2
           recv = emit_expr(node.receiver)
-          return "(#{recv}[#{emit_expr(args[0])}] = #{emit_expr(args[1])})"
+          use_rb("aset")
+          return "__pe.rb.aset(#{recv}, #{emit_expr(args[0])}, #{emit_expr(args[1])})"
         end
 
         # 3. Binary operators

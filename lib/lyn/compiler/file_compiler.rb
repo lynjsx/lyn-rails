@@ -34,10 +34,13 @@ module Lyn
         rb_res = RubyEmitter.new(analysis, module_const: @module_name).emit
         js_res = JsEmitter.new(analysis, rb_res.island_plans).emit
 
+        client_props = (js_res.client_props || {}).transform_values(&:freeze)
+        ruby_code = "#{rb_res.ruby_code.rstrip}\n\n#{@module_name}::LYN_CLIENT_PROPS = #{client_props.inspect}.freeze\n"
+
         CompiledFile.new(
           file: @file,
           module_name: @module_name,
-          ruby_code: rb_res.ruby_code,
+          ruby_code: ruby_code,
           js_code: js_res.js_code,
           component_js: js_res.component_js,
           components: analysis.components,
