@@ -96,7 +96,7 @@ end
 | `max_body_bytes` | 16 MiB | Larger request bodies get 413 |
 | `login_path` | `nil` | Where `auth` pages send signed-out visitors |
 | `security_headers` | `nosniff`, `SAMEORIGIN`, `strict-origin-when-cross-origin` | Added to responses that don't set them |
-| `error_logger` | prints to stderr | Receives 500 errors; clients see only "Internal Server Error" outside hot reload |
+| `error_logger` | prints message + `.lynr`-mapped frames to stderr | Receives 500 errors (backtraces already mapped to `.lynr` lines); clients see only "Internal Server Error" outside hot reload |
 | `studio_hosts` | `[]` | Extra `Host` names Lyn Studio answers to (it only ever answers loopback clients) |
 | `service_secret` | `LYN_SERVICE_SECRET` | Checks `X-Lyn-Service-Sig` on RPC (see [microservices](microservices.md)) |
 | `require_service_signature` | `false` | Refuses RPC without a valid service signature |

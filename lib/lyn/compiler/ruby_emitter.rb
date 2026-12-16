@@ -17,7 +17,19 @@ module Lyn
         keyword_init: true
       )
 
-      EmitResult = Struct.new(:ruby_code, :island_plans, keyword_init: true)
+      # line_map[i] = the .lynr line that compiled Ruby line i + 1 came from (nil: generated scaffolding)
+      EmitResult = Struct.new(:ruby_code, :island_plans, :line_map, keyword_init: true)
+
+      # Source-line bookkeeping (see #finalize). A marker line "# @lyn:N" says the next compiled line is .lynr line
+      # N and the lines after it follow one for one; "# @lyn:N=" says every line until the next marker is generated
+      # code standing for line N. A sentinel PAD_OPEN N PAD_CLOSE inside a line says "the code after this point is on
+      # line N": where the compiled code is behind, finalize breaks the line there. Sentinels are only placed right
+      # after "(" or before ")", where a line break is valid Ruby.
+      MARK_RE = /\A\s*# @lyn:(\d+)(=?)\z/
+      PAD_OPEN = "\u0001"
+      PAD_CLOSE = "\u0002"
+      PAD_SPLIT_RE = /(\u0001\d+\u0002)/
+      PAD_WHOLE_RE = /\A\u0001(\d+)\u0002\z/
 
       def initialize(analysis, module_const:)
         @analysis = analysis
@@ -33,9 +45,10 @@ module Lyn
         out << "module #{@module_const}\n"
         out << "  extend ::Lyn::Runtime::Helpers\n\n"
 
-        unless @analysis.top_level_code.strip.empty?
-          out << indent(@analysis.top_level_code.strip, 2) << "\n\n"
+        Array(@analysis.top_level_nodes).each do |node|
+          out << indent("#{line_mark(node.location.start_line)}\n#{slice_node(node)}", 2) << "\n"
         end
+        out << "\n" unless Array(@analysis.top_level_nodes).empty?
 
         @analysis.functions.each do |fn|
           out << emit_function(fn) << "\n"
@@ -46,10 +59,57 @@ module Lyn
         end
 
         out << "end\n"
-        EmitResult.new(ruby_code: out, island_plans: @island_plans)
+        code, line_map = finalize(out)
+        EmitResult.new(ruby_code: code, island_plans: @island_plans, line_map: line_map)
       end
 
       private
+
+      def line_mark(line, fixed: false)
+        "# @lyn:#{line}#{fixed ? '=' : ''}"
+      end
+
+      def pad(line)
+        line ? "#{PAD_OPEN}#{line}#{PAD_CLOSE}" : ""
+      end
+
+      # Resolves markers and sentinels: returns the clean Ruby and, for each of its lines, the .lynr line it came from.
+      # Breaking a line at a sentinel when the compiled code is behind the source keeps most code on its true line
+      # (a JSX block, which compiles to one long line, gets its expressions back on the lines they were written on);
+      # the map covers the rest (generated setup lines, which put the compiled code ahead).
+      def finalize(code)
+        out = []
+        map = []
+        cur = nil
+        fixed = false
+        code.each_line(chomp: true) do |line|
+          if (m = MARK_RE.match(line))
+            cur = m[1].to_i
+            fixed = m[2] == "="
+            next
+          end
+          buf = +""
+          line.split(PAD_SPLIT_RE).each do |seg|
+            pm = PAD_WHOLE_RE.match(seg)
+            unless pm
+              buf << seg
+              next
+            end
+            target = pm[1].to_i
+            next if fixed || cur.nil? || target <= cur
+            (target - cur).times do
+              out << buf
+              map << cur
+              buf = +""
+              cur += 1
+            end
+          end
+          out << buf
+          map << cur
+          cur += 1 if cur && !fixed
+        end
+        ["#{out.join("\n")}\n", map]
+      end
 
       def slice_node(node)
         return "" unless node
@@ -70,13 +130,19 @@ module Lyn
       end
 
       def emit_function(fn)
+        node = fn.prism_node
         sig = format_params(fn.params)
-        body_code = fn.prism_node.body ? replace_jsx_in_ruby(slice_node(fn.prism_node.body), nil) : "nil"
-        <<~RUBY
-          def self.#{fn.name}(#{sig})
-        #{indent(body_code, 4)}
-          end
-        RUBY
+        body_code = node.body ? replace_jsx_in_ruby(slice_node(node.body), nil) : "nil"
+        body_line = node.body ? node.body.location.start_line : node.location.start_line
+        [
+          "  #{line_mark(node.location.start_line, fixed: true)}",
+          "  def self.#{fn.name}(#{sig})",
+          "    #{line_mark(body_line)}",
+          indent(body_code, 4).chomp,
+          "  #{line_mark(node.location.end_line, fixed: true)}",
+          "  end",
+          ""
+        ].join("\n")
       end
 
       def emit_component(comp)
@@ -112,7 +178,7 @@ module Lyn
                    end
 
         body_stmts = comp.prism_node.body.is_a?(Prism::StatementsNode) ? comp.prism_node.body.body : []
-        compiled_lines = []
+        compiled_lines = [line_mark(comp.prism_node.location.start_line, fixed: true)]
 
         if comp.is_interactive
           compiled_lines << "__lyn_island_id = ::Lyn::Runtime::ComponentContext.next_island_id"
@@ -131,24 +197,19 @@ module Lyn
 
         body_stmts.each_with_index do |stmt, idx|
           is_last = idx == body_stmts.length - 1
+          compiled_lines << line_mark(stmt.location.start_line)
           compiled_lines << emit_component_stmt(stmt, comp, plan, is_return_expr: is_last)
         end
 
         body_str = compiled_lines.join("\n")
-
-        if comp.is_interactive
-          <<~RUBY
-            def self.#{comp.name}(#{full_sig})
-          #{indent(body_str, 4)}
-            end
-          RUBY
-        else
-          <<~RUBY
-            def self.#{comp.name}(#{full_sig})
-          #{indent(body_str, 4)}
-            end
-          RUBY
-        end
+        [
+          "  #{line_mark(comp.prism_node.location.start_line, fixed: true)}",
+          "  def self.#{comp.name}(#{full_sig})",
+          indent(body_str, 4).chomp,
+          "  #{line_mark(comp.prism_node.location.end_line, fixed: true)}",
+          "  end",
+          ""
+        ].join("\n")
       end
 
       def emit_component_stmt(stmt, comp, plan, is_return_expr: false)
@@ -181,7 +242,7 @@ module Lyn
               lines << "#{spec.vars[:progress]} = 0"
               lines << "__lyn_state[#{spec.vars[:progress].inspect}] = 0"
             end
-            return lines.join("\n")
+            return "#{line_mark(stmt.location.start_line, fixed: true)}\n#{lines.join("\n")}"
           end
         end
 
@@ -193,15 +254,19 @@ module Lyn
             case val.name
             when :state
               sv = comp.state_vars.find { |s| s.name == vname }
-              return "#{vname} = (#{sv.init_code})\n__lyn_state[#{vname.inspect}] = #{vname}"
+              return "#{line_mark(stmt.location.start_line, fixed: true)}\n" \
+                     "#{vname} = (#{sv.init_code})\n__lyn_state[#{vname.inspect}] = #{vname}"
             when :context
               cv = comp.context_vars.find { |c| c.name == vname }
-              return "#{vname} = ::Lyn::Runtime::ContextStore.read(#{cv.key_code}, #{cv.default_code})\n__lyn_state[#{vname.inspect}] = #{vname}"
+              return "#{line_mark(stmt.location.start_line, fixed: true)}\n" \
+                     "#{vname} = ::Lyn::Runtime::ContextStore.read(#{cv.key_code}, #{cv.default_code})\n" \
+                     "__lyn_state[#{vname.inspect}] = #{vname}"
             when :live
               lv = comp.live_vars.find { |l| l.name == vname }
               if lv.channel_code
                 rpc_name, rpc_args = extract_live_rpc(lv.init_code)
                 return <<~RUBY.chomp
+                  #{line_mark(stmt.location.start_line, fixed: true)}
                   #{vname} = (#{lv.init_code})
                   __lyn_state[#{vname.inspect}] = #{vname}
                   __lyn_live[#{vname.inspect}] = ::Lyn::Runtime::LiveHub.subscription_meta(#{lv.channel_code}, rpc: #{rpc_name.inspect}, args: #{rpc_args})
@@ -209,6 +274,7 @@ module Lyn
               else
                 rpc_name, rpc_args = extract_live_rpc(lv.init_code)
                 return <<~RUBY.chomp
+                  #{line_mark(stmt.location.start_line, fixed: true)}
                   #{vname}, __lyn_auto_ch = ::Lyn::Runtime::LiveHub.track_channels { #{lv.init_code} }
                   __lyn_state[#{vname.inspect}] = #{vname}
                   __lyn_live[#{vname.inspect}] = ::Lyn::Runtime::LiveHub.subscription_meta(__lyn_auto_ch, rpc: #{rpc_name.inspect}, args: #{rpc_args})
@@ -223,23 +289,24 @@ module Lyn
           arg = stmt.arguments&.arguments&.first
           if arg
             rendered = compile_ruby_expr_with_jsx(arg, comp, plan, is_root: true)
-            return wrap_island_return(rendered, comp, plan)
+            return wrap_island_return(rendered, comp, plan, stmt.location.start_line)
           end
           return "return ::Lyn::Runtime::RawHtml.new('')"
         end
 
         if is_return_expr
           rendered = compile_ruby_expr_with_jsx(stmt, comp, plan, is_root: true)
-          return wrap_island_return(rendered, comp, plan)
+          return wrap_island_return(rendered, comp, plan, stmt.location.start_line)
         end
 
         replace_jsx_in_ruby(slice_node(stmt), plan, is_root: false)
       end
 
-      def wrap_island_return(rendered_expr, comp, plan)
+      def wrap_island_return(rendered_expr, comp, plan, line)
         if comp.is_interactive
           <<~RUBY.chomp
             __lyn_html = (#{rendered_expr})
+            #{line_mark(line, fixed: true)}
             ::Lyn::Runtime::ComponentContext.record_island(
               id: __lyn_island_id,
               component: #{comp.name.inspect},
@@ -278,10 +345,17 @@ module Lyn
         replace_jsx_in_ruby(slice_node(node), plan, is_root: is_root)
       end
 
+      # The placeholder spans the JSX's lines ("(__lyn_jsx__(3)\n\n)"); the compiled JSX is padded back to its end
+      # line so the code after it stays on its own line
       def replace_jsx_in_ruby(code, plan, is_root: false)
-        code.gsub(/\(__lyn_jsx__\((\d+)\)\s*\)/) do
+        code.gsub(/\(__lyn_jsx__\((\d+)\)(\s*)\)/) do
           id = Regexp.last_match(1).to_i
-          "(#{emit_jsx_ruby(@jsx_nodes[id], plan, is_root: is_root)})"
+          newlines = Regexp.last_match(2).count("\n")
+          jnode = @jsx_nodes[id]
+          start = jnode.respond_to?(:line) && jnode.line ? jnode.line : nil
+          head = start ? pad(start) : ""
+          tail = start ? pad(start + newlines) : "\n" * newlines
+          "(#{head}#{emit_jsx_ruby(jnode, plan, is_root: is_root)}#{tail})"
         end
       end
 
@@ -331,7 +405,7 @@ module Lyn
               el_id ||= next_el_id
               plan.attrs << { el: el_id, attr: "html", code: attr.value, line: attr.line }
             end
-            raw_html_expr = attr.kind == :string ? JSON.generate(attr.value) : "(#{replace_jsx_in_ruby(attr.value, nil)})"
+            raw_html_expr = attr.kind == :string ? JSON.generate(attr.value) : "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(attr.value, nil)})"
             next
           end
 
@@ -351,7 +425,7 @@ module Lyn
               plan.attrs << { el: el_id, attr: attr.name, code: attr.value, line: attr.line }
             end
             ruby_val = replace_jsx_in_ruby(attr.value, nil)
-            attr_parts << "::Lyn::Runtime::RawHtml.attr(#{html_name.inspect}, (#{ruby_val}))"
+            attr_parts << "::Lyn::Runtime::RawHtml.attr(#{html_name.inspect}, (#{pad(attr.code_line || attr.line)}#{ruby_val}))"
           end
         end
 
@@ -393,16 +467,16 @@ module Lyn
           plan.blocks << { slot: slot, code: code, line: expr_node.line }
           plan.component.uses_blocks = true
           ssr_expr = replace_jsx_in_ruby(code, nil)
-          "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{ssr_expr}) + \"<!--/pe:b:#{slot}-->\")"
+          "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:b:#{slot}-->\")"
         elsif reactive
           # Reactive text slot!
           slot = next_text_id
           plan.texts << { slot: slot, code: code, line: expr_node.line }
           ssr_expr = replace_jsx_in_ruby(code, nil)
-          "::Lyn::Runtime::RawHtml.new(\"<!--pe:t:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{ssr_expr}))"
+          "::Lyn::Runtime::RawHtml.new(\"<!--pe:t:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}))"
         else
           ssr_expr = replace_jsx_in_ruby(code, nil)
-          "::Lyn::Runtime::RawHtml.new(::Lyn::Runtime::RawHtml.render_value(#{ssr_expr}))"
+          "::Lyn::Runtime::RawHtml.new(::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}))"
         end
       end
 
@@ -431,7 +505,7 @@ module Lyn
           val_ruby = case a.kind
                      when :string then JSON.generate(a.value)
                      when :bool then "true"
-                     when :expr then "(#{replace_jsx_in_ruby(a.value, nil)})"
+                     when :expr then "(#{pad(a.code_line || a.line)}#{replace_jsx_in_ruby(a.value, nil)})"
                      end
           kw_parts << "#{a.name}: #{val_ruby}"
         end

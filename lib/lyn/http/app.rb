@@ -115,13 +115,18 @@ module Lyn
 
       def internal_error(err, req)
         cfg = @project.config
+        Lyn::SourceMap.remap!(err)
         begin
           cfg.error_logger&.call(err, req)
         rescue StandardError
           nil
         end
-        message = cfg.debug? ? err.message : "Internal Server Error"
-        Response.json({ "ok" => false, "error" => message }, status: 500)
+        return Response.json({ "ok" => false, "error" => "Internal Server Error" }, status: 500) unless cfg.debug?
+
+        # Dev mode: where it happened, as "ui/pages/index.lynr:12" (paths relative to the project)
+        root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
+        trace = Lyn::SourceMap.app_frames(err, limit: 5).map { |f| f.delete_prefix(root) }
+        Response.json({ "ok" => false, "error" => err.message, "exception" => err.class.name, "trace" => trace }, status: 500)
       end
 
       # The signed-in user: config.auth_resolver's answer, else what a middleware put on req.user

@@ -28,6 +28,26 @@ POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Stud
 
 ---
 
+## Errors & Backtraces
+
+Backtraces from `.lynr` code name the `.lynr` file and the line you wrote, even inside JSX:
+
+```text
+[lyn-rails] GET /api/orders: NoMethodError: undefined method 'upcase' for nil
+    /app/ui/pages/orders.lynr:31:in 'Lyn::Compiled::M_Orders_3f2a9c1e7b44.Orders'
+```
+
+- **Server log**: every 500 is logged with its message and the app's frames (`config.error_logger`; stderr by default).
+- **Hot-reload / development**: the 500 response also carries `"exception"` and a `"trace"` of project-relative
+  frames. In production it says only `"Internal Server Error"`.
+- **Rails**: errors from `lyn(...)` and `render_lyn` reach Rails (and error trackers) with the same `.lynr` lines.
+- **Errors you catch yourself**: call `Lyn::SourceMap.remap!(error)` before reporting them, e.g.
+  `Sentry.capture_exception(Lyn::SourceMap.remap!(e))`. It is safe to call more than once.
+
+Compile errors (`lynr check`, the LSP, Studio's Diagnostics) give `file:line:col` directly.
+
+---
+
 ## Built-in Language Server (`lynr lsp`)
 
 `lynr lsp` implements LSP 3.17 over stdio for **Neovim, Zed, Helix, RubyMine, and VS Code**:

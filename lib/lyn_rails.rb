@@ -2,6 +2,7 @@
 
 require_relative "lyn/version"
 require_relative "lyn/errors"
+require_relative "lyn/source_map"
 require_relative "lyn/env"
 require_relative "lyn/config"
 require_relative "lyn/db"

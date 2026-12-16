@@ -52,7 +52,7 @@ module Lyn
 
       FileAnalysis = Struct.new(
         :file, :raw_source, :ruby_source, :jsx_nodes, :prism_result,
-        :components, :functions, :top_level_code, :module_name,
+        :components, :functions, :top_level_code, :top_level_nodes, :module_name,
         keyword_init: true
       )
 
@@ -164,6 +164,7 @@ module Lyn
           components: @components,
           functions: @functions,
           top_level_code: @top_level_stmts.map { |s| slice_node(s) }.join("\n"),
+          top_level_nodes: @top_level_stmts.dup,
           module_name: @module_name
         )
       end

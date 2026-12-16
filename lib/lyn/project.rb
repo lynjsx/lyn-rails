@@ -5,6 +5,7 @@ require "digest"
 require "uri"
 require_relative "config"
 require_relative "errors"
+require_relative "source_map"
 require_relative "compiler/file_compiler"
 require_relative "runtime/component_context"
 require_relative "runtime/server_registry"
@@ -117,6 +118,9 @@ module Lyn
       else
         mod.public_send(comp_name, **sym_props)
       end
+    rescue StandardError => e
+      # Errors leave Lyn here when Rails renders a component (lyn() / render_lyn): give them .lynr line numbers
+      raise SourceMap.remap!(e)
     end
 
     # Renders a full component/page with request lifecycle & script assembly.
@@ -154,6 +158,8 @@ module Lyn
 
       html = wrap_document(content.to_s, page_snap, scripts, csrf_token: csrf_token)
       { html: html, status: page_snap[:status], islands: islands }
+    rescue StandardError => e
+      raise SourceMap.remap!(e)
     end
 
     def match_page(path)
@@ -211,6 +217,7 @@ module Lyn
       short = cf.module_name.sub(/\ALyn::Compiled::/, "")
       Lyn::Compiled.send(:remove_const, short) if Lyn::Compiled.const_defined?(short, false)
       Object.class_eval(cf.ruby_code, cf.file, 1)
+      SourceMap.register(cf.module_name, cf.file, cf.line_map) if cf.line_map
       Lyn::Compiled.const_get(short)
     end
 
