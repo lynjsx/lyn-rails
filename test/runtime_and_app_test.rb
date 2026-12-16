@@ -123,6 +123,29 @@ class RuntimeAndAppTest < Minitest::Test
     assert_empty tester.get("/_lyn/studio/api/profiler").assert_ok.json["entries"]
   end
 
+  def test_reactive_text_slots_are_closed_so_following_text_survives_updates
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "ui/pages"))
+      File.write(File.join(dir, "lyn.json"), '{"sources":["ui"],"pages":"ui/pages","navigation":"ssr"}')
+      File.write(File.join(dir, "ui/pages/index.lynr"), <<~'LYNR')
+        def Index
+          count = state(3)
+          return (
+            <main>
+              <p id="probe">{count} clicks, {count} / 10 done</p>
+              <button onClick={-> { count += 1 }}>+</button>
+            </main>
+          )
+        end
+      LYNR
+
+      html = Lyn::Testing::AppTester.from_config(dir).get("/").assert_ok.body
+      # The browser binds each `pe:t` slot to the text node after its marker; without the closing marker, the
+      # static " clicks, " would merge into that node and vanish on the first update ("3 clicks, ..." -> "4")
+      assert_match %r{<p id="probe"><!--pe:t:(\d+)-->3<!--/pe:t:\1--> clicks, <!--pe:t:(\d+)-->3<!--/pe:t:\2--> / 10 done</p>}, html
+    end
+  end
+
   def test_auth_rate_limit_params_redirect_and_z_index
     Dir.mktmpdir do |dir|
       FileUtils.mkdir_p(File.join(dir, "ui/pages"))

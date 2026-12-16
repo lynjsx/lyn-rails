@@ -469,11 +469,12 @@ module Lyn
           ssr_expr = replace_jsx_in_ruby(code, nil)
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:b:#{slot}-->\")"
         elsif reactive
-          # Reactive text slot!
+          # Reactive text slot! The closing marker keeps the slot its own text node: static text after it would
+          # otherwise merge into it in the browser's DOM and be overwritten by the first update.
           slot = next_text_id
           plan.texts << { slot: slot, code: code, line: expr_node.line }
           ssr_expr = replace_jsx_in_ruby(code, nil)
-          "::Lyn::Runtime::RawHtml.new(\"<!--pe:t:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}))"
+          "::Lyn::Runtime::RawHtml.new(\"<!--pe:t:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:t:#{slot}-->\")"
         else
           ssr_expr = replace_jsx_in_ruby(code, nil)
           "::Lyn::Runtime::RawHtml.new(::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}))"
