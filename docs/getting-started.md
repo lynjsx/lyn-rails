@@ -32,7 +32,7 @@ Install the gem directly:
 ```bash
 gem install lyn-rails
 lynr version
-# lyn-rails 0.3.0 (Ruby 3.4.3)
+# lyn-rails 0.4.0 (Ruby 3.4.3)
 ```
 
 Or add it to your `Gemfile` and run `bundle install`:
