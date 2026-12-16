@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "openssl"
-require "base64"
 require "json"
 require "securerandom"
 require "cgi"
@@ -269,6 +268,20 @@ module Lyn
         @dummy_password_hash ||= hash_password(SecureRandom.hex(16))
       end
 
+      # URL-safe base64 without padding. Written with pack, because the base64 library stopped being part of Ruby
+      # in 3.4: requiring it would make the gem fail to load unless the app had installed it.
+      def base64url(bytes)
+        [bytes].pack("m0").tr("+/", "-_").delete("=")
+      end
+      private :base64url
+
+      # The bytes of a base64url text. Raises ArgumentError when it isn't valid.
+      def base64url_decode(text)
+        padded = text.tr("-_", "+/")
+        (padded + "=" * (-padded.length % 4)).unpack1("m0")
+      end
+      private :base64url_decode
+
       # Signed token: HMAC-SHA256 over the payload, which carries an expiry (_exp), a purpose (_pur) and an id
       # (_jti). verify_token accepts it only for the purpose it was made for, so a password-reset or OAuth-state
       # token is not a session cookie, and only until it expires or is revoked.
@@ -277,7 +290,7 @@ module Lyn
         data = payload.to_h.transform_keys(&:to_s).merge(
           "_exp" => Time.now.to_i + ttl.to_i, "_pur" => purpose.to_s, "_jti" => SecureRandom.hex(12)
         )
-        b64 = Base64.urlsafe_encode64(JSON.generate(data), padding: false)
+        b64 = base64url(JSON.generate(data))
         "#{b64}.#{OpenSSL::HMAC.hexdigest('SHA256', secret, b64)}"
       end
 
@@ -326,7 +339,7 @@ module Lyn
         return nil if b64.nil? || sig.nil? || b64.empty? || sig.empty?
         expected = OpenSSL::HMAC.hexdigest("SHA256", secret, b64)
         return nil unless secure_compare(sig, expected)
-        parsed = JSON.parse(Base64.urlsafe_decode64(b64))
+        parsed = JSON.parse(base64url_decode(b64))
         return nil unless parsed.is_a?(Hash)
         return nil if !parsed["_exp"].is_a?(Integer) || Time.now.to_i > parsed["_exp"]
         parsed
@@ -369,7 +382,7 @@ module Lyn
       # OAuth 2.0 PKCE helpers (Google, GitHub, Auth0, etc.)
       def pkce_pair
         verifier = SecureRandom.urlsafe_base64(32)
-        challenge = Base64.urlsafe_encode64(OpenSSL::Digest::SHA256.digest(verifier), padding: false)
+        challenge = base64url(OpenSSL::Digest::SHA256.digest(verifier))
         { verifier: verifier, challenge: challenge, method: "S256" }
       end
 
