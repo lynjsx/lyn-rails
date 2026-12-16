@@ -42,7 +42,10 @@ module Lyn
       @max_body_bytes = 16 * 1024 * 1024
       @login_path = nil           # where pages guarded by `auth` send signed-out visitors (401 page when nil)
       @security_headers = DEFAULT_SECURITY_HEADERS.dup
-      @error_logger = ->(err, req) { warn "[lyn-rails] #{req&.method} #{req&.path}: #{err.class}: #{err.message}" }
+      @error_logger = lambda do |err, req|
+        frames = Lyn::SourceMap.app_frames(err).map { |f| "    #{f}" }
+        warn(["[lyn-rails] #{req&.method} #{req&.path}: #{err.class}: #{err.message}", *frames].join("\n"))
+      end
       @service_secret = ENV["LYN_SERVICE_SECRET"]
       @require_service_signature = false
     end

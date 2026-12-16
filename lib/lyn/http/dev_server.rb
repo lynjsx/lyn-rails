@@ -177,7 +177,8 @@ module Lyn
       rescue BadRequest => e
         write_error(sock, e.status, e.message)
       rescue StandardError => e
-        warn "[lyn-rails] dev server: #{e.class}: #{e.message}"
+        frames = Lyn::SourceMap.app_frames(Lyn::SourceMap.remap!(e)).map { |f| "    #{f}" }
+        warn(["[lyn-rails] dev server: #{e.class}: #{e.message}", *frames].join("\n"))
         write_error(sock, 500, "Internal Server Error")
       ensure
         sock.close rescue nil

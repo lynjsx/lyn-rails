@@ -492,11 +492,13 @@ module Lyn
               advance # closing quote
               attrs << AttrNode.new(name: name, kind: :string, value: val, line: aline, col: acol)
             elsif peek == "{"
+              brace_line = @line
               advance # '{'
               code = scan_ruby(stop_on_rbrace: true)
               error!("Unterminated '{' in attribute #{name}", line: aline, col: acol) unless peek == "}"
               advance # '}'
-              attrs << AttrNode.new(name: name, kind: :expr, value: code.strip, line: aline, col: acol)
+              attrs << AttrNode.new(name: name, kind: :expr, value: code.strip, line: aline, col: acol,
+                                    code_line: brace_line + code[/\A\s*/].count("\n"))
             else
               error!("Attribute #{name}= expects a string or {expression}", line: @line, col: @col)
             end
@@ -551,12 +553,16 @@ module Lyn
           if peek == "{"
             eline = @line
             ecol = @col
+            brace_line = @line
             advance # '{'
             code = scan_ruby(stop_on_rbrace: true)
             error!("Unterminated '{' in JSX expression", line: eline, col: ecol) unless peek == "}"
             advance # '}'
             stripped = code.strip
-            children << ExprNode.new(code: stripped, line: eline, col: ecol) unless stripped.empty?
+            unless stripped.empty?
+              children << ExprNode.new(code: stripped, line: eline, col: ecol,
+                                       code_line: brace_line + code[/\A\s*/].count("\n"))
+            end
             next
           end
 

@@ -10,7 +10,7 @@ module Lyn
     class FileCompiler
       CompiledFile = Struct.new(
         :file, :module_name, :ruby_code, :js_code, :component_js,
-        :components, :functions, :used_modules, :used_rb, :fingerprint,
+        :components, :functions, :used_modules, :used_rb, :fingerprint, :line_map,
         keyword_init: true
       )
 
@@ -47,7 +47,8 @@ module Lyn
           functions: analysis.functions,
           used_modules: js_res.used_modules,
           used_rb: js_res.used_rb,
-          fingerprint: @fingerprint
+          fingerprint: @fingerprint,
+          line_map: rb_res.line_map
         )
       end
 
