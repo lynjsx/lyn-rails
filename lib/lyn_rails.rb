@@ -12,6 +12,8 @@ require_relative "lyn/schedule"
 require_relative "lyn/storage"
 require_relative "lyn/mail"
 require_relative "lyn/auth"
+require_relative "lyn/permissions"
+require_relative "lyn/admin"
 require_relative "lyn/events"
 require_relative "lyn/service"
 require_relative "lyn/compiler/file_compiler"
@@ -32,6 +34,7 @@ require_relative "lyn/http/response"
 require_relative "lyn/http/app"
 require_relative "lyn/http/dev_server"
 require_relative "lyn/studio"
+require_relative "lyn/admin_panel"
 require_relative "lyn/testing/app_tester"
 require_relative "lyn/rails/view_helpers"
 require_relative "lyn/rails/controller_concern"
@@ -72,6 +75,10 @@ module Lyn
       Schedule.reset!
       Storage.reset!
       Mail.reset!
+      Auth.reset!
+      Permissions.reset!
+      Admin.reset!
+      AdminPanel.reset_rate_limits!
       Events.reset!
       Service.reset!
     end

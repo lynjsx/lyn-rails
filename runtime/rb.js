@@ -19,6 +19,19 @@
   function hasOwn(o, k) {
     return Object.prototype.hasOwnProperty.call(o, k);
   }
+  function lynPermissions() {
+    if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
+    if (global.document && typeof global.document.querySelector === 'function') {
+      const m = global.document.querySelector('meta[name="lyn-permissions"]');
+      if (m) {
+        try {
+          const parsed = JSON.parse(m.getAttribute('content') || '[]');
+          if (Array.isArray(parsed)) return parsed;
+        } catch (_) {}
+      }
+    }
+    return [];
+  }
 
   const rb = {
     // h[k] in browser code: own keys only (a string's characters and an array's elements are its own too)
@@ -398,6 +411,24 @@
       const key = String(layer || 'modal');
       if (store[key] === val) store[key] = Math.max(rb.z_index(key, 0), val - 1);
       return null;
+    },
+    is_allowed(perm) {
+      const raw = toStr(perm).trim().toLowerCase();
+      if (!raw) return false;
+      const wanted = raw.split(/[|,]+/).map((s) => s.trim()).filter(Boolean);
+      if (!wanted.length) return false;
+      const grants = lynPermissions();
+      for (let i = 0; i < wanted.length; i++) {
+        const needle = wanted[i];
+        for (let j = 0; j < grants.length; j++) {
+          const g = toStr(grants[j]).trim().toLowerCase();
+          if (!g) continue;
+          if (g === '*' || g === needle) return true;
+          if (g.endsWith('.*') && needle.startsWith(g.slice(0, -1))) return true;
+          if (g.endsWith(':*') && needle.startsWith(g.slice(0, -1))) return true;
+        }
+      }
+      return false;
     }
   };
 

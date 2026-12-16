@@ -132,7 +132,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady }) =>
     for (const el of Array.from(next.head.children)) {
       const tag = el.tagName.toLowerCase();
       const name = el.getAttribute('name') || '';
-      if (tag === 'title' || name.indexOf('lyn-') === 0 || have.has(el.outerHTML)) continue;
+      if (tag === 'title' || (name.indexOf('lyn-') === 0 && name !== 'lyn-permissions') || have.has(el.outerHTML)) continue;
       // <meta name="description">, <meta name="csrf-token">: one per name, so the new page's value wins
       if (tag === 'meta' && name) {
         const current = head.querySelector('meta[name="' + name + '"]');
@@ -241,7 +241,7 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady }) =>
    */
   async function navigate(href, options) {
     const opts = options || {};
-    const url = pageUrl(href);
+    const url = pageUrl(href, opts.sameOrigin);
     if (!url) return;
     if (opts.shallow && !opts.reload && url.origin === global.location.origin) {
       if (!emit('lyn:navigate', { url: url.href, shallow: true }, true)) return;

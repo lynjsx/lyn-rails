@@ -1,0 +1,204 @@
+def fetch_dashboard
+  CoopStore.dashboard_payload
+end
+
+def dash_switch_persona_rpc(member_id)
+  CoopStore.switch_persona(member_id.to_i)
+  CoopStore.dashboard_payload
+end
+
+def dash_comaker_rpc(req_id, decision)
+  CoopStore.respond_comaker(req_id.to_i, decision)
+end
+
+def fmt_dash_php(val)
+  raw_str = format("%.2f", val.to_f)
+  parts = raw_str.split(".")
+  whole = parts[0]
+  frac = parts[1]
+  neg = whole.start_with?("-")
+  digits = neg ? whole.slice(1, whole.length) : whole
+  len = digits.length
+  grouped = (0...len).map { |idx|
+    ch = digits.slice(idx, 1)
+    rem = len - idx
+    idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
+  }.join
+  neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
+end
+
+def Index
+  Page.title("Dashboard — BayaniCoop Member Portal")
+
+  data = live("coop", fetch_dashboard())
+  member = context("coop_member", CoopStore.active_member)
+  pending_approvals = context("coop_pending", CoopStore.pending_approvals_count)
+  notice = state("")
+  busy = state(false)
+
+  kpis = data["kpis"]
+
+  switch_to = ->(mid) do
+    busy = true
+    res = dash_switch_persona_rpc(mid)
+    data = res
+    member = res["member"]
+    pending_approvals = res["pending_approvals"]
+    notice = "Switched active portal session to #{res['member']['name']} (#{res['member']['role_title']})."
+    busy = false
+  end
+
+  respond_cm = ->(req_id, decision) do
+    busy = true
+    res = dash_comaker_rpc(req_id, decision)
+    data = res
+    member = res["member"]
+    notice = "Co-maker invitation #{decision}."
+    busy = false
+  end
+
+  return (
+    <div class="stack">
+      <div class="page-head">
+        <div>
+          <h1>Member Dashboard</h1>
+          <p class="card-sub">Welcome back, {data["member"]["name"]} · {data["member"]["department"]} ({data["member"]["member_code"]})</p>
+        </div>
+        <div class="row-actions">
+          <a href="/savings" class="btn btn-sm">Deposit / Withdraw</a>
+          <a href="/loans" class="btn btn-primary btn-sm">Apply for Loan</a>
+        </div>
+      </div>
+
+      {notice != "" ? <div class="alert alert-success">{notice}</div> : nil}
+
+      <section class="grid grid-4">
+        <div class="stat-card">
+          <span class="stat-label">Share Capital (CBU)</span>
+          <span class="stat-value">{fmt_dash_php(kpis["share_capital"])}</span>
+          <span class="stat-note">Paid-up cooperative equity</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Savings Balance</span>
+          <span class="stat-value">{fmt_dash_php(kpis["savings_balance"])}</span>
+          <span class="stat-note">Reg {fmt_dash_php(kpis["regular_savings"])} · TD {fmt_dash_php(kpis["time_deposit"])}</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Active Loans</span>
+          <span class="stat-value">{fmt_dash_php(kpis["active_loan_balance"])}</span>
+          <span class="stat-note">{kpis["active_loan_count"]} active · {kpis["pending_loan_count"]} pending review</span>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Estimated Dividend</span>
+          <span class="stat-value">{fmt_dash_php(kpis["estimated_dividend"])}</span>
+          <span class="stat-note">8.5% CBU dividend + 2% patronage</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Quick Demo Persona Switcher</h2>
+            <div class="card-sub">Explore the portal as Board Chair, Loan Officer, Member, or Treasurer — or open <a href="/login">/login</a></div>
+          </div>
+          <a href="/login" class="btn btn-sm">Full Persona View</a>
+        </div>
+        <div class="row-actions">
+          {data["personas"].map { |per|
+            <button
+              key={per["id"]}
+              type="button"
+              disabled={busy}
+              class={data["member"]["id"] == per["id"] ? "btn btn-primary btn-sm" : "btn btn-sm"}
+              onClick={-> { switch_to.call(per["id"]) }}
+            >
+              {per["name"]} ({per["role_title"]})
+            </button>
+          }}
+        </div>
+      </section>
+
+      <div class="grid grid-2">
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Co-Maker Guarantee Requests</h2>
+              <div class="card-sub">Fellow members requesting your co-guarantee</div>
+            </div>
+            <a href="/loans" class="btn btn-sm">Loans Portal</a>
+          </div>
+          {data["co_maker_alerts"].empty? ? (
+            <div class="empty-state">No pending co-maker invitations for {data["member"]["name"]}.</div>
+          ) : (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Loan #</th>
+                    <th>Borrower</th>
+                    <th class="num">Guarantee</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data["co_maker_alerts"].map { |cm|
+                    <tr key={cm["id"]}>
+                      <td class="mono">{cm["loan_number"]}</td>
+                      <td><strong>{cm["borrower_name"]}</strong></td>
+                      <td class="num">{fmt_dash_php(cm["guaranteed_amount"])}</td>
+                      <td>
+                        <div class="row-actions">
+                          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={-> { respond_cm.call(cm["id"], "accepted") }}>Accept</button>
+                          <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={-> { respond_cm.call(cm["id"], "declined") }}>Decline</button>
+                        </div>
+                      </td>
+                    </tr>
+                  }}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Recent Account Ledger</h2>
+              <div class="card-sub">Latest movements recorded in SQLite</div>
+            </div>
+            <a href="/savings" class="btn btn-sm">Open Savings</a>
+          </div>
+          {data["ledger"].empty? ? (
+            <div class="empty-state">No transactions recorded yet.</div>
+          ) : (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Ref</th>
+                    <th>Description</th>
+                    <th class="num">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data["ledger"].map { |txn|
+                    <tr key={txn["id"]}>
+                      <td class="mono">{txn["created_at"]}</td>
+                      <td class="mono">{txn["reference"]}</td>
+                      <td>
+                        <div><strong>{txn["txn_type"]}</strong> · <span class="muted">{txn["account_type"]}</span></div>
+                        <div class="card-sub">{txn["note"]}</div>
+                      </td>
+                      <td class="num"><strong>{fmt_dash_php(txn["amount"])}</strong></td>
+                    </tr>
+                  }}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  )
+end

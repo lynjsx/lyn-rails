@@ -1,0 +1,174 @@
+def home_add_to_cart(sku)
+  SiteStore.add_to_cart(sku, 1)
+end
+
+def format_price(cents)
+  format("$%.2f", cents.to_f / 100.0)
+end
+
+def Index
+  Page.title("Koto Tea & Craft — Artisan Teas & Stoneware")
+
+  featured = state(SiteStore.featured_products)
+  cart = context("site_cart", SiteStore.cart)
+  query = state("")
+  added_sku = state("")
+
+  run_search = ->(e) do
+    e.preventDefault()
+    term = query.strip
+    if term.empty?
+      navigate("/products")
+    else
+      navigate("/products?q=#{encodeURIComponent(term)}")
+    end
+  end
+
+  quick_add = ->(sku) do
+    cart = home_add_to_cart(sku)
+    added_sku = sku
+  end
+
+  return (
+    <div>
+      <section class="hero section">
+        <div>
+          <div class="eyebrow">Direct-Trade Harvest · Spring 2026</div>
+          <h1>Single-origin teas &amp; wheel-thrown stoneware.</h1>
+          <p class="hero-lead">
+            Small-batch Japanese green teas, stone-milled Uji matcha, and heirloom ceramics
+            shipped straight from family farms and regional kilns.
+          </p>
+
+          <form class="search-bar" onSubmit={run_search}>
+            <input
+              type="search"
+              value={query}
+              onInput={->(e) { query = e.target.value }}
+              placeholder="Search sencha, matcha, kyusu, stoneware..."
+              aria-label="Search catalog"
+            />
+            <button type="submit" class="btn btn-primary">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <path d="m21 21-4.3-4.3" />
+              </svg>
+              <span>Search</span>
+            </button>
+          </form>
+
+          <div class="quick-tags">
+            <span class="small muted">Popular:</span>
+            <button type="button" class="tag-btn" onClick={-> { navigate("/products?q=Sencha") }}>Sencha</button>
+            <button type="button" class="tag-btn" onClick={-> { navigate("/products?q=Matcha") }}>Matcha</button>
+            <button type="button" class="tag-btn" onClick={-> { navigate("/products?q=Kyusu") }}>Kyusu Teapot</button>
+            <button type="button" class="tag-btn" onClick={-> { navigate("/products?q=Stoneware") }}>Stoneware</button>
+          </div>
+        </div>
+
+        <div class="hero-card">
+          <div class="eyebrow">House Guarantee</div>
+          <p class="small muted" style="margin: 0;">
+            Every lot is vacuum-sealed within 48 hours of firing and tested by our Kyoto cuppers.
+          </p>
+          <div class="hero-stat-row">
+            <div class="hero-stat">
+              <strong>8 Lots</strong>
+              <span class="small muted">Teas, kilns &amp; tools</span>
+            </div>
+            <div class="hero-stat">
+              <strong>48 hr</strong>
+              <span class="small muted">Post-roast seal</span>
+            </div>
+            <div class="hero-stat">
+              <strong>$50+</strong>
+              <span class="small muted">Complimentary ship</span>
+            </div>
+            <div class="hero-stat">
+              <strong>0 KB</strong>
+              <span class="small muted">Custom JS authored</span>
+            </div>
+          </div>
+          <a href="/products" class="btn btn-primary">Explore Full Catalog</a>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">Curated Highlights</div>
+            <h2>Featured Teas &amp; Ceramics</h2>
+          </div>
+          <a href="/products" class="btn btn-ghost btn-sm">View all 8 products</a>
+        </div>
+
+        <div class="product-grid">
+          {featured.map { |prod|
+            <article key={prod["sku"]} class="product-card">
+              <div class="product-art" style={"border-top: 3px solid #{prod['accent']}"}>
+                <span class="art-badge">{prod["badge"]}</span>
+                {prod["category"] == "tea" ? (
+                  <svg class="ic-hero" viewBox="0 0 24 24" fill="none" stroke={prod["accent"]} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z" />
+                    <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12" />
+                  </svg>
+                ) : (
+                  <svg class="ic-hero" viewBox="0 0 24 24" fill="none" stroke={prod["accent"]} stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M17 8h1a4 4 0 1 1 0 8h-1" />
+                    <path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z" />
+                    <path d="M6 2v3" />
+                    <path d="M10 2v3" />
+                    <path d="M14 2v3" />
+                  </svg>
+                )}
+              </div>
+              <div class="product-body">
+                <div class="product-cat">{prod["origin"]}</div>
+                <h3 class="product-title">
+                  <a href={"/products/#{prod['sku']}"}>{prod["name"]}</a>
+                </h3>
+                <p class="product-tagline">{prod["tagline"]}</p>
+                <div class="product-foot">
+                  <span class="price">{format_price(prod["price_cents"])}</span>
+                  <button
+                    type="button"
+                    class={added_sku == prod["sku"] ? "btn btn-sm btn-primary" : "btn btn-sm"}
+                    onClick={-> { quick_add.call(prod["sku"]) }}
+                  >
+                    {added_sku == prod["sku"] ? "Added" : "Add to Cart"}
+                  </button>
+                </div>
+              </div>
+            </article>
+          }}
+        </div>
+      </section>
+
+      <section class="pillar-grid">
+        <div class="card">
+          <svg class="ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+            <path d="m9 12 2 2 4-4" />
+          </svg>
+          <h3>Traceable Single-Origin</h3>
+          <p class="small muted">Every tin carries its cultivar, harvest week, and farmer co-op from Shizuoka, Uji, and Assam.</p>
+        </div>
+        <div class="card">
+          <svg class="ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 7v5l3 3" />
+          </svg>
+          <h3>Small-Kiln Stoneware</h3>
+          <p class="small muted">Thrown in Tokoname, Shigaraki, and Hagi—porous mineral clays chosen to elevate each brew.</p>
+        </div>
+        <div class="card">
+          <svg class="ic-lg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
+          </svg>
+          <h3>Reactive Without Bloat</h3>
+          <p class="small muted">Shared cart context, instant catalog filtering, and zero-JS static pages compiled from pure Ruby JSX.</p>
+        </div>
+      </section>
+    </div>
+  )
+end

@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require "securerandom"
 require_relative "../errors"
 
 module Lyn
@@ -24,7 +25,7 @@ module Lyn
                    .split(%r{[/\\]}).last.to_s
                    .gsub(/[\x00-\x1F\x7F]/, "")
                    .strip
-        base = "" if base == "." || base == ".."
+                   .sub(/\A\.+/, "") # no hidden files (.htaccess, .env) and no "." or ".."
         base.empty? ? "upload" : base
       end
 
@@ -39,8 +40,29 @@ module Lyn
         @bytes.bytesize
       end
 
+      def read
+        @bytes
+      end
+
+      # The extension of the client's file name: a claim, like the Content-Type. Store under safe_extension.
       def extension
         File.extname(@filename).delete_prefix(".").downcase
+      end
+
+      EXTENSIONS = { "image/png" => "png", "image/jpeg" => "jpg", "image/gif" => "gif", "image/webp" => "webp",
+                     "application/pdf" => "pdf" }.freeze
+
+      # The type the bytes say they are (PNG, JPEG, GIF, WebP, PDF), whatever the client claimed; nil otherwise
+      def detected_type
+        return "image/webp" if @bytes.start_with?("RIFF".b) && @bytes.byteslice(8, 4) == "WEBP".b
+        SIGNATURES.each { |type, sigs| return type if sigs.any? { |sig| @bytes.start_with?(sig) } }
+        nil
+      end
+
+      # An extension to store the file under, from its content: "png" for PNG bytes named evil.php, "bin" for
+      # bytes of no known type. Never the client's file name, which could say .php, .html or .svg.
+      def safe_extension
+        EXTENSIONS.fetch(detected_type, "bin")
       end
 
       def validate!(max_bytes: nil, mimes: nil, extensions: nil)
@@ -55,6 +77,11 @@ module Lyn
         end
         if extensions && !Array(extensions).empty? && !Array(extensions).map(&:downcase).include?(extension)
           raise ValidationError.new({ @field_name => ["unsupported file extension .#{extension}"] })
+        end
+        # A name ending in .png must hold a PNG (and so on for the types whose bytes can be checked)
+        claimed = EXTENSIONS.key(extension == "jpeg" ? "jpg" : extension)
+        if extensions && !Array(extensions).empty? && claimed && detected_type != claimed
+          raise ValidationError.new({ @field_name => ["content is not a .#{extension} file"] })
         end
         self
       end
@@ -71,6 +98,12 @@ module Lyn
         FileUtils.mkdir_p(File.dirname(path))
         File.binwrite(path, @bytes)
         path
+      end
+
+      # Stores the file on a Lyn::Storage disk under "<dir>/<random>.<safe_extension>" and returns the key
+      def store(disk, dir = "uploads")
+        key = "#{dir.to_s.chomp('/')}/#{SecureRandom.hex(16)}.#{safe_extension}".delete_prefix("/")
+        disk.put(key, @bytes)
       end
 
       def to_h

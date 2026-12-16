@@ -21,8 +21,18 @@ module Lyn
       Storage = ::Lyn::Storage
       Mail = ::Lyn::Mail
       Auth = ::Lyn::Auth
+      Permissions = ::Lyn::Permissions
+      Admin = ::Lyn::Admin
       Events = ::Lyn::Events
       Service = ::Lyn::Service
+
+      def is_allowed(permission, user = :__current__)
+        ::Lyn::Permissions.allowed?(permission, user)
+      end
+
+      def isAllowed(permission, user = :__current__)
+        ::Lyn::Permissions.allowed?(permission, user)
+      end
 
       def env(key, default = nil)
         ::Lyn::Env.get(key, default)
@@ -77,6 +87,8 @@ module Lyn
           parts = rule_str.is_a?(Array) ? rule_str : rule_str.to_s.split("|")
           field_errs = []
 
+          numeric = val.is_a?(Numeric) ||
+                    parts.any? { |r| %w[integer int numeric].include?(r.to_s.split(":", 2).first) }
           parts.each do |rule|
             name, arg = rule.to_s.split(":", 2)
             case name
@@ -88,27 +100,43 @@ module Lyn
               unless val.nil? || val.is_a?(Integer) || (val.is_a?(String) && val.match?(/\A-?\d+\z/))
                 field_errs << "must be an integer"
               end
+            when "numeric"
+              unless val.nil? || val.is_a?(Numeric) || (val.is_a?(String) && val.match?(/\A-?\d+(?:\.\d+)?\z/))
+                field_errs << "must be a number"
+              end
             when "email"
               if val && !val.to_s.empty? && !val.to_s.match?(/\A[^@\s]+@[^@\s]+\.[^@\s]+\z/)
                 field_errs << "must be a valid email"
               end
-            when "min"
-              lim = arg.to_i
-              if val.is_a?(String) && val.length < lim
-                field_errs << "must be at least #{lim} characters"
-              elsif val.is_a?(Numeric) && val < lim
-                field_errs << "must be at least #{lim}"
-              end
-            when "max"
-              lim = arg.to_i
-              if val.is_a?(String) && val.length > lim
-                field_errs << "must be at most #{lim} characters"
-              elsif val.is_a?(Numeric) && val > lim
-                field_errs << "must be at most #{lim}"
+            when "min", "max"
+              lim = Float(arg.to_s, exception: false)
+              raise ArgumentError, "validate rule #{rule.inspect} needs a number" if lim.nil?
+              lim = lim.to_i if lim == lim.floor
+              # With integer/numeric among the rules (or a number given), "17" is the number 17, not two characters
+              num = numeric ? numeric_value(val) : nil
+              size = if num then num
+                     elsif val.is_a?(String) then val.length
+                     elsif val.is_a?(Array) then val.length
+                     end
+              unit = num || val.is_a?(Numeric) ? "" : (val.is_a?(Array) ? " items" : " characters")
+              if size && name == "min" && size < lim
+                field_errs << "must be at least #{lim}#{unit}"
+              elsif size && name == "max" && size > lim
+                field_errs << "must be at most #{lim}#{unit}"
               end
             when "in"
               allowed = arg.to_s.split(",")
               field_errs << "must be one of: #{allowed.join(', ')}" if val && !allowed.include?(val.to_s)
+            when "nullable", "sometimes", "boolean", "array"
+              case name
+              when "boolean"
+                field_errs << "must be true or false" unless val.nil? || [true, false, 0, 1, "0", "1", "true", "false"].include?(val)
+              when "array"
+                field_errs << "must be a list" unless val.nil? || val.is_a?(Array)
+              end
+            else
+              # A misspelt rule ("requird", "mni:3") would otherwise check nothing
+              raise ArgumentError, "Unknown validate rule #{name.inspect}"
             end
           end
 
@@ -122,6 +150,13 @@ module Lyn
         raise ValidationError.new(errors) unless errors.empty?
         clean
       end
+
+      def numeric_value(val)
+        return val if val.is_a?(Numeric)
+        return nil unless val.is_a?(String) && val.strip.match?(/\A-?\d+(?:\.\d+)?\z/)
+        val.include?(".") ? val.to_f : val.to_i
+      end
+      private :numeric_value
     end
   end
 end

@@ -1,87 +1,854 @@
 # Database, Query Builder, Models & Migrations
 
-`Lyn::Db` ships a **zero-gem-dependency SQLite3 database layer** with a fluent Query Builder, lightweight `Model` base class (with automatic `live()` notifications), and SQL `Migrator` — plus pluggable native adapters for **ActiveRecord**, **SQLite3**, **PostgreSQL (`pg`)**, and **MySQL (`mysql2`)**.
+`Lyn::Db` is the database layer that ships with lyn-rails. It gives you:
+
+- a **SQLite driver** that needs no gems (it talks to the `sqlite3` command-line program),
+- a **query builder** that writes safe SQL for you (`Lyn::Db.table("posts").where(...).get`),
+- a small **`Model` base class** that can tell open browser pages when data changes (`live_channel`),
+- a **migrator** that creates and changes tables in order, once each,
+- a way to plug in an existing **ActiveRecord** connection (and through it PostgreSQL or MySQL).
+
+This page starts with an empty app and builds a small blog. You create a table, read and write rows,
+wrap them in a model, show a paginated list, search it safely, and keep a list live in every open
+browser tab. If a word is new to you, the [concepts](concepts.md) page has a glossary.
+
+> **Who this is for:** you know basic Ruby, HTML and a little SQL (`SELECT`, `INSERT`, `WHERE`).
+> You don't need to know Rails or ActiveRecord.
+
+## Before you start: how the built-in SQLite driver works
+
+SQLite keeps a whole database in one file (for example `storage/app.sqlite3`). There is no database
+server to install or run.
+
+The built-in driver does **not** use a Ruby gem. For every query it starts the `sqlite3` program,
+sends it the SQL, and reads the rows back as JSON. Some consequences are worth knowing early:
+
+| Fact | What it means for you |
+| --- | --- |
+| The `sqlite3` program must be installed and on your `PATH`. | macOS ships it. On Debian/Ubuntu: `apt install sqlite3`. Check with `sqlite3 --version`. |
+| Each query starts a new process (a few milliseconds each). | Fine for prototypes, internal tools and small sites. For busy apps, use a [native connection](#using-activerecord-or-another-native-driver). |
+| `":memory:"` (the default path) doesn't keep data between queries. | Each process gets its own empty in-memory database. **Always pass a file path.** |
+| `transaction { }` collects the block's writes and runs them as one `BEGIN IMMEDIATE ... COMMIT`. | All or nothing, but reads inside the block raise. See [Raw SQL and transactions](#raw-sql-and-transactions). |
+| Many writes at the same moment can fail with `database is locked`. | SQLite allows one writer at a time, and this driver doesn't wait for the lock. Fine for low write traffic; otherwise use a native connection. |
+
+Rows always come back as Ruby hashes with **string keys**: `post["title"]`, not `post[:title]`.
 
 ## Lazy Registration vs Eager Connection
 
-Always prefer `Lyn::Db.register` so requests that never hit the database pay **zero** connection or SQLite PRAGMA overhead, and keep `wal: true` opt-in (or set once during migration):
+You tell Lyn where the database is in `bootstrap.rb`, a Ruby file that runs once when the app starts.
+First, point `lyn.json` at it (apps made with `lynr new` don't have one yet):
+
+```json
+{
+  "sources": ["ui"],
+  "pages": "ui/pages",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "public": "public",
+  "bootstrap": "bootstrap.rb"
+}
+```
+
+Then register the connection:
 
 ```ruby
 # bootstrap.rb
 Lyn::Db.register do
-  Lyn::Db.connect(Lyn::Env.get("DB_PATH", "storage/app.sqlite3"), wal: true)
+  Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+end
+```
+
+What this does:
+
+- `Lyn::Db.register { ... }` stores the block but **doesn't run it yet**. The block runs the first time
+  some code needs the database, so requests that never touch the database pay nothing. This is called
+  *lazy* registration.
+- `Lyn::Db.connect(path)` on its own would connect right away (*eager*). Inside `register` it runs only
+  when needed.
+- `File.expand_path("storage/app.sqlite3", __dir__)` builds a path relative to `bootstrap.rb`, not
+  relative to the folder you started the server from. A plain `"storage/app.sqlite3"` works only if you
+  always start the server from the app folder.
+- The `storage/` folder is created for you if it doesn't exist.
+- `wal: true` turns on SQLite's *write-ahead log* (WAL) mode once, before the first query. In WAL mode,
+  pages can keep reading while another request writes. SQLite then keeps two extra files next to the
+  database (`app.sqlite3-wal` and `app.sqlite3-shm`). If you back up by copying files, copy all three.
+
+Prefer `Lyn::Db.register` so requests that never hit the database pay **zero** connection or SQLite
+PRAGMA overhead, and keep `wal: true` opt-in.
+
+You can read the path from an environment variable (see [getting started](getting-started.md) for `.env`):
+
+```ruby
+# bootstrap.rb
+Lyn::Env.load(File.expand_path(".env", __dir__))
+
+Lyn::Db.register do
+  Lyn::Db.connect(File.expand_path(Lyn::Env.get("DB_PATH", "storage/app.sqlite3"), __dir__), wal: true)
+end
+```
+
+> `lynr check` and `lynr serve` both load `bootstrap.rb`. Any environment variable it requires
+> (`Lyn::Env.require!`) must be set when you run them, in CI too.
+
+### Multiple Named Connections
+
+An app can talk to more than one database. Give each connection a name, and pass the same name to
+`connect` inside the block:
+
+```ruby
+# bootstrap.rb
+Lyn::Db.register do
+  Lyn::Db.connect(File.expand_path("storage/main.sqlite3", __dir__))
 end
 
-# Or inside Ruby on Rails — plug directly into ActiveRecord's connection pool!
+Lyn::Db.register(:analytics) do
+  Lyn::Db.connect(File.expand_path("storage/analytics.sqlite3", __dir__), name: :analytics)
+end
+```
+
+Pick the connection with `connection:`:
+
+```ruby
+events = Lyn::Db.table("page_views", connection: :analytics).limit(50).get
+```
+
+> **Watch out:** `connect` saves the connection under `name:`, which defaults to `:default`. If the
+> `:analytics` block calls `Lyn::Db.connect(path)` without `name: :analytics`, it also replaces your
+> `:default` connection, and later queries go to the wrong file.
+
+### Using ActiveRecord or another native driver
+
+Inside a Rails app you already have a database connection. Hand it to Lyn with `native:`:
+
+```ruby
+# config/initializers/lyn.rb
 Lyn::Db.register do
   Lyn::Db.connect(native: ActiveRecord::Base.connection)
 end
 ```
 
-### Multiple Named Connections
+`Lyn::Db.table(...)` then runs through ActiveRecord, so it works with whatever database Rails uses
+(SQLite, PostgreSQL, MySQL/MariaDB). Values are quoted by ActiveRecord's own adapter, which knows the
+rules of each database.
 
-```ruby
-Lyn::Db.connect("storage/main.sqlite3", name: :default)
-Lyn::Db.connect("storage/analytics.sqlite3", name: :analytics)
+`native:` accepts:
 
-events = Lyn::Db.table("page_views", connection: :analytics).limit(50).get
-```
+- an **ActiveRecord connection adapter** (anything with `exec_query`), or
+- an object with **`execute(sql, params)`** that returns rows as hashes, for example
+  `SQLite3::Database.new(path, results_as_hash: true)` from the `sqlite3` gem. The query builder writes
+  `?` placeholders, so the driver must understand `?`.
 
-## Fluent Query Builder
+A raw `PG::Connection` or `Mysql2::Client` doesn't have that `execute` method. Use them through
+ActiveRecord.
 
-```ruby
-# Insert (returns new integer row id on SQLite)
-id = Lyn::Db.table("tasks").insert(title: "Ship v0.2", col: "todo", priority: "high")
+Differences on a native connection:
 
-# Query with chained clauses
-high = Lyn::Db.table("tasks")
-  .select("id", "title", "col")
-  .where("priority", "high")
-  .where("col", "IN", ["todo", "doing"])
-  .order_by("id", :desc)
-  .limit(20)
-  .offset(0)
-  .get
-
-first_task = Lyn::Db.table("tasks").where("id", id).first
-total      = Lyn::Db.table("tasks").where("col", "done").count
-has_open   = Lyn::Db.table("tasks").where("col", "!=", "done").exists?
-
-# Update & Delete
-Lyn::Db.table("tasks").where("id", id).update(col: "done")
-Lyn::Db.table("tasks").where("id", id).delete
-```
-
-## Lightweight Models with Automatic `live()` Sync
-
-Subclass `Lyn::Db::Model` and declare `live_channel` so every `.create`, `.update_by_id`, or `.destroy` broadcasts straight to browser `live()` subscribers:
-
-```ruby
-class Task < Lyn::Db::Model
-  table_name "tasks"
-  live_channel "tasks"
-end
-
-task = Task.create(title: "Build ORM", col: "todo", priority: "high")
-Task.update_by_id(task["id"], col: "done")
-Task.destroy(task["id"])
-```
+- `insert` returns `true`, not the new id.
+- `Lyn::Db::Model.create` relies on that id, so on a native connection it **can't find the row it just
+  created** (it looks up `id = TRUE`). In Rails, create rows with your ActiveRecord models. See
+  [Rails integration](rails-integration.md) for `Lyn::Rails::LiveModel`, which sends live updates from
+  ActiveRecord.
+- `transaction { }` uses the native driver's transaction (ActiveRecord's, for an adapter).
+- The block passed to `register` runs once, so every request shares the connection object it returned.
 
 ## Schema Migrations (`Lyn::Db::Migrator`)
 
-Track applied migrations automatically in `_lyn_migrations`:
+A **migration** is a named, numbered change to your database structure: "create the posts table", "add
+an author column". You keep them in a list, in order. The migrator runs the ones the database hasn't
+seen yet and records each name in a table called `_lyn_migrations`. Running it again does nothing. Every
+copy of the app (your laptop, a teammate's, production) ends up with the same tables.
+
+Lyn doesn't impose a folder for migrations. A simple layout is one Ruby file with the list and one
+script that runs it:
 
 ```ruby
-migrator = Lyn::Db::Migrator.new
-migrator.run([
-  ["001_create_tasks", <<~SQL],
-    CREATE TABLE tasks (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      title TEXT NOT NULL,
-      col TEXT NOT NULL DEFAULT 'todo',
-      priority TEXT NOT NULL DEFAULT 'medium'
+# db/migrations.rb
+MIGRATIONS = [
+  ["001_create_posts", <<~SQL],
+    CREATE TABLE posts (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      title      TEXT    NOT NULL,
+      body       TEXT    NOT NULL DEFAULT '',
+      status     TEXT    NOT NULL DEFAULT 'draft',
+      created_at TEXT    NOT NULL DEFAULT (datetime('now'))
     );
   SQL
-  ["002_add_assignee", "ALTER TABLE tasks ADD COLUMN assignee TEXT DEFAULT 'Team';"]
-])
+  ["002_add_author_to_posts", "ALTER TABLE posts ADD COLUMN author TEXT NOT NULL DEFAULT 'anonymous';"],
+  ["003_create_users", <<~SQL],
+    CREATE TABLE users (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      name       TEXT NOT NULL,
+      avatar_key TEXT
+    );
+  SQL
+]
 ```
+
+```ruby
+# db/migrate.rb
+require "lyn_rails"
+require_relative "../bootstrap"
+require_relative "migrations"
+
+ran = Lyn::Db::Migrator.new.run(MIGRATIONS)
+puts ran.empty? ? "Nothing to migrate." : "Ran: #{ran.join(', ')}"
+```
+
+Run it from the app folder (with Bundler: `bundle exec ruby db/migrate.rb`):
+
+```text
+$ ruby db/migrate.rb
+Ran: 001_create_posts, 002_add_author_to_posts, 003_create_users
+$ ruby db/migrate.rb
+Nothing to migrate.
+```
+
+`run` returns the names it ran, in order. `Migrator.new` uses the `:default` connection; for another one,
+pass it: `Lyn::Db::Migrator.new(Lyn::Db.connection(:analytics))`. The record of what ran looks like this:
+
+```ruby
+Lyn::Db.connection.query("SELECT name, applied_at FROM _lyn_migrations ORDER BY name")
+# => [{"name" => "001_create_posts", "applied_at" => "2026-12-16T04:40:55Z"},
+#     {"name" => "002_add_author_to_posts", "applied_at" => "2026-12-16T04:40:55Z"},
+#     {"name" => "003_create_users", "applied_at" => "2026-12-16T04:40:55Z"}]
+```
+
+Rules that keep migrations safe:
+
+- **Never edit a migration that already ran somewhere.** The migrator matches by name only, so an edited
+  `001_create_posts` won't run again. Add a new migration (`004_...`) instead.
+- **Only add to the end of the list.** Migrations run in list order.
+- **Keep one statement per migration when you can.** If a migration with several statements fails half
+  way, the statements before the error stay applied and the name is *not* recorded. The next run repeats
+  them and fails again (`table ... already exists`). A single SQLite statement either fully applies or
+  doesn't apply at all.
+- Migrations only go forward. To undo something, write a new migration that undoes it.
+
+Where to run migrations: a deploy step (`ruby db/migrate.rb`) is the usual choice. For a small app you
+can also call `Lyn::Db::Migrator.new.run(MIGRATIONS)` at the end of `bootstrap.rb`. That opens the
+database at startup instead of lazily.
+
+## Fluent Query Builder
+
+A **query builder** is a set of Ruby methods that write SQL for you. You chain calls like
+`.where(...).order_by(...).limit(...)`, and `.get` runs the query.
+
+Why not write SQL strings yourself? Because of **SQL injection**. If you paste user input into SQL, a
+user can type SQL instead of a value:
+
+```ruby
+# DON'T: someone searching for  x' OR '1'='1  gets every row
+Lyn::Db.connection.query("SELECT * FROM posts WHERE title = '#{params["title"]}'")
+```
+
+The query builder never pastes your values into the SQL you write. It writes a `?` *placeholder* for each
+value and keeps the values in a separate list. These are called **bound parameters**. When the query
+runs, each value is quoted safely, so it can only ever be a value, never SQL. The same input through
+the builder:
+
+```ruby
+Lyn::Db.table("posts").where("title", "x' OR '1'='1").get
+# => []   (no post has that exact title)
+```
+
+Column and table names are cleaned too (anything other than letters, digits and `_` is removed), and
+`order_by` only accepts `:asc` or `:desc`.
+
+### Insert, read, update, delete
+
+Save this as a script in your app and run it after the migrations (`ruby script/try_db.rb`):
+
+```ruby
+# script/try_db.rb
+require "lyn_rails"
+require_relative "../bootstrap"
+
+posts = Lyn::Db.table("posts")
+
+# INSERT: returns the new row's id (on the built-in SQLite driver)
+id = posts.insert(title: "Hello Lyn", body: "My first post", status: "published", author: "ada")
+p id
+
+Lyn::Db.table("posts").insert(title: "Draft ideas", author: "ada")
+Lyn::Db.table("posts").insert(title: "Caching 101", body: "Remember things", status: "published", author: "grace")
+
+# SELECT one row
+p Lyn::Db.table("posts").where("id", id).first
+
+# SELECT many rows, only some columns
+p Lyn::Db.table("posts")
+    .select("id", "title")
+    .where("status", "published")
+    .order_by("id", :desc)
+    .get
+
+# COUNT and EXISTS
+p Lyn::Db.table("posts").count
+p Lyn::Db.table("posts").where("status", "draft").count
+p Lyn::Db.table("posts").where("author", "linus").exists?
+
+# UPDATE
+Lyn::Db.table("posts").where("title", "Draft ideas").update(status: "published", title: "Ideas, finished")
+p Lyn::Db.table("posts").where("status", "published").count
+
+# DELETE
+Lyn::Db.table("posts").where("title", "Ideas, finished").delete
+p Lyn::Db.table("posts").count
+
+# Nothing found => nil
+p Lyn::Db.table("posts").where("id", 999).first
+```
+
+Output on a fresh database:
+
+```text
+1
+{"id" => 1, "title" => "Hello Lyn", "body" => "My first post", "status" => "published", "created_at" => "2026-12-16 04:32:12", "author" => "ada"}
+[{"id" => 3, "title" => "Caching 101"}, {"id" => 1, "title" => "Hello Lyn"}]
+3
+1
+false
+3
+2
+nil
+```
+
+Notice:
+
+- Columns you leave out get their `DEFAULT` from the migration (`status` became `"draft"`, `created_at`
+  was filled in).
+- `first` returns one hash or `nil`. `get` always returns an array, maybe empty.
+- Start each question with a new `Lyn::Db.table(...)`. A query object keeps its `where`s, so reusing
+  `posts` for a second question would mix the conditions together.
+- `update` and `delete` without a `where` change **every row** in the table.
+
+### What the builder sends
+
+This chain:
+
+```ruby
+Lyn::Db.table("posts")
+  .select("id", "title")
+  .where("status", "published")
+  .where("author", "IN", ["ada", "grace"])
+  .order_by("id", :desc)
+  .limit(10)
+  .offset(0)
+  .get
+```
+
+becomes this SQL, with the values `["published", "ada", "grace"]` bound to the `?`s:
+
+```sql
+SELECT "id", "title" FROM "posts" WHERE "status" = ? AND "author" IN (?, ?) ORDER BY "id" DESC LIMIT 10 OFFSET 0
+```
+
+On the built-in SQLite driver, each value is quoted (single quotes are doubled) and written in place of
+its `?` just before the SQL goes to `sqlite3`. On a native connection the adapter's own quoting does it.
+Either way, a value can't change the shape of the query.
+
+### Query builder reference
+
+| Method | What it does |
+| --- | --- |
+| `Lyn::Db.table(name, connection: :default)` | Start a query on a table. |
+| `.select("col", ...)` | Pick columns. Default is `*` (all). Plain column names only, no `COUNT(*)` or `AS`. |
+| `.where(col, value)` | `col = value`. Several `where`s are joined with `AND`. |
+| `.where(col, op, value)` | `op` is one of `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `IN` (any case). `IN` takes an array. |
+| `.order_by(col, :asc / :desc)` | Sort. Call it again to add a second sort column. |
+| `.limit(n)` / `.offset(n)` | Take `n` rows / skip `n` rows. |
+| `.get` | Run the query, return an array of hashes. |
+| `.first` | Run with `LIMIT 1`, return a hash or `nil`. |
+| `.count` | Return the number of matching rows (an Integer). |
+| `.exists?` | `true` if `count > 0`. |
+| `.insert(hash)` | Insert one row. Returns the new id (SQLite driver) or `true` (native). |
+| `.update(hash)` | Update the matching rows. |
+| `.delete` | Delete the matching rows. |
+
+Things the builder does **not** do: `OR`, `NOT IN`, `NOT LIKE`, joins, `GROUP BY`.
+
+- `where("avatar_key", nil)` (or `where("avatar_key", "=", nil)`) writes `"avatar_key" IS NULL`;
+  `where("avatar_key", "!=", nil)` writes `IS NOT NULL`.
+- An operator that isn't in the list above (for example `"NOT IN"`) raises `Lyn::Db::Error`.
+
+For those, write the SQL yourself, still with `?` placeholders.
+
+### Raw SQL and transactions
+
+`Lyn::Db.connection` (or `Lyn::Db.connection(:analytics)`) gives you the connection object:
+
+```ruby
+# script/try_raw.rb
+require "lyn_rails"
+require_relative "../bootstrap"
+
+db = Lyn::Db.connection
+
+p db.query("SELECT author, COUNT(*) AS n FROM posts GROUP BY author ORDER BY author")
+p db.query_one("SELECT title FROM posts WHERE id = ?", [1])
+
+Lyn::Db.table("users").insert(name: "Ada")
+p Lyn::Db.table("users").where("avatar_key", nil).count
+p db.query("SELECT COUNT(*) AS n FROM users WHERE avatar_key IS NULL")
+
+p db.execute("UPDATE posts SET status = ? WHERE author = ?", ["archived", "grace"])
+p Lyn::Db.table("posts").where("title", "x' OR '1'='1").get
+
+begin
+  db.query("SELECT * FROM nope")
+rescue Lyn::Db::Error => e
+  puts e.message
+end
+```
+
+Output, run after `script/try_db.rb`:
+
+```text
+[{"author" => "ada", "n" => 1}, {"author" => "grace", "n" => 1}]
+{"title" => "Hello Lyn"}
+0
+[{"n" => 1}]
+true
+[]
+SQLite error: Parse error near line 1: no such table: nope (SQL: SELECT * FROM nope)
+```
+
+- `query(sql, params)` returns an array of hashes. `query_one` returns the first hash or `nil`.
+  `execute` returns `true` and is for statements that don't return rows.
+- Each `?` takes the next value from the array. Too few values raises `Lyn::Db::Error`.
+- `where("avatar_key", nil)` and the hand-written `IS NULL` query find the same user.
+- On the built-in SQLite driver, a NUL byte inside a string, or `Float::NAN`/`Float::INFINITY`, raises
+  `Lyn::Db::Error` instead of being sent.
+- SQL errors raise `Lyn::Db::Error` with SQLite's message and the SQL.
+
+`db.transaction { |db| ... }` runs the block inside the native driver's transaction when the connection
+is native. On the built-in SQLite driver, each statement would be its own `sqlite3` process, so the block's
+writes are collected and run at the end as one `BEGIN IMMEDIATE; ...; COMMIT;` script that stops at the first
+error: all of them happen or none do, and if the block raises nothing is written. A read inside the block raises
+`Lyn::Db::Error` (it couldn't see the pending writes), and `insert` returns `true` there instead of the new id.
+Migrations run this way, so one that fails half way is not recorded and leaves no partial changes.
+
+## Lightweight Models with Automatic `live()` Sync
+
+A **model** is a Ruby class that stands for one table. It's where you put the code that belongs to that
+data: how to create it, which checks to run, which queries you use often. Subclass `Lyn::Db::Model`:
+
+```ruby
+# app/models/post.rb
+class Post < Lyn::Db::Model
+  table_name "posts"
+  live_channel "posts"
+  # Columns create / update_by_id may set. Without fillable (or guarded) they raise: mass assignment is closed
+  # by default, so a form field named "role" can't write a column you didn't mean to expose.
+  fillable :title, :body, :author, :status
+
+  PER_PAGE = 10
+
+  # Validate, then insert. Raises Lyn::ValidationError (HTTP 422) on bad input.
+  def self.publish!(title:, body:, author:)
+    errors = {}
+    errors["title"] = ["is required"] if title.to_s.strip.empty?
+    errors["title"] = ["must be at most 120 characters"] if title.to_s.length > 120
+    raise Lyn::ValidationError.new(errors) unless errors.empty?
+
+    create(title: title.strip, body: body.to_s, author: author.to_s, status: "published")
+  end
+
+  # "Has many" by hand: all posts written by one author
+  def self.by_author(author)
+    where("author", author).order_by("id", :desc).get
+  end
+
+  def self.published_page(page)
+    page = [page.to_i, 1].max
+    where("status", "published")
+      .order_by("id", :desc)
+      .limit(PER_PAGE)
+      .offset((page - 1) * PER_PAGE)
+      .get
+  end
+
+  def self.published_count
+    where("status", "published").count
+  end
+end
+```
+
+```ruby
+# app/models/user.rb
+class User < Lyn::Db::Model
+  fillable :name, :email, :avatar_key
+end
+```
+
+Load the models from `bootstrap.rb` so pages and endpoints can use them:
+
+```ruby
+# bootstrap.rb
+Lyn::Db.register do
+  Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+end
+
+require_relative "app/models/post"
+require_relative "app/models/user"
+```
+
+### What a model gives you
+
+Every method is a **class method**, and every row is a plain hash. There are no `post.title` objects.
+
+| Method | What it does |
+| --- | --- |
+| `table_name "posts"` | Set the table. Without it: the lowercased class name plus `s`. `User` → `users`, but `BlogPost` → `blogposts`. |
+| `fillable :a, :b` / `guarded :role` / `guarded` | Columns `create` and `update_by_id` may set: only these / all but these / all. With neither, they raise `Lyn::Db::Error`. Names are compared case-folded, as SQL reads them (`" ROLE"` is `role`). |
+| `live_channel "posts"` | After `create`, `update_by_id` and `destroy`, notify this live channel. |
+| `Post.query` | A fresh query builder for the table. |
+| `Post.all` | Every row. There's no limit, so be careful on big tables. |
+| `Post.find(id)` | One row by `id`, or `nil`. |
+| `Post.where(...)` | Same as `Post.query.where(...)`. Finish with `.get`, `.first`, `.count`, ... |
+| `Post.create(hash)` | Insert, then return the new row as read back from the database. |
+| `Post.update_by_id(id, hash)` | Update one row, return it fresh (or `nil` if it doesn't exist). |
+| `Post.destroy(id)` | Delete one row, return `true`. |
+
+There are no built-in validations, associations or callbacks. You add them as plain class methods, the
+way `publish!` and `by_author` do above. Raising `Lyn::ValidationError.new({ "field" => ["message"] })`
+raises the same error as the built-in `validate()` helper (see [endpoints](endpoints.md)). Lyn turns
+it into an HTTP 422 response.
+
+Try it:
+
+```ruby
+# script/try_model.rb
+require "lyn_rails"
+require_relative "../bootstrap"
+
+post = Post.publish!(title: "  Models are handy  ", body: "Less typing", author: "ada")
+p post
+
+p Post.find(post["id"])["title"]
+p Post.update_by_id(post["id"], title: "Models are very handy")["title"]
+p Post.by_author("ada").map { |row| row["title"] }
+p Post.where("author", "grace").count
+p Post.destroy(post["id"])
+p Post.find(post["id"])
+
+begin
+  Post.publish!(title: "   ", body: "", author: "ada")
+rescue Lyn::ValidationError => e
+  p e.errors
+end
+
+# The live events the model sent (newest first)
+p Lyn::Live.recent_events(limit: 3).map { |event| [event["channel"], event["payload"]] }
+```
+
+```text
+{"id" => 4, "title" => "Models are handy", "body" => "Less typing", "status" => "published", "created_at" => "2026-12-16 04:35:09", "author" => "ada"}
+"Models are handy"
+"Models are very handy"
+["Models are very handy", "Hello Lyn"]
+1
+true
+nil
+{"title" => ["is required"]}
+[["posts", {action: "delete", id: 4}], ["posts", {action: "update", id: 4}], ["posts", {action: "create", id: 4}]]
+```
+
+### Live notifications
+
+Because `Post` declares `live_channel "posts"`, every `create`, `update_by_id` and `destroy` sends a
+small event on the `posts` channel. The last line of the output above shows them.
+
+Pages that subscribed with `live("posts", ...)` fetch their data again when such an event arrives. The
+[live list example](#use-case-a-live-updating-list) below shows the whole flow. Only these model
+methods send events. A write through `Lyn::Db.table("posts")` or raw SQL doesn't.
+
+## Use case: a paginated list of posts
+
+First, some rows to page through:
+
+```ruby
+# db/seed.rb
+require "lyn_rails"
+require_relative "../bootstrap"
+
+authors = ["ada", "grace", "linus"]
+25.times do |i|
+  Lyn::Db.table("posts").insert(
+    title:  "Post number #{i + 1}",
+    body:   "Body of post #{i + 1}",
+    status: "published",
+    author: authors[i % 3]
+  )
+end
+puts "posts: #{Lyn::Db.table('posts').count}"
+```
+
+```text
+$ ruby db/seed.rb
+posts: 25
+```
+
+**Pagination** means showing a long list one page at a time: page 1 is rows 1–10, page 2 is rows
+11–20, and so on. `limit(10)` takes 10 rows, and `offset((page - 1) * 10)` skips the earlier pages.
+That's what `Post.published_page` does. The page component:
+
+```ruby
+# ui/pages/posts.lynr
+def PostList(page:)
+  page = [page.to_i, 1].max
+  posts = Post.published_page(page)
+  total_pages = (Post.published_count + Post::PER_PAGE - 1) / Post::PER_PAGE
+
+  return (
+    <section class="card">
+      <h1>Posts</h1>
+      <ul>
+        {posts.map { |post|
+          <li key={post["id"]}>
+            <a href={"/posts/#{post["id"]}"}>{post["title"]}</a> by {post["author"]}
+          </li>
+        }}
+      </ul>
+      <nav>
+        {page > 1 ? <a href={"/posts/page/#{page - 1}"}>Newer</a> : nil}
+        <span> Page {page} of {total_pages} </span>
+        {page < total_pages ? <a href={"/posts/page/#{page + 1}"}>Older</a> : nil}
+      </nav>
+    </section>
+  )
+end
+
+def Posts
+  Page.title("Posts")
+  return <PostList page={1} />
+end
+
+route "/posts/page/:page"
+def PostsPage(page:)
+  Page.title("Posts, page #{page}")
+  return <PostList page={page} />
+end
+```
+
+How it works:
+
+- `Posts` matches the file name, so it answers `/posts`. `PostsPage` answers `/posts/page/2`,
+  `/posts/page/3`, ... through its `route` line.
+- The `:page` part of the URL arrives as a string (`"3"`). `PostList` turns it into a number with
+  `to_i` and never goes below 1, so `/posts/page/abc` shows page 1.
+- `(count + 10 - 1) / 10` is integer division rounded up: 25 posts make 3 pages.
+- The queries run while the page renders on the server. There is no state and no event handler, so the
+  page ships no component JavaScript.
+
+With the 25 seeded posts, `/posts/page/3` renders (inside your layout):
+
+```html
+<section class="card"><h1>Posts</h1><ul><li><a href="/posts/5">Post number 5</a> by grace</li><li><a href="/posts/4">Post number 4</a> by ada</li><li><a href="/posts/3">Post number 3</a> by linus</li><li><a href="/posts/2">Post number 2</a> by grace</li><li><a href="/posts/1">Post number 1</a> by ada</li></ul><nav><a href="/posts/page/2">Newer</a><span> Page 3 of 3 </span></nav></section>
+```
+
+The post links go to a `/posts/:id` page. The [cache guide](cache.md#use-case-a-page-view-counter)
+builds that page with a view counter, and also caches this list.
+
+## Use case: search with LIKE, safely
+
+`LIKE` matches text patterns: `%` means "any characters" and `_` means "any one character". So
+`title LIKE '%ruby%'` finds titles that contain "ruby". In SQLite, `LIKE` ignores upper and lower case
+for English letters.
+
+The quick version is safe from SQL injection, because the search text is a bound value:
+
+```ruby
+Lyn::Db.table("posts").where("title", "LIKE", "%#{term}%").get
+```
+
+But a user who types `%` or `_` changes the *pattern*: searching for `_` matches every title. To match
+those characters literally, put a backslash before them and tell SQLite that backslash is the escape
+character. The builder has no `ESCAPE` option, so this uses raw SQL, still with a `?`:
+
+```ruby
+# ui/pages/search.lynr
+def search_posts(term)
+  term = term.to_s.strip
+  return [] if term.length < 2
+
+  # Escape the LIKE wildcards % and _ so they match literally
+  escaped = term.gsub(/[\\%_]/) { |ch| "\\#{ch}" }
+  Db.connection.query(
+    "SELECT id, title FROM posts WHERE title LIKE ? ESCAPE '\\' ORDER BY id DESC LIMIT 20",
+    ["%#{escaped}%"]
+  )
+end
+
+def Search
+  Page.title("Search posts")
+  term = state("")
+  results = state([])
+  searched = state(false)
+
+  run_search = ->(e) do
+    e.preventDefault()
+    results = search_posts(term)
+    searched = true
+  end
+
+  return (
+    <section class="card">
+      <form onSubmit={run_search}>
+        <input value={term} onInput={->(e) { term = e.target.value }} placeholder="Search titles..." />
+        <button type="submit">Search</button>
+      </form>
+      {searched && results.empty? ? <p>No posts match.</p> : nil}
+      <ul>
+        {results.map { |post| <li key={post["id"]}><a href={"/posts/#{post["id"]}"}>{post["title"]}</a></li> }}
+      </ul>
+    </section>
+  )
+end
+```
+
+How it works:
+
+- Inside `.lynr` files, `Db`, `Cache` and `Storage` are short for `Lyn::Db`, `Lyn::Cache` and
+  `Lyn::Storage`.
+- `search_posts` is called from an event handler, so Lyn turns it into a server function. The browser
+  sends the search term to the server, Ruby runs the query, and the rows come back into `results` (see
+  [components](components.md)). Anyone who can load the page can call a server function, so only return
+  columns that are fine to show.
+- `LIMIT 20` keeps a short search from returning the whole table, and `term.length < 2` skips one-letter
+  searches.
+
+What the server function returned, with the 25 seeded posts plus two posts titled "100% Ruby" and
+"snake_case names":
+
+| Search | Result |
+| --- | --- |
+| `number 2` | `[{"id":25,"title":"Post number 25"}, ..., {"id":20,"title":"Post number 20"}, {"id":2,"title":"Post number 2"}]` |
+| `0%` | `[{"id":27,"title":"100% Ruby"}]` (the `%` is matched literally) |
+| `e_c` | `[{"id":28,"title":"snake_case names"}]` (the `_` is matched literally) |
+| `x' OR 1=1 --` | `[]` (just text, no injection) |
+| `a` | `[]` (too short) |
+
+## Use case: a live-updating list
+
+Goal: a "latest posts" list that updates in every open browser tab when anyone publishes a post.
+
+Three pieces work together:
+
+1. The model has `live_channel "posts"`, so `Post.create` (and `publish!`, which calls it) notifies the
+   `posts` channel.
+2. `bootstrap.rb` allows browsers to listen on that channel. **Channels are denied until you allow
+   them**, so without this line the list never updates:
+
+   ```ruby
+   # bootstrap.rb (add at the end)
+   Lyn::Live.channel("posts") { |_user| true }
+   ```
+
+   The block decides who may listen. Return `false` for users who shouldn't (see [live](live.md)).
+3. The page subscribes with `live("posts", ...)`:
+
+```ruby
+# ui/pages/feed.lynr
+def latest_posts
+  Post.where("status", "published").order_by("id", :desc).limit(5).get
+end
+
+def add_post(title)
+  Post.publish!(title: title.to_s, body: "", author: "guest")
+  latest_posts
+end
+
+def Feed
+  Page.title("Live feed")
+  posts = live("posts", latest_posts())
+  draft = state("")
+  error = state("")
+
+  submit = ->(e) do
+    e.preventDefault()
+    error = ""
+    begin
+      posts = add_post(draft)
+      draft = ""
+    rescue => ex
+      error = ex.message
+    end
+  end
+
+  return (
+    <section class="card">
+      <form onSubmit={submit}>
+        <input value={draft} onInput={->(e) { draft = e.target.value }} placeholder="New post title" />
+        <button type="submit">Publish</button>
+      </form>
+      {error != "" ? <p class="err">{error}</p> : nil}
+      <ul>
+        {posts.map { |post| <li key={post["id"]}>{post["title"]}</li> }}
+      </ul>
+    </section>
+  )
+end
+```
+
+What happens:
+
+- On the server, `live("posts", latest_posts())` runs `latest_posts` and renders the five newest posts.
+- In the browser, the page listens on the `posts` channel. When an event arrives, it calls
+  `latest_posts` again and redraws the list.
+- Publishing calls `add_post` on the server. `Post.publish!` inserts the row, and the model notifies
+  `posts`. This tab gets the fresh list straight back (`posts = add_post(draft)`). Other tabs get it
+  through the channel.
+- Submitting an empty title raises `Lyn::ValidationError`. The server answers HTTP 422, and the
+  `rescue` shows the error message ("Validation failed") under the form.
+
+Use the explicit channel name with `Lyn::Db::Model`. The one-argument form, `live(latest_posts())`,
+finds channels for ActiveRecord models only, so it wouldn't pick up `posts` here.
+
+What travels over the wire, as seen with `Lyn::Testing::AppTester`
+(see [testing](studio-lsp-testing.md)):
+
+```text
+POST /_lyn/rpc  {"fn":"add_post","args":["Fresh from the feed"]}
+=> 200 {"ok":true,"result":[{"id":29,"title":"Fresh from the feed","body":"","status":"published",...}, ...]}
+
+GET /_lyn/live?channels=posts&since=0
+=> 200 {"cursor":1,"etag":"e10f3b19ae0312f6","events":[{"id":1,"channel":"posts","payload":{"action":"create","id":29},"ts":1797395274}]}
+
+GET /_lyn/live?channels=secret&since=0          (a channel nobody allowed)
+=> 200 {"cursor":1,"etag":"cab9f3c712d04de8","events":[]}
+
+POST /_lyn/rpc  {"fn":"add_post","args":[""]}
+=> 422 {"ok":false,"error":"Validation failed","data":{"errors":{"title":["is required"]}}}
+```
+
+Live events are kept in the memory of the server process. If you run several server processes, a post
+created in one process only reaches browsers connected to that same process.
+
+## Common mistakes
+
+- **Pasting values into SQL.** `"... WHERE title = '#{title}'"` lets users run their own SQL. Always use
+  the builder or a `?` placeholder with a values array, even for values you "know" are safe.
+- **Using `:memory:` or no path with the built-in driver.** Each query starts a new `sqlite3` process
+  with its own empty in-memory database. Pass a file path.
+- **A relative database path.** `"storage/app.sqlite3"` depends on where you start the server. Use
+  `File.expand_path("storage/app.sqlite3", __dir__)` in `bootstrap.rb`.
+- **Symbol keys.** Rows have string keys: `post["title"]`. `post[:title]` is `nil`.
+- **Editing an old migration.** It won't run again. Add a new one.
+- **`where(col, nil)`** never matches. Use raw SQL with `IS NULL`.
+- **`update` or `delete` without `where`** changes every row.
+- **Writing with `Lyn::Db.table` and expecting live updates.** Only `Model.create`, `update_by_id` and
+  `destroy` notify the live channel. If you write another way, notify yourself:
+  `Lyn::Live.notify("posts", { "action" => "create", "id" => id })`.
+- **Forgetting `Lyn::Live.channel("posts")`.** Live channels are denied by default. The page renders
+  but never updates.
+- **Forgetting `name:` in a named `register` block.** It replaces the `:default` connection.
+
+## Next steps
+
+- [Cache](cache.md): cache the posts query, clear it when a post is saved, and count page views.
+- [Uploads & storage](uploads-and-storage.md): let users upload an avatar and keep its key in `users.avatar_key`.
+- [Endpoints](endpoints.md): JSON APIs, `validate()` and the `route` annotation.
+- [Live](live.md): channel rules, polling and Server-Sent Events.
+- [Rails integration](rails-integration.md): ActiveRecord models with `Lyn::Rails::LiveModel`.
+- [Concepts](concepts.md): the glossary.

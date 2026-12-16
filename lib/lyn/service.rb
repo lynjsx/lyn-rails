@@ -4,6 +4,7 @@ require "json"
 require "net/http"
 require "uri"
 require "openssl"
+require "securerandom"
 require_relative "auth"
 
 module Lyn
@@ -27,23 +28,50 @@ module Lyn
 
       # How long a signed call stays valid: a captured request can't be replayed after this
       MAX_SKEW = 300
+      # Nonces seen within MAX_SKEW, at most this many (oldest dropped first)
+      MAX_NONCES = 100_000
 
-      # Signature header value for body at time ts: "t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">".
-      # Covering the time means a captured call (charge_invoice(42, 4900)) can't be sent again later.
-      def sign(body, secret, ts: Time.now.to_i)
-        "t=#{ts.to_i},v1=#{OpenSSL::HMAC.hexdigest('SHA256', secret.to_s, "#{ts.to_i}.#{body}")}"
+      # Signature header value: "t=<unix seconds>,n=<nonce>,v1=<hex HMAC-SHA256>" over
+      # "<t>.<nonce>.<METHOD>.<path>.<body>". The time bounds how long a captured call is any good, the nonce makes
+      # it single-use within that time, and method + path stop it being sent to another endpoint.
+      def sign(body, secret, ts: Time.now.to_i, nonce: SecureRandom.hex(16), method: "POST", path: "/_lyn/rpc")
+        mac = OpenSSL::HMAC.hexdigest("SHA256", secret.to_s, signing_string(ts.to_i, nonce, method, path, body))
+        "t=#{ts.to_i},n=#{nonce},v1=#{mac}"
       end
 
-      # Whether provided_sig (an X-Lyn-Service-Sig value) signs body with secret, made within MAX_SKEW seconds.
-      def verify_signature(body, provided_sig, secret, now: Time.now.to_i, max_skew: MAX_SKEW)
+      # Whether provided_sig (an X-Lyn-Service-Sig value) signs this method, path and body with secret, was made
+      # within MAX_SKEW seconds, and hasn't been seen before (a replay is refused).
+      def verify_signature(body, provided_sig, secret, now: Time.now.to_i, max_skew: MAX_SKEW, method: "POST",
+                           path: "/_lyn/rpc")
         return false if provided_sig.to_s.empty? || secret.to_s.empty?
-        m = /\At=(\d{1,12}),v1=([0-9a-f]{64})\z/.match(provided_sig.to_s.strip)
+        m = /\At=(\d{1,12}),n=([0-9a-f]{16,64}),v1=([0-9a-f]{64})\z/.match(provided_sig.to_s.strip)
         return false unless m
         ts = m[1].to_i
         return false if (now.to_i - ts).abs > max_skew.to_i
-        expected = OpenSSL::HMAC.hexdigest("SHA256", secret.to_s, "#{ts}.#{body}")
-        Lyn::Auth.secure_compare(expected, m[2])
+        expected = OpenSSL::HMAC.hexdigest("SHA256", secret.to_s, signing_string(ts, m[2], method, path, body))
+        return false unless Lyn::Auth.secure_compare(expected, m[3])
+        remember_nonce(m[2], now.to_i + max_skew.to_i)
       end
+
+      def signing_string(ts, nonce, method, path, body)
+        "#{ts}.#{nonce}.#{method.to_s.upcase}.#{path}.#{body}"
+      end
+      private :signing_string
+
+      # true the first time a nonce is seen (until it expires), false after
+      def remember_nonce(nonce, expires_at)
+        @nonce_mutex ||= Mutex.new
+        @nonce_mutex.synchronize do
+          @nonces ||= {}
+          now = Time.now.to_i
+          @nonces.delete_if { |_, exp| exp < now } if @nonces.size >= MAX_NONCES
+          @nonces.shift while @nonces.size >= MAX_NONCES
+          return false if @nonces.key?(nonce) && @nonces[nonce] >= now
+          @nonces[nonce] = expires_at
+          true
+        end
+      end
+      private :remember_nonce
 
       def call(service_name, fn_name, args = [], timeout: 10)
         cfg = registry[service_name.to_s]
@@ -54,7 +82,7 @@ module Lyn
         req = Net::HTTP::Post.new(uri)
         req["Content-Type"] = "application/json"
         req["X-Lyn-Rpc"] = "1"
-        req["X-Lyn-Service-Sig"] = sign(body, cfg[:secret]) if cfg[:secret]
+        req["X-Lyn-Service-Sig"] = sign(body, cfg[:secret], method: "POST", path: uri.path) if cfg[:secret]
         req.body = body
 
         res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: timeout, read_timeout: timeout) do |http|
@@ -67,6 +95,7 @@ module Lyn
 
       def reset!
         @registry = {}
+        @nonces = {}
       end
     end
   end

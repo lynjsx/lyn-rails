@@ -12,6 +12,15 @@ class RuntimeAndAppTest < Minitest::Test
     Lyn::Runtime::LiveHub.reset!
     Lyn::Runtime::ContextStore.reset_policies!
     Lyn::Runtime::ZIndex.reset!
+    Lyn::Permissions.reset!
+    Lyn::Admin.reset!
+    Lyn::Auth.reset!
+  end
+
+  def teardown
+    Lyn::Permissions.reset!
+    Lyn::Admin.reset!
+    Lyn::Auth.reset!
   end
 
   def test_taskboard_ssr_rpc_live_and_multipart_upload
@@ -100,7 +109,7 @@ class RuntimeAndAppTest < Minitest::Test
     tester.get("/_lyn/studio/api/overview").assert_ok
           .assert_json_path("framework", "lyn-rails")
           .assert_json_path("pagesCount", 2)
-          .assert_json_path("endpointsCount", 2)
+          .assert_json_path("endpointsCount", 9)
 
     routes = tester.get("/_lyn/studio/api/routes").assert_ok.json
     assert_includes routes["rpcs"].map { |r| r["name"] }, "move_task"
@@ -121,6 +130,29 @@ class RuntimeAndAppTest < Minitest::Test
 
     tester.post_json("/_lyn/studio/api/profiler/clear", {}, headers: { "X-Lyn-Studio" => "1" }).assert_ok
     assert_empty tester.get("/_lyn/studio/api/profiler").assert_ok.json["entries"]
+  end
+
+  def test_reactive_text_slots_are_closed_so_following_text_survives_updates
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "ui/pages"))
+      File.write(File.join(dir, "lyn.json"), '{"sources":["ui"],"pages":"ui/pages","navigation":"ssr"}')
+      File.write(File.join(dir, "ui/pages/index.lynr"), <<~'LYNR')
+        def Index
+          count = state(3)
+          return (
+            <main>
+              <p id="probe">{count} clicks, {count} / 10 done</p>
+              <button onClick={-> { count += 1 }}>+</button>
+            </main>
+          )
+        end
+      LYNR
+
+      html = Lyn::Testing::AppTester.from_config(dir).get("/").assert_ok.body
+      # The browser binds each `pe:t` slot to the text node after its marker; without the closing marker, the
+      # static " clicks, " would merge into that node and vanish on the first update ("3 clicks, ..." -> "4")
+      assert_match %r{<p id="probe"><!--pe:t:(\d+)-->3<!--/pe:t:\1--> clicks, <!--pe:t:(\d+)-->3<!--/pe:t:\2--> / 10 done</p>}, html
+    end
   end
 
   def test_auth_rate_limit_params_redirect_and_z_index

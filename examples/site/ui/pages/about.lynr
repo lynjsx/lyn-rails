@@ -1,0 +1,43 @@
+def About
+  Page.title("About — Koto Tea & Craft")
+  Page.meta(name: "description", content: "Direct-trade Japanese tea farms, regional ceramic kilns, and zero-JS static SSR in Lyn Rails.")
+
+  return (
+    <div>
+      <section class="card section">
+        <div class="eyebrow">Zero-JS Static Page</div>
+        <h1 style="margin: 4px 0 12px; font-size: 30px; letter-spacing: -0.02em;">About Koto Tea &amp; Craft</h1>
+        <p>
+          Koto partners directly with fourth-generation tea growers in Shizuoka and Uji alongside
+          independent pottery studios in Tokoname, Shigaraki, and Hagi. Every harvest and kiln firing
+          is shipped in small numbered batches so leaf aroma and mineral character arrive intact.
+        </p>
+        <p class="muted">
+          This <code>/about</code> page is authored in pure <code>.lynr</code> and declares no reactive state
+          or event handlers—so the <code>About</code> component itself ships <strong>0 bytes</strong> of
+          component JavaScript while still inheriting the persistent <code>Layout</code> cart and theme shell.
+        </p>
+        <div style="display: flex; gap: 10px; margin-top: 18px; flex-wrap: wrap;">
+          <a href="/products" class="btn btn-primary">Explore the Catalog</a>
+          <a href="/" class="btn">Back to Home</a>
+          <a href="/does-not-exist" class="btn btn-ghost">Test 404 NotFound Page</a>
+        </div>
+      </section>
+
+      <section class="pillar-grid">
+        <div class="card">
+          <h3>Harvest Transparency</h3>
+          <p class="small muted">We publish picking dates, cultivar blends, and exact steaming times on every tea tin.</p>
+        </div>
+        <div class="card">
+          <h3>Regional Kilns</h3>
+          <p class="small muted">Unglazed iron clays and natural wood-ash glazes built for daily brewing rather than display shelves.</p>
+        </div>
+        <div class="card">
+          <h3>Server-First Architecture</h3>
+          <p class="small muted">Built on Lyn Rails: Prism JSX SSR, shared reactive context, and CSRF-protected server RPCs.</p>
+        </div>
+      </section>
+    </div>
+  )
+end

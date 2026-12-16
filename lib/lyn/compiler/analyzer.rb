@@ -2,6 +2,8 @@
 
 require "prism"
 require_relative "../errors"
+require_relative "../admin"
+require_relative "../permissions"
 require_relative "jsx_ast"
 require_relative "jsx_parser"
 
@@ -33,19 +35,21 @@ module Lyn
       RouteAnnotation = Struct.new(:path, :methods, keyword_init: true)
       AuthAnnotation = Struct.new(:ability, keyword_init: true)
       RateLimitAnnotation = Struct.new(:max, :per, keyword_init: true)
+      PermissionAnnotation = Struct.new(:key, :label, :group, :description, :fallback, :enforce, :line, keyword_init: true)
+      AdminAnnotation = Struct.new(:meta, :line, keyword_init: true)
 
       ComponentDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
         :state_vars, :context_vars, :live_vars, :call_specs,
         :derived_vars, :local_handlers, :page_bindings, :uses_page_path,
         :is_interactive, :uses_blocks, :uses_server, :uses_nav,
-        :route, :auth, :rate_limit,
+        :route, :auth, :rate_limit, :permissions, :admin,
         keyword_init: true
       )
 
       FunctionDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
-        :route, :auth, :rate_limit,
+        :route, :auth, :rate_limit, :permissions, :admin, :doc,
         :called_from_handlers, :can_run_in_browser,
         keyword_init: true
       )
@@ -69,7 +73,7 @@ module Lyn
         each_with_index select filter reject find detect any? all? none? sum
         min max uniq compact flatten sort sort_by group_by first last take drop
         concat keys values merge fetch dig format sprintf range
-        z_index z_index_next z_index_release navigate
+        z_index z_index_next z_index_release navigate is_allowed isAllowed
         + - * / % ** == != === < <= > >= <=> [] []= ! ~
       ].freeze
 
@@ -104,14 +108,20 @@ module Lyn
         pending_route = nil
         pending_auth = nil
         pending_rate = nil
+        pending_permissions = []
+        pending_admin = nil
+        first_ann_line = nil
 
         body.each do |stmt|
-          # Check top-level route/auth/rate_limit DSL declarations above `def`
+          # Check top-level route/auth/rate_limit/permission/admin DSL declarations above `def`
           if (ann = extract_annotation(stmt))
+            first_ann_line ||= stmt.location.start_line
             case ann
             when RouteAnnotation then pending_route = ann
             when AuthAnnotation then pending_auth = ann
             when RateLimitAnnotation then pending_rate = ann
+            when PermissionAnnotation then pending_permissions << ann
+            when AdminAnnotation then pending_admin = ann
             end
             next
           end
@@ -120,8 +130,9 @@ module Lyn
             name = stmt.name.to_s
             params = extract_params(stmt.parameters)
             loc = stmt.location
+            doc_line = first_ann_line || loc.start_line
             if name[0] =~ /[A-Z]/
-              comp = analyze_component(stmt, name, params, pending_route, pending_auth, pending_rate)
+              comp = analyze_component(stmt, name, params, pending_route, pending_auth, pending_rate, pending_permissions, pending_admin)
               @components << comp
             else
               fn = FunctionDef.new(
@@ -133,21 +144,27 @@ module Lyn
                 route: pending_route,
                 auth: pending_auth,
                 rate_limit: pending_rate,
+                permissions: pending_permissions,
+                admin: pending_admin,
+                doc: extract_doc_comment(doc_line),
                 called_from_handlers: false,
                 can_run_in_browser: false
               )
               @functions << fn
             end
-            pending_route = pending_auth = pending_rate = nil
+            pending_route = pending_auth = pending_rate = pending_admin = first_ann_line = nil
+            pending_permissions = []
           else
-            pending_route = pending_auth = pending_rate = nil
+            pending_route = pending_auth = pending_rate = pending_admin = first_ann_line = nil
+            pending_permissions = []
             @top_level_stmts << stmt
           end
         end
 
         fn_by_name = @functions.each_with_object({}) { |f, h| h[f.name] = f }
         @functions.each do |fn|
-          fn.can_run_in_browser = fn.route.nil? && fn.auth.nil? && pure_browser_function?(fn.prism_node, fn_by_name)
+          fn.can_run_in_browser = fn.route.nil? && fn.auth.nil? && fn.admin.nil? &&
+                                  Array(fn.permissions).empty? && pure_browser_function?(fn.prism_node, fn_by_name)
         end
 
         # Mark lowercase functions invoked from component event handlers or call() callbacks as server RPCs
@@ -217,7 +234,127 @@ module Lyn
             end
           end
           RateLimitAnnotation.new(max: max, per: per)
+        when :permission
+          args = stmt.arguments&.arguments || []
+          return nil if args.empty?
+          key_node = args.first
+          return nil unless key_node.is_a?(Prism::StringNode) || key_node.is_a?(Prism::SymbolNode)
+          key = key_node.unescaped.to_s.strip
+          if key.empty?
+            raise CompileError.new("permission() key cannot be empty", file: @file, line: stmt.location.start_line, col: stmt.location.start_column + 1)
+          end
+          kw_map = extract_keyword_literals(args)
+          group_val = kw_map["group"] || kw_map["category"] || ""
+          PermissionAnnotation.new(
+            key: key,
+            label: kw_map["label"].to_s,
+            group: group_val.to_s,
+            description: kw_map["description"].to_s,
+            fallback: kw_map["fallback"].to_s,
+            enforce: kw_map.key?("enforce") ? !!kw_map["enforce"] : true,
+            line: stmt.location.start_line
+          )
+        when :admin
+          args = stmt.arguments&.arguments || []
+          kw_map = extract_keyword_literals(args)
+          pos_group = if args.first.is_a?(Prism::StringNode) || args.first.is_a?(Prism::SymbolNode)
+                        args.first.unescaped.to_s
+                      end
+          begin
+            meta = Lyn::Admin.new(
+              group: kw_map["group"] || pos_group || "General",
+              type: kw_map["type"] || Lyn::Admin::ACTION,
+              title: kw_map["title"],
+              description: kw_map["description"].to_s,
+              icon: kw_map["icon"].to_s,
+              order: kw_map.key?("order") ? kw_map["order"].to_i : 100,
+              group_order: kw_map["group_order"] || kw_map["groupOrder"],
+              ability: kw_map["ability"],
+              fields: kw_map["fields"].is_a?(Hash) ? kw_map["fields"] : {},
+              columns: kw_map["columns"].is_a?(Array) ? kw_map["columns"] : [],
+              confirm: kw_map["confirm"],
+              danger: !!kw_map["danger"],
+              auto_load: kw_map.key?("auto_load") ? kw_map["auto_load"] : kw_map["autoLoad"],
+              submit_label: kw_map["submit_label"] || kw_map["submitLabel"],
+              hidden: !!kw_map["hidden"]
+            )
+          rescue ArgumentError => e
+            raise CompileError.new(e.message, file: @file, line: stmt.location.start_line, col: stmt.location.start_column + 1)
+          end
+          AdminAnnotation.new(meta: meta, line: stmt.location.start_line)
         end
+      end
+
+      def extract_keyword_literals(args)
+        out = {}
+        kw = args.find { |a| a.is_a?(Prism::KeywordHashNode) }
+        return out unless kw
+        kw.elements.each do |el|
+          next unless el.is_a?(Prism::AssocNode)
+          key = case el.key
+                when Prism::SymbolNode, Prism::StringNode then el.key.unescaped
+                else nil
+                end
+          out[key] = extract_literal(el.value) if key
+        end
+        out
+      end
+
+      def extract_literal(node)
+        case node
+        when Prism::StringNode, Prism::SymbolNode
+          node.unescaped
+        when Prism::IntegerNode
+          node.value
+        when Prism::FloatNode
+          node.value
+        when Prism::TrueNode
+          true
+        when Prism::FalseNode
+          false
+        when Prism::NilNode
+          nil
+        when Prism::ArrayNode
+          node.elements.map { |e| extract_literal(e) }
+        when Prism::HashNode, Prism::KeywordHashNode
+          node.elements.each_with_object({}) do |el, h|
+            next unless el.is_a?(Prism::AssocNode)
+            k = extract_literal(el.key)
+            h[k.to_s] = extract_literal(el.value) unless k.nil?
+          end
+        when Prism::CallNode
+          if node.name == :-@ && node.receiver.is_a?(Prism::IntegerNode)
+            -node.receiver.value
+          elsif node.name == :-@ && node.receiver.is_a?(Prism::FloatNode)
+            -node.receiver.value
+          end
+        when Prism::ConstantPathNode
+          path = slice_node(node).sub(/\A::/, "")
+          if path =~ /\A(?:Lyn::)?Admin::([A-Z_]+)\z/
+            cname = Regexp.last_match(1)
+            Lyn::Admin.const_get(cname) if Lyn::Admin.const_defined?(cname, false)
+          end
+        end
+      end
+
+      def extract_doc_comment(target_line)
+        lines = @raw.lines(chomp: true)
+        idx = target_line - 2
+        comments = []
+        while idx >= 0
+          stripped = lines[idx].to_s.strip
+          if stripped.start_with?("#")
+            text = stripped.sub(/\A#+\s?/, "").strip
+            comments.unshift(text) unless text.empty? || text.start_with?("frozen_string_literal:")
+            idx -= 1
+          elsif stripped.empty?
+            break if !comments.empty?
+            idx -= 1
+          else
+            break
+          end
+        end
+        comments.first.to_s
       end
 
       def extract_string_list(node)
@@ -257,7 +394,7 @@ module Lyn
         out
       end
 
-      def analyze_component(def_node, name, params, route, auth, rate_limit)
+      def analyze_component(def_node, name, params, route, auth, rate_limit, permissions = [], admin = nil)
         state_vars = []
         context_vars = []
         live_vars = []
@@ -384,7 +521,9 @@ module Lyn
           uses_nav: uses_nav,
           route: route,
           auth: auth,
-          rate_limit: rate_limit
+          rate_limit: rate_limit,
+          permissions: permissions,
+          admin: admin
         )
       end
 

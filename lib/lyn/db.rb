@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "time"
 require "open3"
 require "fileutils"
 require_relative "runtime/live_hub"
@@ -31,6 +32,10 @@ module Lyn
         if @native
           return exec_native(sql, params, rows: false)
         end
+        if @tx_buffer
+          @tx_buffer << interpolate(sql, params).sub(/;\s*\z/, "")
+          return true
+        end
         ensure_wal!
         run_sqlite_cli(interpolate(sql, params), json: false)
         true
@@ -39,6 +44,10 @@ module Lyn
       def query(sql, params = [])
         if @native
           return exec_native(sql, params, rows: true)
+        end
+        if @tx_buffer
+          raise Error, "Reads inside Db.transaction are not supported by the sqlite3 CLI driver: each query is its " \
+                       "own process, so it could not see the transaction's writes. Read before or after the block."
         end
         ensure_wal!
         raw = run_sqlite_cli(interpolate(sql, params), json: true)
@@ -50,16 +59,51 @@ module Lyn
         query(sql, params).first
       end
 
+      def in_transaction?
+        !@tx_buffer.nil?
+      end
+
+      # Native connections use their own transaction. The sqlite3 CLI runs each statement as its own process, so
+      # here the writes in the block are collected and run as one BEGIN IMMEDIATE ... COMMIT script that stops at
+      # the first error (-bail): all of them happen or none do. If the block raises, nothing is written.
       def transaction(&block)
         if @native && @native.respond_to?(:transaction)
           return @native.transaction(&block)
         end
-        # For file-backed SQLite CLI, run inside a single batch or sequential block
-        yield self
+        return yield(self) if @tx_buffer # nested: part of the outer transaction
+        @tx_buffer = []
+        begin
+          result = yield self
+          stmts = @tx_buffer
+          @tx_buffer = nil
+          unless stmts.empty?
+            ensure_wal!
+            run_sqlite_cli("BEGIN IMMEDIATE;\n#{stmts.map { |st| "#{st};" }.join("\n")}\nCOMMIT;", json: false, bail: true)
+          end
+          result
+        ensure
+          @tx_buffer = nil
+        end
       end
 
       def table(name)
         Query.new(self, name.to_s)
+      end
+
+      def table_exists?(name)
+        t = name.to_s
+        return !!@native.table_exists?(t) if @native && @native.respond_to?(:table_exists?)
+        !query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;", [t]).empty?
+      rescue StandardError
+        false
+      end
+
+      def columns(name)
+        t = name.to_s
+        return @native.columns(t).map(&:name) if @native && @native.respond_to?(:columns)
+        query("PRAGMA table_info(#{quote_ident(t)});").map { |r| r["name"].to_s }
+      rescue StandardError
+        []
       end
 
       def quote_ident(name)
@@ -111,8 +155,9 @@ module Lyn
         end
       end
 
-      def run_sqlite_cli(sql, json:)
+      def run_sqlite_cli(sql, json:, bail: false)
         args = ["sqlite3"]
+        args << "-bail" if bail
         args << "-json" if json
         args << @path
         stdout, stderr, status = Open3.capture3(*args, stdin_data: "#{sql}\n")
@@ -150,16 +195,30 @@ module Lyn
         self
       end
 
+      OPERATORS = %w[= != <> < <= > >= LIKE IN].freeze
+
       def where(col, op_or_val, val = :__missing__)
         if val == :__missing__
-          @wheres << "#{@conn.quote_ident(col)} = ?"
-          @params << op_or_val
+          if op_or_val.nil?
+            @wheres << "#{@conn.quote_ident(col)} IS NULL"
+          else
+            @wheres << "#{@conn.quote_ident(col)} = ?"
+            @params << op_or_val
+          end
         else
-          allowed_op = %w[= != <> < <= > >= LIKE IN].include?(op_or_val.to_s.upcase) ? op_or_val.to_s.upcase : "="
-          if allowed_op == "IN" && val.is_a?(Array)
-            placeholders = val.map { "?" }.join(", ")
-            @wheres << "#{@conn.quote_ident(col)} IN (#{placeholders})"
-            @params.concat(val)
+          allowed_op = op_or_val.to_s.strip.upcase
+          # An operator outside the list is a mistake (or input reaching the query), not "="
+          raise Error, "Unsupported where operator #{op_or_val.to_s[0, 20].inspect}" unless OPERATORS.include?(allowed_op)
+          if val.nil? && %w[= != <>].include?(allowed_op)
+            @wheres << "#{@conn.quote_ident(col)} #{allowed_op == '=' ? 'IS NULL' : 'IS NOT NULL'}"
+          elsif allowed_op == "IN" && val.is_a?(Array)
+            if val.empty?
+              @wheres << "1 = 0"
+            else
+              placeholders = val.map { "?" }.join(", ")
+              @wheres << "#{@conn.quote_ident(col)} IN (#{placeholders})"
+              @params.concat(val)
+            end
           else
             @wheres << "#{@conn.quote_ident(col)} #{allowed_op} ?"
             @params << val
@@ -208,7 +267,7 @@ module Lyn
         vals = attrs.values
         qs = vals.map { "?" }.join(", ")
         sql = "INSERT INTO #{@conn.quote_ident(@table)} (#{cols}) VALUES (#{qs});"
-        if @conn.driver == :sqlite_cli
+        if @conn.driver == :sqlite_cli && !@conn.in_transaction?
           row = @conn.query_one("#{sql} SELECT last_insert_rowid() AS id;", vals)
           return row ? row["id"].to_i : nil
         end
@@ -255,6 +314,43 @@ module Lyn
           @live_channel
         end
 
+        # Mass assignment (create / update_by_id) is closed until the model says which columns callers may set:
+        #   fillable :title, :body      # only these
+        #   guarded :role, :is_admin    # all but these
+        #   guarded                     # (no names) every column
+        # Names are compared as the SQL reads them and case-folded, so " role" or "ROLE" is still the guarded role.
+        def fillable(*cols)
+          @fillable = cols.flatten.map { |c| normalize_column(c) } unless cols.empty?
+          @fillable
+        end
+
+        def guarded(*cols)
+          @guarded = cols.flatten.map { |c| normalize_column(c) }
+          @guarded
+        end
+
+        def mass_assignable(attrs)
+          attrs.to_h.each_with_object({}) do |(k, v), out|
+            name = normalize_column(k)
+            if !@fillable.nil?
+              allowed = @fillable.include?(name)
+            elsif !@guarded.nil?
+              allowed = !@guarded.include?(name)
+            else
+              raise Error, "#{self.name} blocks mass assignment of '#{k}': declare `fillable :col, ...` " \
+                           "(or `guarded` to accept every column)"
+            end
+            out[k.to_s.gsub(/[^A-Za-z0-9_]/, "")] = v if allowed
+          end
+        end
+
+        # As quote_ident reads a column name (only letters, digits and _), case-folded: " role", "ROLE" and
+        # "ro-le" all name the column role
+        def normalize_column(col)
+          col.to_s.gsub(/[^A-Za-z0-9_]/, "").downcase
+        end
+        private :normalize_column
+
         def query
           Db.table(table_name)
         end
@@ -272,12 +368,14 @@ module Lyn
         end
 
         def create(attrs)
+          attrs = mass_assignable(attrs)
           id = query.insert(attrs)
           broadcast(:create, id)
           id ? find(id) : attrs
         end
 
         def update_by_id(id, attrs)
+          attrs = mass_assignable(attrs)
           query.where("id", id).update(attrs)
           broadcast(:update, id)
           find(id)
@@ -310,8 +408,11 @@ module Lyn
         ran = []
         migrations.each do |name, sql|
           next if applied.include?(name.to_s)
-          @conn.execute(sql)
-          @conn.execute("INSERT INTO _lyn_migrations (name, applied_at) VALUES (?, ?);", [name.to_s, Time.now.utc.iso8601])
+          # The migration and its record together: one that fails partway leaves neither
+          @conn.transaction do
+            @conn.execute(sql)
+            @conn.execute("INSERT INTO _lyn_migrations (name, applied_at) VALUES (?, ?);", [name.to_s, Time.now.utc.iso8601])
+          end
           ran << name.to_s
         end
         ran
@@ -341,6 +442,26 @@ module Lyn
           return @connections[key] = @factories[key].call
         end
         raise Error, "No Lyn::Db connection registered for :#{key}"
+      end
+
+      def connected?(name = :default)
+        key = name.to_sym
+        !!((@connections && @connections[key]) || (@factories && @factories[key]))
+      end
+      alias has_connection? connected?
+
+      def table_exists?(table_name, connection: :default)
+        return false unless connected?(connection)
+        self.connection(connection).table_exists?(table_name)
+      rescue StandardError
+        false
+      end
+
+      def columns(table_name, connection: :default)
+        return [] unless connected?(connection)
+        self.connection(connection).columns(table_name)
+      rescue StandardError
+        []
       end
 
       def table(table_name, connection: :default)

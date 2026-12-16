@@ -44,12 +44,26 @@ module Lyn
           fallback
         end
 
+        # Whether a context value may be sent to the browser: not when server_only, and only to a user the guard
+        # (a callable) and allow (abilities as for `auth`, or a callable) let through
         def exposed?(key, user: nil)
           pol = policies[key.to_s]
           return true unless pol
           return false if pol.server_only
-          return !!pol.guard.call(user) if pol.guard
+          return false if pol.guard && !pol.guard.call(user)
+          if pol.allow
+            return !!pol.allow.call(user) if pol.allow.respond_to?(:call)
+            return Array(pol.allow).any? { |ability| ::Lyn::Auth.allowed?(user, ability.to_s) }
+          end
           true
+        rescue StandardError
+          false
+        end
+
+        # The value an island's state may carry to the browser: value itself, or nil when the policy keeps it on
+        # the server for this user (compiled components call this for every context(...) they read)
+        def client_value(key, value, user: ::Lyn::Auth.current_user)
+          exposed?(key, user: user) ? value : nil
         end
       end
     end

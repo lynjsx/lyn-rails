@@ -29,7 +29,7 @@ module Lyn
     class Manager
       def initialize(storage_dir: nil)
         @storage_dir = storage_dir
-        FileUtils.mkdir_p(@storage_dir) if @storage_dir
+        FileUtils.mkdir_p(@storage_dir, mode: 0o700) if @storage_dir # job payloads: the owner's only
         @handlers = {}
         @jobs = {}
         @order = []
@@ -187,7 +187,9 @@ module Lyn
 
       def persist!(rec)
         return unless @storage_dir
-        File.write(File.join(@storage_dir, "#{rec['id']}.json"), JSON.generate(rec))
+        File.open(File.join(@storage_dir, "#{rec['id']}.json"), File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |f|
+          f.write(JSON.generate(rec))
+        end
       end
 
       def load_persisted!

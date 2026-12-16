@@ -160,7 +160,9 @@ module Lyn
       target = pos.first || Dir.pwd
       host = opts["host"] || "127.0.0.1"
       port = (opts["port"] || "8080").to_i
-      hot = !opts["no-hot"]
+      # Hot reload (and with it Studio and error details) is a development feature: off in production unless
+      # --hot asks for it, and even then Studio and error details stay off (Config#debug?, #studio_enabled?)
+      hot = opts["hot"] ? true : (!opts["no-hot"] && !Config.production?)
       split_role = opts["split"] || opts["only"]
 
       app = Http::App.from_config(target, hot: hot)
@@ -168,9 +170,16 @@ module Lyn
         ENV["LYN_SPLIT_ROLE"] = split_role.to_s
         puts "Lyn split service role: #{split_role}"
         # A service node takes only signed calls from its mesh, once there is a secret to check them with
-        if split_role.to_s != "ui" && !app.project.config.service_secret.to_s.empty?
-          app.project.config.require_service_signature = true
-          puts "RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)"
+        if split_role.to_s != "ui"
+          if !app.project.config.service_secret.to_s.empty?
+            app.project.config.require_service_signature = true
+            puts "RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)"
+          elsif Config.production?
+            warn "[lyn-rails] refusing to start service node '#{split_role}' in production without LYN_SERVICE_SECRET"
+            return 1
+          else
+            warn "[lyn-rails] LYN_SERVICE_SECRET is not set: this service node accepts unsigned RPC (dev only)"
+          end
         end
       end
       Http::DevServer.new(app, host: host, port: port).start

@@ -52,8 +52,23 @@ module Lyn
         new(content, status: status, headers: { "content-type" => "text/plain; charset=utf-8" }.merge(headers))
       end
 
-      def self.redirect(location, status: 302, headers: {})
-        new("", status: status, headers: { "location" => location.to_s }.merge(headers))
+      # A redirect to a path on this site. A URL that leaves it (https://evil.example, //evil.example, /\\evil.example,
+      # which browsers read as //evil.example) raises ArgumentError unless allow_external: true says it is meant
+      # (an OAuth provider): a redirect to a URL taken from the query string is otherwise an open redirect.
+      def self.redirect(location, status: 302, headers: {}, allow_external: false)
+        loc = location.to_s
+        unless allow_external || local_url?(loc)
+          raise ArgumentError, "Redirect to an external URL #{loc[0, 80].inspect}: pass allow_external: true if meant"
+        end
+        new("", status: status, headers: { "location" => loc }.merge(headers))
+      end
+
+      # Whether url stays on this site: a path ("/x", "x", "?q", "#f"), not a scheme or a scheme-relative //host.
+      # Browsers ignore tabs and newlines in URLs and read \ as /, so those are taken out before looking.
+      def self.local_url?(url)
+        bare = url.to_s.sub(/\A[\x00-\x20]+/, "").delete("\t\n\r").tr("\\", "/")
+        return false if bare.start_with?("//")
+        !bare.match?(/\A[a-z][a-z0-9+.\-]*:/i)
       end
     end
   end

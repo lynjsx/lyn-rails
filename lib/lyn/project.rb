@@ -23,7 +23,7 @@ module Lyn
     PageRoute = Struct.new(:pattern, :regex, :param_names, :file, :mod, :comp_def, :layouts, keyword_init: true)
     EndpointRoute = Struct.new(:pattern, :regex, :param_names, :methods, :file, :mod, :fn_def, keyword_init: true)
 
-    attr_reader :config, :compiled_files, :page_routes, :endpoint_routes,
+    attr_reader :config, :compiled_files, :modules, :page_routes, :endpoint_routes,
                 :server_registry, :components, :not_found_route
 
     def self.from_config(path = Dir.pwd)
@@ -40,6 +40,7 @@ module Lyn
       @endpoint_routes = []
       @not_found_route = nil
       @server_registry = Runtime::ServerRegistry.new
+      @server_registry.config = @config
       @server_registry.guard = @config.rpc_guard
       @server_registry.auth_resolver = @config.auth_resolver
       @bootstrap_loaded = false
@@ -227,6 +228,7 @@ module Lyn
       @endpoint_routes = []
       @not_found_route = nil
       @server_registry = Runtime::ServerRegistry.new
+      @server_registry.config = @config
       @server_registry.guard = @config.rpc_guard
       @server_registry.auth_resolver = @config.auth_resolver
 
@@ -364,6 +366,8 @@ module Lyn
     end
 
     def wrap_document(body_html, page_snap, scripts, csrf_token: nil)
+      # Text with bytes that aren't UTF-8 (a file, a legacy column) is shown with U+FFFD rather than a 500
+      body_html = body_html.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD") unless body_html.valid_encoding? && body_html.encoding == Encoding::UTF_8
       return body_html if body_html.lstrip.downcase.start_with?("<!doctype", "<html")
 
       title = Runtime::RawHtml.escape(page_snap[:title] || "Lyn Rails")
@@ -371,6 +375,12 @@ module Lyn
       csrf_meta = csrf_token ? %(<meta name="csrf-token" content="#{Runtime::RawHtml.escape(csrf_token)}">) : ""
       rpc_meta = @config.rpc_path != "/_lyn/rpc" ? %(<meta name="lyn-rpc" content="#{Runtime::RawHtml.escape(@config.rpc_path)}">) : ""
       nav_meta = @config.navigation == "spa" ? '<meta name="lyn-navigation" content="spa">' : ""
+      perms_meta = if defined?(Lyn::Permissions) && Lyn::Permissions.active?
+                     perms_json = JSON.generate(Lyn::Permissions.effective_permissions)
+                     %(<meta name="lyn-permissions" content="#{Runtime::RawHtml.escape(perms_json)}">)
+                   else
+                     ""
+                   end
 
       <<~HTML
         <!DOCTYPE html>
@@ -382,6 +392,7 @@ module Lyn
         #{nav_meta}
         #{csrf_meta}
         #{rpc_meta}
+        #{perms_meta}
         #{head_tags}
         </head>
         <body>

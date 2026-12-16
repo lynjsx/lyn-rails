@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require "socket"
+require "openssl"
+require_relative "errors"
 
 module Lyn
   # Zero-dependency Mailer supporting .lynr component HTML emails, ArrayDriver (tests),
@@ -36,19 +38,49 @@ module Lyn
       end
     end
 
+    # SMTP over TCP. tls: :starttls upgrades the connection before anything else is sent, and fails if the server
+    # doesn't offer it (no silent fallback to plain text); tls: :ssl (port 465) is TLS from the first byte. The
+    # server's certificate and host name are verified unless verify: false. AUTH (PLAIN) is only sent over TLS:
+    # with a username and no TLS, delivery raises rather than send the password in clear.
     class SmtpDriver
-      def initialize(host: "127.0.0.1", port: 1025, domain: "localhost")
+      # A refused command, a closed connection or a timeout (a RuntimeError, as before TLS support)
+      class SmtpError < RuntimeError; end
+
+      def initialize(host: "127.0.0.1", port: 1025, domain: "localhost", username: nil, password: nil, tls: nil,
+                     verify: true, timeout: 10)
         @host = host
         @port = port.to_i
         @domain = domain
+        @username = username
+        @password = password
+        @tls = tls&.to_sym
+        @verify = verify
+        @timeout = timeout
+        raise ArgumentError, "tls: must be nil, :starttls or :ssl" unless [nil, :starttls, :ssl].include?(@tls)
       end
 
       def deliver(msg)
         Mail.check_message!(msg)
-        sock = TCPSocket.new(@host, @port)
+        if @username && !@username.to_s.empty? && @tls.nil?
+          raise Lyn::Error, "SMTP AUTH needs tls: :starttls or :ssl (the password would be sent in clear)"
+        end
+        sock = Socket.tcp(@host, @port, connect_timeout: @timeout)
         begin
+          sock = wrap_tls(sock) if @tls == :ssl
           expect_code(sock, "220")
-          cmd(sock, "EHLO #{@domain}", "250")
+          ehlo = cmd(sock, "EHLO #{@domain}", "250")
+          if @tls == :starttls
+            unless ehlo.any? { |l| l[4..].to_s.strip.upcase.start_with?("STARTTLS") }
+              raise Lyn::Error, "SMTP server #{@host} does not offer STARTTLS"
+            end
+            cmd(sock, "STARTTLS", "220")
+            sock = wrap_tls(sock)
+            cmd(sock, "EHLO #{@domain}", "250")
+          end
+          if @username && !@username.to_s.empty?
+            token = ["\0#{@username}\0#{@password}"].pack("m0")
+            cmd(sock, "AUTH PLAIN #{token}", "235")
+          end
           cmd(sock, "MAIL FROM:<#{Mail.address_of(msg.from)}>", "250")
           Array(msg.to).each { |rcpt| cmd(sock, "RCPT TO:<#{Mail.address_of(rcpt)}>", "250") }
           cmd(sock, "DATA", "354")
@@ -64,27 +96,50 @@ module Lyn
 
       private
 
+      def wrap_tls(sock)
+        ctx = OpenSSL::SSL::SSLContext.new
+        ctx.min_version = OpenSSL::SSL::TLS1_2_VERSION
+        if @verify
+          ctx.verify_mode = OpenSSL::SSL::VERIFY_PEER
+          ctx.verify_hostname = true
+          ctx.cert_store = OpenSSL::X509::Store.new.tap(&:set_default_paths)
+        else
+          ctx.verify_mode = OpenSSL::SSL::VERIFY_NONE
+        end
+        ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
+        ssl.hostname = @host
+        ssl.sync_close = true
+        ssl.connect
+        ssl.post_connection_check(@host) if @verify
+        ssl
+      end
+
       def cmd(sock, line, expected)
         sock.write("#{line}\r\n")
         expect_code(sock, expected)
       end
 
+      # Reads a (multi-line) reply; returns its lines
       def expect_code(sock, expected)
+        lines = []
         loop do
+          raise SmtpError, "SMTP timeout" if sock.respond_to?(:wait_readable) && !sock.wait_readable(@timeout)
           line = sock.gets
-          raise "SMTP connection closed" unless line
-          raise "SMTP error: #{line.strip}" unless line.start_with?(expected)
+          raise SmtpError, "SMTP connection closed" unless line
+          raise SmtpError, "SMTP error: #{line.strip}" unless line.start_with?(expected)
+          lines << line
           break if line[3] == " "
         end
+        lines
       end
 
       def build_mime(msg)
         Mail.check_message!(msg)
-        to_str = Array(msg.to).join(", ")
+        to_str = Array(msg.to).map { |a| Mail.format_address(a) }.join(", ")
         body = (msg.html || msg.text).to_s
         ct = msg.html ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"
         extra = (msg.headers || {}).map { |k, v| "#{k}: #{v}\r\n" }.join
-        head = "From: #{msg.from}\r\nTo: #{to_str}\r\nSubject: #{Mail.encode_header(msg.subject)}\r\n#{extra}" \
+        head = "From: #{Mail.format_address(msg.from)}\r\nTo: #{to_str}\r\nSubject: #{Mail.encode_header(msg.subject)}\r\n#{extra}" \
                "MIME-Version: 1.0\r\nContent-Type: #{ct}\r\n\r\n"
         head + Mail.smtp_body(body)
       end
@@ -118,6 +173,17 @@ module Lyn
         addr = str[/<([^<>]*)>\s*\z/, 1] || str
         raise ArgumentError, "Invalid mail address #{value.to_s.inspect}" unless addr.match?(ADDRESS)
         addr
+      end
+
+      # "Name <a@b.c>" for a header, with the display name quoted (or RFC 2047 encoded) so a comma or another
+      # address inside it ("a@evil.com, Bob") is part of the name, not a second recipient
+      def format_address(value)
+        str = value.to_s.strip
+        addr = address_of(str)
+        name = str.sub(/<[^<>]*>\s*\z/, "").strip.delete_prefix('"').delete_suffix('"')
+        return addr if name.empty? || name == addr
+        shown = name.ascii_only? ? %("#{name.gsub(/["\\]/) { |c| "\\#{c}" }}") : encode_header(name)
+        "#{shown} <#{addr}>"
       end
 
       # RFC 2047 encoded-word for non-ASCII header text
@@ -156,7 +222,7 @@ module Lyn
       end
 
       def deliver_component(project:, component:, props: {}, to:, subject:, from: nil)
-        html, _ctx = project.render_fragment(component, props)
+        html = project.render_component(component, props).to_s
         deliver(to: to, from: from, subject: subject, html: html)
       end
 

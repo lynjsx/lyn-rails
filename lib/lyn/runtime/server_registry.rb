@@ -22,7 +22,18 @@ module Lyn
         @auth_resolver = nil
       end
 
-      attr_accessor :guard, :auth_resolver
+      attr_writer :guard, :auth_resolver
+      # The project's Config: its rpc_guard / auth_resolver are read on every call, so one set after
+      # Lyn::Project.new (in an initializer, a test) still applies
+      attr_accessor :config
+
+      def guard
+        (@config && @config.rpc_guard) || @guard
+      end
+
+      def auth_resolver
+        (@config && @config.auth_resolver) || @auth_resolver
+      end
 
       def register(name, mod, fn_def)
         @entries[name.to_s] = Entry.new(name: name.to_s, mod: mod, fn_def: fn_def)
@@ -45,7 +56,7 @@ module Lyn
         else
           fn_name = payload["fn"].to_s
           args = payload["args"]
-          args = [] unless args.is_a?(Array)
+          args = [] unless args.is_a?(Array) || args.is_a?(Hash)
           result = invoke_one(fn_name, args, request: request, user: user)
           { "ok" => true, "result" => result }
         end
@@ -56,11 +67,13 @@ module Lyn
         raise RpcError.new("Unknown server function '#{fn_name}'", 404) unless entry
 
         current_user = user
-        current_user = @auth_resolver.call(request) if current_user.nil? && @auth_resolver
-        current_user = request.user if current_user.nil? && request.respond_to?(:user)
+        resolver = auth_resolver
+        current_user = resolver.call(request) if current_user.nil? && resolver
+        current_user = request.user if current_user.nil? && !resolver && request.respond_to?(:user)
 
         # Global RPC guard
-        if @guard && !@guard.call(fn_name, args, request, current_user)
+        rpc_guard = guard
+        if rpc_guard && !rpc_guard.call(fn_name, args, request, current_user)
           raise AuthError.new("Forbidden", 403)
         end
 
@@ -68,13 +81,24 @@ module Lyn
         call_with_params(entry.mod, entry.fn_def, args, request)
       end
 
-      # `auth` and `rate_limit` above a server function, endpoint or page (fn_def: anything with #name, #auth and
-      # #rate_limit). Raises AuthError (401 signed out, 403 lacking the ability) or RateLimitError.
+      # `auth`, `permission`, and `rate_limit` above a server function, endpoint or page.
+      # Raises AuthError (401 signed out, 403 lacking ability/permission) or RateLimitError.
       def authorize!(fn_def, user, request)
         if (auth = fn_def.auth)
           raise AuthError.new("Authentication required", 401) if user.nil?
           if auth.ability && !Lyn::Auth.allowed?(user, auth.ability)
             raise AuthError.new("Forbidden (#{auth.ability} required)", 403)
+          end
+        end
+        if fn_def.respond_to?(:permissions)
+          Array(fn_def.permissions).each do |perm|
+            next unless perm.enforce
+            if user.nil? && (!defined?(Lyn::Permissions) || !Lyn::Permissions.granted_override?)
+              raise AuthError.new("Authentication required", 401)
+            end
+            unless defined?(Lyn::Permissions) && Lyn::Permissions.allowed?(perm.key, user)
+              raise AuthError.new("Forbidden (permission '#{perm.key}' required)", 403)
+            end
           end
         end
         enforce_rate_limit!(fn_def.name.to_s, fn_def.rate_limit, request) if fn_def.respond_to?(:rate_limit) && fn_def.rate_limit
@@ -85,24 +109,107 @@ module Lyn
 
       def call_with_params(mod, fn_def, args, request)
         params = fn_def.params
+        if args.is_a?(Hash)
+          return call_with_named_args(mod, fn_def, args, request)
+        end
+
         req_count = params.count { |p| p.kind == :req }
         has_kw = params.any? { |p| p.kind == :keyreq || p.kind == :keyopt || p.kind == :keyrest }
+
+        max_pos = params.any? { |p| p.kind == :rest } ? nil : params.count { |p| p.kind == :req || p.kind == :opt }
 
         if !has_kw
           if args.length < req_count
             raise RpcError.new("#{fn_def.name}() expects at least #{req_count} argument(s), got #{args.length}", 400)
           end
+          check_positional_count!(fn_def, args.length, max_pos)
           mod.public_send(fn_def.name, *args)
         else
           # Support positional args plus trailing keyword hash
           if args.last.is_a?(Hash) && args.length > req_count
-            kw = args.last.transform_keys(&:to_sym)
+            kw = args.last.transform_keys(&:to_s)
+            check_keywords!(fn_def, kw.keys)
             pos = args[0...-1]
-            mod.public_send(fn_def.name, *pos, **kw)
+            check_positional_count!(fn_def, pos.length, max_pos)
+            mod.public_send(fn_def.name, *pos, **kw.transform_keys(&:to_sym))
           else
+            check_positional_count!(fn_def, args.length, max_pos)
             mod.public_send(fn_def.name, *args)
           end
         end
+      end
+
+      # A keyword the function doesn't declare is refused (400), not passed on: with **opts it would reach the
+      # function as data it never asked for, and otherwise it would raise ArgumentError (a 500)
+      def check_keywords!(fn_def, names)
+        return if fn_def.params.any? { |p| p.kind == :keyrest }
+        declared = fn_def.params.select { |p| p.kind == :keyreq || p.kind == :keyopt }.map(&:name)
+        unknown = names - declared
+        return if unknown.empty?
+        raise RpcError.new("#{fn_def.name}() has no argument '#{unknown.first}'", 400)
+      end
+
+      def check_positional_count!(fn_def, count, max)
+        return if max.nil? || count <= max
+        raise RpcError.new("#{fn_def.name}() takes at most #{max} argument(s), got #{count}", 400)
+      end
+
+      def call_with_named_args(mod, fn_def, args_hash, request)
+        str_args = args_hash.transform_keys(&:to_s)
+        unless fn_def.params.any? { |p| p.kind == :keyrest }
+          declared = fn_def.params.map(&:name)
+          unknown = str_args.keys - declared
+          raise RpcError.new("#{fn_def.name}() has no argument '#{unknown.first}'", 400) unless unknown.empty?
+        end
+        pos_entries = []
+        kw_args = {}
+        fn_def.params.each do |p|
+          val = if %w[request req].include?(p.name) && request
+                  request
+                elsif str_args.key?(p.name)
+                  str_args[p.name]
+                else
+                  :__missing__
+                end
+          case p.kind
+          when :req
+            raise RpcError.new("#{fn_def.name}() missing required argument '#{p.name}'", 400) if val == :__missing__
+            pos_entries << [p, val]
+          when :opt
+            pos_entries << [p, val]
+          when :keyreq
+            raise RpcError.new("#{fn_def.name}() missing required argument '#{p.name}'", 400) if val == :__missing__
+            kw_args[p.name.to_sym] = val
+          when :keyopt
+            kw_args[p.name.to_sym] = val unless val == :__missing__
+          end
+        end
+        last_present = pos_entries.rindex { |(p, v)| p.kind == :req || v != :__missing__ }
+        pos_args = if last_present
+                     pos_entries[0..last_present].map do |(p, v)|
+                       v == :__missing__ ? parse_default_val(p.default_code) : v
+                     end
+                   else
+                     []
+                   end
+        if kw_args.empty?
+          mod.public_send(fn_def.name, *pos_args)
+        else
+          mod.public_send(fn_def.name, *pos_args, **kw_args)
+        end
+      end
+
+      def parse_default_val(code)
+        s = code.to_s.strip
+        return nil if s.empty? || s == "nil"
+        return true if s == "true"
+        return false if s == "false"
+        return s.to_i if s.match?(/\A-?\d+\z/)
+        return s.to_f if s.match?(/\A-?\d+\.\d+\z/)
+        return s[1...-1] if (s.start_with?('"') && s.end_with?('"')) || (s.start_with?("'") && s.end_with?("'"))
+        return [] if s == "[]"
+        return {} if s == "{}"
+        nil
       end
 
       def enforce_rate_limit!(fn_name, rl, request)

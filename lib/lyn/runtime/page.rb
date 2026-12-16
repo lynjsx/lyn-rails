@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "raw_html"
+require_relative "../http/response"
 
 module Lyn
   module Runtime
@@ -36,7 +37,13 @@ module Lyn
           state[:status] = code.to_i
         end
 
-        def redirect(url, status: 302)
+        # Redirects the page being rendered. As Response.redirect, a URL off this site raises ArgumentError unless
+        # allow_external: true; nil or "" is ignored (no redirect to nowhere).
+        def redirect(url, status: 302, allow_external: false)
+          return nil if url.nil? || url.to_s.strip.empty?
+          unless allow_external || ::Lyn::Http::Response.local_url?(url.to_s)
+            raise ArgumentError, "Page.redirect to an external URL #{url.to_s[0, 80].inspect}: pass allow_external: true if meant"
+          end
           state[:redirect] = url.to_s
           state[:status] = status.to_i
           nil

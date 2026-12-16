@@ -59,8 +59,18 @@ module Lyn
       def safe_path(key)
         clean = key.to_s.gsub("\\", "/").sub(%r{\A/+}, "")
         raise ArgumentError, "Path traversal not allowed" if clean.split("/").include?("..")
+        raise ArgumentError, "Storage key contains a NUL byte" if clean.include?("\0")
         full = File.expand_path(File.join(@root, clean))
         raise ArgumentError, "Path escapes storage root" unless full == @root || full.start_with?("#{@root}/")
+        # A symlink inside the root (made by someone else, or an old deploy) must not lead out of it: the deepest
+        # part of the path that exists has to resolve inside the root too
+        existing = full
+        existing = File.dirname(existing) until File.exist?(existing) || existing == @root
+        real_root = File.realpath(@root)
+        real = File.realpath(existing)
+        unless real == real_root || real.start_with?("#{real_root}/")
+          raise ArgumentError, "Path escapes storage root through a symlink"
+        end
         full
       end
     end
@@ -69,7 +79,8 @@ module Lyn
     class S3Disk
       attr_reader :bucket, :region, :endpoint
 
-      def initialize(bucket:, access_key:, secret_key:, region: "auto", endpoint: nil)
+      def initialize(bucket:, access_key:, secret_key:, region: "auto", endpoint: nil, timeout: 30)
+        @timeout = timeout
         @bucket = bucket.to_s
         @access_key = access_key.to_s
         @secret_key = secret_key.to_s
@@ -106,14 +117,14 @@ module Lyn
         req = Net::HTTP::Put.new(uri)
         req["Content-Type"] = content_type
         req.body = bytes
-        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") { |h| h.request(req) }
+        res = http(uri) { |h| h.request(req) }
         raise "S3 PUT failed (HTTP #{res.code}): #{res.body}" unless res.is_a?(Net::HTTPSuccess)
         key.to_s
       end
 
       def get(key)
         uri = URI.parse(signed_url(key, method: "GET", expires: 300))
-        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") { |h| h.get(uri) }
+        res = http(uri) { |h| h.get(uri) }
         return nil if res.code.to_i == 404
         raise "S3 GET failed (HTTP #{res.code})" unless res.is_a?(Net::HTTPSuccess)
         res.body
@@ -122,7 +133,7 @@ module Lyn
       def delete(key)
         uri = URI.parse(signed_url(key, method: "DELETE", expires: 300))
         req = Net::HTTP::Delete.new(uri)
-        res = Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https") { |h| h.request(req) }
+        res = http(uri) { |h| h.request(req) }
         res.is_a?(Net::HTTPSuccess) || res.code.to_i == 404
       end
 
@@ -135,8 +146,17 @@ module Lyn
         OpenSSL::HMAC.digest("SHA256", k_service, "aws4_request")
       end
 
+      # Each segment percent-encoded (so ? and # stay in the key), and no "." or ".." segment: S3-compatible
+      # servers with path-style URLs (MinIO) would resolve them into another bucket
       def encode_key(key)
-        key.to_s.sub(%r{\A/+}, "").split("/").map { |s| uri_encode(s) }.join("/")
+        segs = key.to_s.sub(%r{\A/+}, "").split("/")
+        raise ArgumentError, "Storage key may not contain . or .. segments" if segs.any? { |seg| seg == "." || seg == ".." }
+        segs.map { |seg| uri_encode(seg) }.join("/")
+      end
+
+      def http(uri, &block)
+        Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: @timeout,
+                                            read_timeout: @timeout, write_timeout: @timeout, &block)
       end
 
       def uri_encode(str)

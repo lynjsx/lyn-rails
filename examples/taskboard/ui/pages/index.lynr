@@ -40,6 +40,7 @@ def Index
 
   visible = tasks.select { |t| filter == "all" || t["priority"] == filter }
   open_count = tasks.count { |t| t["column"] != "done" }
+  can_manage_board = isAllowed("board.manage")
 
   Page.title("Ruby TaskBoard (#{open_count} open)")
 
@@ -136,6 +137,20 @@ def Index
             }}
           </div>
         }}
+      </section>
+
+      <section class="toolbar" style="margin-top: 18px;">
+        <div class="form-row">
+          <BoardAnalyticsChip permission="analytics.view" open_count={open_count} total_count={tasks.length} />
+          <div permission="tasks.delete">
+            <span class="ok">Bulk Delete Enabled</span>
+          </div>
+          {is_allowed("tasks.export") ? <a class="pill" href="/_lyn/admin#tasks">Export / Import in Admin</a> : nil}
+          {can_manage_board ? <span class="pill">Board Manager</span> : nil}
+        </div>
+        <div class="form-row">
+          <a href="/_lyn/admin" data-reload>Lyn Admin Console</a>
+        </div>
       </section>
     </div>
   )

@@ -24,7 +24,11 @@ module Lyn
         { label: "z_index_release", kind: 3, detail: "z_index_release(:modal, val)", documentation: "Release allocated z-index value" },
         { label: "validate", kind: 3, detail: "validate(data, rules)", documentation: "Validate params and return clean hash (HTTP 422 on error)" },
         { label: "route", kind: 14, detail: 'route "/path", method: "GET"', documentation: "Attach explicit HTTP route to a component or endpoint" },
-        { label: "auth", kind: 14, detail: "auth :ability", documentation: "Require authentication / ability on endpoint or server RPC" }
+        { label: "auth", kind: 14, detail: "auth :ability", documentation: "Require authentication / ability on endpoint or server RPC" },
+        { label: "admin", kind: 14, detail: 'admin group: "Users", type: Lyn::Admin::TABLE', documentation: "Expose endpoint or RPC in the built-in /_lyn/admin console" },
+        { label: "permission", kind: 14, detail: 'permission "tasks.delete", label: "Delete Tasks"', documentation: "Declare and enforce a granular Permission Object on a component, endpoint, or RPC" },
+        { label: "is_allowed", kind: 3, detail: 'is_allowed("tasks.create")', documentation: "Check if the current user holds the granular Permission Object (SSR & browser JS)" },
+        { label: "isAllowed", kind: 3, detail: 'isAllowed("tasks.create")', documentation: "CamelCase alias for is_allowed(): checks granular Permission Object (SSR & browser JS)" }
       ].freeze
 
       def initialize(input: $stdin, output: $stdout)

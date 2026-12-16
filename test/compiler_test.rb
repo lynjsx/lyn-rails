@@ -162,4 +162,55 @@ class CompilerTest < Minitest::Test
     refute_includes html, "&amp;amp;"
     assert_includes html, "puts &quot;hi&quot;"
   end
+
+  def test_multi_param_local_handler_lambdas_preserve_all_parameters
+    src = <<~'LYNR'
+      def MultiParamDemo
+        emp = state(0)
+        dept = state(1)
+        day = state(0)
+        open_modal = ->(emp_id, dept_id, day_idx) do
+          emp = emp_id
+          dept = dept_id
+          day = day_idx
+        end
+        decide = lambda { |loan_id, decision| emp = loan_id; dept = decision }
+        return (
+          <div>
+            <button type="button" onClick={-> { open_modal.call(7, 3, 2) }}>Add</button>
+            <button type="button" onClick={-> { decide.call(9, 1) }}>Approve</button>
+            <span>{emp}:{dept}:{day}</span>
+          </div>
+        )
+      end
+    LYNR
+
+    cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "multi_param_demo.lynr")
+    assert_includes cf.js_code, "(s, p, emp_id, dept_id, day_idx) =>"
+    assert_includes cf.js_code, "(s, p, loan_id, decision) =>"
+    assert_valid_js(cf.js_code)
+  end
+
+  def test_block_loop_var_named_p_or_s_does_not_shadow_handler_params
+    src = <<~'LYNR'
+      def ShadowSafeDemo
+        items = state([{ "id" => 10, "name" => "Sencha" }, { "id" => 20, "name" => "Matcha" }])
+        picked = state(0)
+        pick = ->(p, extra) { picked = p + extra }
+        return (
+          <div>
+            {items.map { |p|
+              <button key={p["id"]} type="button" onClick={-> { pick.call(p["id"], 5) }}>{p["name"]}</button>
+            }}
+            <span>{picked}</span>
+          </div>
+        )
+      end
+    LYNR
+
+    cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "shadow_safe_demo.lynr")
+    assert_includes cf.js_code, "(__lv_p) =>"
+    assert_includes cf.js_code, "(s, p, __hp_p, extra) =>"
+    assert_valid_js(cf.js_code)
+  end
 end

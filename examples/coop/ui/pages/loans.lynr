@@ -1,0 +1,327 @@
+def fetch_loans
+  CoopStore.loans_payload
+end
+
+def apply_loan_rpc(product_code, principal, term_months, purpose, co_maker_ids)
+  CoopStore.apply_loan(
+    product_code: product_code,
+    principal: principal.to_f,
+    term_months: term_months.to_i,
+    purpose: purpose,
+    co_maker_ids: co_maker_ids
+  )
+end
+
+def repay_loan_rpc(loan_id)
+  CoopStore.repay_installment(loan_id.to_i)
+end
+
+def fmt_loan_php(val)
+  raw_str = format("%.2f", val.to_f)
+  parts = raw_str.split(".")
+  whole = parts[0]
+  frac = parts[1]
+  neg = whole.start_with?("-")
+  digits = neg ? whole.slice(1, whole.length) : whole
+  len = digits.length
+  grouped = (0...len).map { |idx|
+    ch = digits.slice(idx, 1)
+    rem = len - idx
+    idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
+  }.join
+  neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
+end
+
+def Loans
+  Page.title("Loans & Calculator — BayaniCoop")
+
+  data = live("coop", fetch_loans())
+  member = context("coop_member", CoopStore.active_member)
+  pending_approvals = context("coop_pending", CoopStore.pending_approvals_count)
+
+  tab = state("apply")
+  product_code = state("MPL")
+  principal_str = state("25000")
+  term_str = state("12")
+  purpose = state("")
+  selected_comakers = state([])
+  expanded_loan_id = state(0)
+  busy = state(false)
+  msg = state("")
+  err_msg = state("")
+
+  cur_product = data["products"].find { |prod| prod["code"] == product_code } || data["products"][0]
+  p_num = principal_str.to_f > 0 ? principal_str.to_f : 0.0
+  t_num = term_str.to_i > 0 ? term_str.to_i : 1
+  total_interest = (p_num * (cur_product["annual_rate"].to_f / 100.0) * (t_num.to_f / 12.0)).round(2)
+  total_payable = (p_num + total_interest).round(2)
+  monthly_payment = (total_payable / t_num.to_f).round(2)
+  processing_fee = (p_num * (cur_product["fee_pct"].to_f / 100.0)).round(2)
+  net_proceeds = (p_num - processing_fee).round(2)
+
+  toggle_comaker = ->(peer_id) do
+    if selected_comakers.include?(peer_id)
+      selected_comakers = selected_comakers.reject { |cid| cid == peer_id }
+    else
+      selected_comakers = selected_comakers + [peer_id]
+    end
+  end
+
+  submit_loan = ->(e) do
+    e.preventDefault()
+    busy = true
+    msg = ""
+    err_msg = ""
+    begin
+      res = apply_loan_rpc(product_code, principal_str, term_str, purpose, selected_comakers)
+      data = res
+      member = res["member"]
+      pending_approvals = res["pending_approvals"]
+      purpose = ""
+      selected_comakers = []
+      msg = "Loan application #{res['created_loan_number']} submitted and routed to Officer Approvals."
+      tab = "myloans"
+    rescue => ex
+      err_msg = ex.message
+    end
+    busy = false
+  end
+
+  pay_next = ->(loan_id) do
+    busy = true
+    msg = ""
+    err_msg = ""
+    begin
+      res = repay_loan_rpc(loan_id)
+      data = res
+      member = res["member"]
+      msg = "Installment payment deducted from Regular Savings."
+    rescue => ex
+      err_msg = ex.message
+    end
+    busy = false
+  end
+
+  return (
+    <div class="stack">
+      <div class="page-head">
+        <div>
+          <h1>Loans &amp; Amortization Calculator</h1>
+          <p class="card-sub">Preview live installments, nominate co-makers, apply, and track active loans</p>
+        </div>
+        <a href="/approvals" class="btn btn-sm">Officer Approvals ({pending_approvals})</a>
+      </div>
+
+      {msg != "" ? <div class="alert alert-success">{msg}</div> : nil}
+      {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+
+      <div class="tabs">
+        <button type="button" class={tab == "apply" ? "tab-btn active" : "tab-btn"} onClick={-> { tab = "apply" }}>
+          Loan Calculator &amp; Application
+        </button>
+        <button type="button" class={tab == "myloans" ? "tab-btn active" : "tab-btn"} onClick={-> { tab = "myloans" }}>
+          Active Loans &amp; Applications ({data["my_loans"].length})
+        </button>
+      </div>
+
+      {tab == "apply" ? (
+        <div class="grid grid-2">
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">New Loan Application</h2>
+                <div class="card-sub">Select loan facility, terms, and co-makers</div>
+              </div>
+            </div>
+
+            <form class="form-grid" onSubmit={submit_loan}>
+              <div class="field full">
+                <label for="ln-prod">Loan Product</label>
+                <select id="ln-prod" value={product_code} onChange={->(e) { product_code = e.target.value }}>
+                  {data["products"].map { |prod|
+                    <option key={prod["code"]} value={prod["code"]}>
+                      {prod["name"]} ({prod["annual_rate"]}% p.a. · Fee {prod["fee_pct"]}%)
+                    </option>
+                  }}
+                </select>
+              </div>
+
+              <div class="field full">
+                <div class="alert alert-info">
+                  <strong>{cur_product["code"]} Terms:</strong> {fmt_loan_php(cur_product["min_amount"])}–{fmt_loan_php(cur_product["max_amount"])} · {cur_product["min_term"]}–{cur_product["max_term"]} mos · Requires {cur_product["required_comakers"]} co-maker(s)
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="ln-amt">Principal Amount (PHP)</label>
+                <input id="ln-amt" type="number" min="3000" step="500" value={principal_str} onInput={->(e) { principal_str = e.target.value }} required />
+              </div>
+
+              <div class="field">
+                <label for="ln-term">Repayment Term (Months)</label>
+                <input id="ln-term" type="number" min="3" max="36" value={term_str} onInput={->(e) { term_str = e.target.value }} required />
+              </div>
+
+              <div class="field full">
+                <label for="ln-purpose">Loan Purpose</label>
+                <input id="ln-purpose" type="text" value={purpose} onInput={->(e) { purpose = e.target.value }} placeholder="e.g. Home repair, tuition, clinic bills, livelihood" required />
+              </div>
+
+              <div class="field full">
+                <span class="label">Co-Maker Picker ({selected_comakers.length} selected)</span>
+                <div class="row-actions" style="margin-top: 4px;">
+                  {data["peers"].map { |peer|
+                    <button
+                      key={peer["id"]}
+                      type="button"
+                      class={selected_comakers.include?(peer["id"]) ? "btn btn-primary btn-sm" : "btn btn-sm"}
+                      onClick={-> { toggle_comaker.call(peer["id"]) }}
+                    >
+                      {selected_comakers.include?(peer["id"]) ? (
+                        <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5" /></svg>
+                      ) : (
+                        <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14" /><path d="M5 12h14" /></svg>
+                      )}
+                      <span>{peer["name"]} ({peer["member_code"]})</span>
+                    </button>
+                  }}
+                </div>
+              </div>
+
+              <div class="field full">
+                <button type="submit" class="btn btn-primary" disabled={busy}>
+                  {busy ? "Submitting..." : "Submit Loan Application"}
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Amortization Preview</h2>
+                <div class="card-sub">Recomputes reactively as you adjust amount, product, or term</div>
+              </div>
+            </div>
+
+            <div class="stack">
+              <div class="grid grid-2">
+                <div class="card-alt">
+                  <span class="stat-label">Monthly Installment</span>
+                  <div class="stat-value">{fmt_loan_php(monthly_payment)}</div>
+                  <span class="stat-note">for {t_num} month(s)</span>
+                </div>
+                <div class="card-alt">
+                  <span class="stat-label">Net Cash Proceeds</span>
+                  <div class="stat-value">{fmt_loan_php(net_proceeds)}</div>
+                  <span class="stat-note">After {fmt_loan_php(processing_fee)} fee</span>
+                </div>
+              </div>
+
+              <div class="table-wrap">
+                <table>
+                  <tbody>
+                    <tr>
+                      <td>Principal Borrowed</td>
+                      <td class="num">{fmt_loan_php(p_num)}</td>
+                    </tr>
+                    <tr>
+                      <td>Total Interest ({cur_product["annual_rate"]}% p.a.)</td>
+                      <td class="num">{fmt_loan_php(total_interest)}</td>
+                    </tr>
+                    <tr>
+                      <td>Processing Fee ({cur_product["fee_pct"]}%)</td>
+                      <td class="num">{fmt_loan_php(processing_fee)}</td>
+                    </tr>
+                    <tr>
+                      <td><strong>Total Payable</strong></td>
+                      <td class="num"><strong>{fmt_loan_php(total_payable)}</strong></td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        </div>
+      ) : (
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">My Loans &amp; Repayment Schedules</h2>
+              <div class="card-sub">Active, pending, and completed cooperative loans for {data["member"]["name"]}</div>
+            </div>
+          </div>
+
+          {data["my_loans"].empty? ? (
+            <div class="empty-state">No loan records for {data["member"]["name"]}. Use the Loan Calculator tab to apply.</div>
+          ) : (
+            <div class="stack">
+              {data["my_loans"].map { |loan|
+                <div key={loan["id"]} class="card-alt">
+                  <div class="card-header" style="margin-bottom: 10px;">
+                    <div>
+                      <strong class="mono">{loan["loan_number"]}</strong> · <strong>{loan["product_name"]}</strong>
+                      <div class="card-sub">{loan["purpose"]} · Applied {loan["created_at"]}</div>
+                    </div>
+                    <div class="row-actions">
+                      <span class={loan["status"] == "active" || loan["status"] == "paid" ? "badge badge-success" : (loan["status"] == "declined" ? "badge badge-danger" : "badge badge-warning")}>
+                        {loan["status"].upcase}
+                      </span>
+                      <button
+                        type="button"
+                        class="btn btn-sm"
+                        onClick={-> { expanded_loan_id = expanded_loan_id == loan["id"] ? 0 : loan["id"] }}
+                      >
+                        {expanded_loan_id == loan["id"] ? "Hide Schedule" : "View Schedule"}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="grid grid-4" style="margin-bottom: 10px;">
+                    <div><span class="card-sub">Principal</span><div><strong>{fmt_loan_php(loan["principal"])}</strong></div></div>
+                    <div><span class="card-sub">Monthly Due</span><div><strong>{fmt_loan_php(loan["monthly_payment"])}</strong></div></div>
+                    <div><span class="card-sub">Remaining</span><div><strong>{fmt_loan_php(loan["remaining_balance"])}</strong></div></div>
+                    <div><span class="card-sub">Co-Makers</span><div><strong>{loan["co_maker_names"] != "" ? loan["co_maker_names"] : "None"}</strong></div></div>
+                  </div>
+
+                  {loan["status"] == "active" ? (
+                    <div class="row-actions">
+                      <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={-> { pay_next.call(loan["id"]) }}>
+                        Pay Next Installment ({fmt_loan_php(loan["monthly_payment"])})
+                      </button>
+                    </div>
+                  ) : nil}
+
+                  {expanded_loan_id == loan["id"] ? (
+                    <div class="table-wrap" style="margin-top: 12px;">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>#</th>
+                            <th>Due Date</th>
+                            <th class="num">Installment</th>
+                            <th>Status</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {loan["schedule"].map { |inst|
+                            <tr key={inst["installment"]}>
+                              <td>{inst["installment"]}</td>
+                              <td class="mono">{inst["due_date"]}</td>
+                              <td class="num">{fmt_loan_php(inst["amount"])}</td>
+                              <td><span class={inst["paid"] ? "badge badge-success" : "badge badge-warning"}>{inst["paid"] ? "Paid" : "Scheduled"}</span></td>
+                            </tr>
+                          }}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : nil}
+                </div>
+              }}
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  )
+end

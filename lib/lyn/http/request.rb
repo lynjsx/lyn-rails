@@ -5,6 +5,7 @@ require "uri"
 require "ipaddr"
 require_relative "uploaded_file"
 require_relative "../config"
+require_relative "../errors"
 
 module Lyn
   module Http
@@ -44,14 +45,18 @@ module Lyn
         @body_too_large
       end
 
-      def self.build(method: "GET", path: "/", headers: {}, body: "", query: nil)
+      def self.build(method: "GET", path: "/", headers: {}, body: "", query: nil, remote_addr: "127.0.0.1")
         p_path, q = path.to_s.split("?", 2)
-        qs = query || q || ""
+        qs = if query.is_a?(Hash)
+               URI.encode_www_form(query)
+             else
+               query || q || ""
+             end
         env = {
           "REQUEST_METHOD" => method.to_s.upcase,
           "PATH_INFO" => p_path.empty? ? "/" : p_path,
           "QUERY_STRING" => qs,
-          "REMOTE_ADDR" => "127.0.0.1",
+          "REMOTE_ADDR" => remote_addr.to_s,
           "rack.input" => StringIO.new(body.to_s)
         }
         headers.each do |k, v|
@@ -172,10 +177,16 @@ module Lyn
         end
       end
 
+      # JSON nested deeper than this is refused (parsed as nil): deep nesting costs stack and time, and no form
+      # or RPC call needs it
+      MAX_JSON_DEPTH = 64
+      # A multipart body with more parts than this is refused (413): each part costs a hash entry and a string
+      MAX_MULTIPART_PARTS = 256
+
       def json
         return @json if defined?(@json)
-        @json = @raw_body.empty? ? nil : JSON.parse(@raw_body)
-      rescue JSON::ParserError
+        @json = @raw_body.empty? ? nil : JSON.parse(@raw_body, max_nesting: MAX_JSON_DEPTH)
+      rescue JSON::ParserError, JSON::NestingError
         @json = nil
       end
 
@@ -245,7 +256,10 @@ module Lyn
         delim = "--#{boundary}".b
         body = @raw_body.b
 
-        parts = body.split(delim)
+        parts = body.split(delim, MAX_MULTIPART_PARTS + 3)
+        if parts.length > MAX_MULTIPART_PARTS + 2
+          raise Lyn::RpcError.new("Too many multipart parts (max #{MAX_MULTIPART_PARTS})", 413)
+        end
         parts.each do |part|
           next if part.empty? || part == "--" || part.start_with?("--\r\n", "--\n")
           part = part.sub(/\A\r?\n/, "")

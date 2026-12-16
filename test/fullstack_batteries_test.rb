@@ -57,6 +57,7 @@ class FullstackBatteriesTest < Minitest::Test
       model_cls = Class.new(Lyn::Db::Model) do
         table_name "tasks"
         live_channel "tasks"
+        fillable :title, :col, :priority
       end
 
       before_cursor = Lyn::Runtime::LiveHub.cursor
