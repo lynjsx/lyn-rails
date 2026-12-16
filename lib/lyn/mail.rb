@@ -156,7 +156,7 @@ module Lyn
       end
 
       def deliver_component(project:, component:, props: {}, to:, subject:, from: nil)
-        html, _ctx = project.render_fragment(component, props)
+        html = project.render_component(component, props).to_s
         deliver(to: to, from: from, subject: subject, html: html)
       end
 

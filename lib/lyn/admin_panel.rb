@@ -552,7 +552,7 @@ module Lyn
         next if request_param_name?(name)
 
         override = field_overrides[name] || {}
-        optional = %i[opt keyopt].include?(kind)
+        optional = %i[opt key keyopt].include?(kind)
         ruby_type = infer_ruby_type_from_override(override)
         is_upload = upload_param_name?(name) || override["type"].to_s.downcase == "file"
         input = override["type"] ? override["type"].to_s.strip.downcase : (is_upload ? "file" : infer_input_type(name, ruby_type))
@@ -837,7 +837,7 @@ module Lyn
           pos << val unless val == :__missing__
         when :keyreq
           kw[sym_name] = (val == :__missing__ ? nil : val)
-        when :keyopt
+        when :key, :keyopt
           kw[sym_name] = val unless val == :__missing__
         end
       end
