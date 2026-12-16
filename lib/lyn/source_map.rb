@@ -54,6 +54,16 @@ module Lyn
         src ? "#{m[1]}:#{src}#{m[3]}" : frame
       end
 
+      # The method a backtrace frame is in, in either Ruby's format: "drift.lynr:2:in 'Object#first_fn'" (3.4+,
+      # with the owner) and "drift.lynr:2:in `first_fn'" (before 3.4), "block in" / "rescue in" prefixes
+      # dropped. nil for a frame with no label.
+      def frame_method(frame)
+        label = frame.to_s[/:in [`'](.*)'\z/m, 1]
+        return nil if label.nil? || label.empty?
+        label = label.sub(/\A(?:(?:block|rescue|ensure)(?: \(\d+ levels\))? in )+/, "")
+        label.split(/[.#]/).last
+      end
+
       # Maps a backtrace that has not been mapped yet (prefer remap!, which never maps twice).
       def remap_backtrace(backtrace)
         backtrace&.map { |f| remap_frame(f) }
