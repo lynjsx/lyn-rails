@@ -332,15 +332,19 @@ module Lyn
         # 6. Custom JSON / multipart endpoints (`route "/api/..."`)
         if (hit = @project.match_endpoint(req.method, path))
           return handle_endpoint(hit[0], hit[1], req)
+        elsif req.method == "HEAD" && (hit = @project.match_endpoint("GET", path))
+          r = handle_endpoint(hit[0], hit[1], req)
+          return Response.new("", status: r.status, headers: r.headers)
         end
 
         # 7. File-based & annotated `.lynr` Pages
-        if req.method == "GET"
+        if req.method == "GET" || req.method == "HEAD"
           if (hit = @project.match_page(path))
-            return handle_page(hit[0], hit[1], req)
+            r = handle_page(hit[0], hit[1], req)
+            return req.method == "HEAD" ? Response.new("", status: r.status, headers: r.headers) : r
           elsif @project.not_found_route
             res = @project.render_page_route(@project.not_found_route, request_path: path)
-            return Response.html(res[:html], status: 404)
+            return req.method == "HEAD" ? Response.new("", status: 404, headers: { "content-type" => "text/html; charset=utf-8" }) : Response.html(res[:html], status: 404)
           end
         end
 
