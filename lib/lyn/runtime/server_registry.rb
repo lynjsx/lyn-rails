@@ -22,7 +22,18 @@ module Lyn
         @auth_resolver = nil
       end
 
-      attr_accessor :guard, :auth_resolver
+      attr_writer :guard, :auth_resolver
+      # The project's Config: its rpc_guard / auth_resolver are read on every call, so one set after
+      # Lyn::Project.new (in an initializer, a test) still applies
+      attr_accessor :config
+
+      def guard
+        (@config && @config.rpc_guard) || @guard
+      end
+
+      def auth_resolver
+        (@config && @config.auth_resolver) || @auth_resolver
+      end
 
       def register(name, mod, fn_def)
         @entries[name.to_s] = Entry.new(name: name.to_s, mod: mod, fn_def: fn_def)
@@ -56,11 +67,13 @@ module Lyn
         raise RpcError.new("Unknown server function '#{fn_name}'", 404) unless entry
 
         current_user = user
-        current_user = @auth_resolver.call(request) if current_user.nil? && @auth_resolver
-        current_user = request.user if current_user.nil? && request.respond_to?(:user)
+        resolver = auth_resolver
+        current_user = resolver.call(request) if current_user.nil? && resolver
+        current_user = request.user if current_user.nil? && !resolver && request.respond_to?(:user)
 
         # Global RPC guard
-        if @guard && !@guard.call(fn_name, args, request, current_user)
+        rpc_guard = guard
+        if rpc_guard && !rpc_guard.call(fn_name, args, request, current_user)
           raise AuthError.new("Forbidden", 403)
         end
 
@@ -103,25 +116,51 @@ module Lyn
         req_count = params.count { |p| p.kind == :req }
         has_kw = params.any? { |p| p.kind == :keyreq || p.kind == :keyopt || p.kind == :keyrest }
 
+        max_pos = params.any? { |p| p.kind == :rest } ? nil : params.count { |p| p.kind == :req || p.kind == :opt }
+
         if !has_kw
           if args.length < req_count
             raise RpcError.new("#{fn_def.name}() expects at least #{req_count} argument(s), got #{args.length}", 400)
           end
+          check_positional_count!(fn_def, args.length, max_pos)
           mod.public_send(fn_def.name, *args)
         else
           # Support positional args plus trailing keyword hash
           if args.last.is_a?(Hash) && args.length > req_count
-            kw = args.last.transform_keys(&:to_sym)
+            kw = args.last.transform_keys(&:to_s)
+            check_keywords!(fn_def, kw.keys)
             pos = args[0...-1]
-            mod.public_send(fn_def.name, *pos, **kw)
+            check_positional_count!(fn_def, pos.length, max_pos)
+            mod.public_send(fn_def.name, *pos, **kw.transform_keys(&:to_sym))
           else
+            check_positional_count!(fn_def, args.length, max_pos)
             mod.public_send(fn_def.name, *args)
           end
         end
       end
 
+      # A keyword the function doesn't declare is refused (400), not passed on: with **opts it would reach the
+      # function as data it never asked for, and otherwise it would raise ArgumentError (a 500)
+      def check_keywords!(fn_def, names)
+        return if fn_def.params.any? { |p| p.kind == :keyrest }
+        declared = fn_def.params.select { |p| p.kind == :keyreq || p.kind == :keyopt }.map(&:name)
+        unknown = names - declared
+        return if unknown.empty?
+        raise RpcError.new("#{fn_def.name}() has no argument '#{unknown.first}'", 400)
+      end
+
+      def check_positional_count!(fn_def, count, max)
+        return if max.nil? || count <= max
+        raise RpcError.new("#{fn_def.name}() takes at most #{max} argument(s), got #{count}", 400)
+      end
+
       def call_with_named_args(mod, fn_def, args_hash, request)
         str_args = args_hash.transform_keys(&:to_s)
+        unless fn_def.params.any? { |p| p.kind == :keyrest }
+          declared = fn_def.params.map(&:name)
+          unknown = str_args.keys - declared
+          raise RpcError.new("#{fn_def.name}() has no argument '#{unknown.first}'", 400) unless unknown.empty?
+        end
         pos_entries = []
         kw_args = {}
         fn_def.params.each do |p|

@@ -9,7 +9,8 @@ module Lyn
                   :hot_reload, :studio, :studio_path, :admin, :admin_path,
                   :csrf_verifier, :auth_resolver, :rpc_guard,
                   :studio_hosts, :allowed_origins, :trusted_proxies, :max_body_bytes, :login_path,
-                  :security_headers, :error_logger, :service_secret, :require_service_signature
+                  :security_headers, :error_logger, :require_service_signature, :max_json_bytes, :hsts
+    attr_writer :service_secret
 
     # Peers whose X-Forwarded-For is believed: loopback and private networks (a reverse proxy on the same host or LAN)
     DEFAULT_TRUSTED_PROXIES = %w[127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7].freeze
@@ -17,7 +18,8 @@ module Lyn
     DEFAULT_SECURITY_HEADERS = {
       "x-content-type-options" => "nosniff",
       "x-frame-options" => "SAMEORIGIN",
-      "referrer-policy" => "strict-origin-when-cross-origin"
+      "referrer-policy" => "strict-origin-when-cross-origin",
+      "cross-origin-opener-policy" => "same-origin"
     }.freeze
 
     def initialize(root: Dir.pwd)
@@ -42,20 +44,33 @@ module Lyn
       @studio_hosts = []          # extra Host names Studio answers to, besides localhost / 127.0.0.1 / [::1]
       @allowed_origins = []       # origins (https://app.example.com) allowed to send unsafe cross-site requests
       @trusted_proxies = DEFAULT_TRUSTED_PROXIES.dup
-      @max_body_bytes = 16 * 1024 * 1024
+      @max_body_bytes = 10 * 1024 * 1024  # any request body (uploads)
+      @max_json_bytes = 1024 * 1024       # JSON bodies and RPC calls
+      @hsts = nil                         # e.g. "max-age=31536000; includeSubDomains": sent on HTTPS requests only
       @login_path = nil           # where pages guarded by `auth` send signed-out visitors (401 page when nil)
       @security_headers = DEFAULT_SECURITY_HEADERS.dup
       @error_logger = lambda do |err, req|
         frames = Lyn::SourceMap.app_frames(err).map { |f| "    #{f}" }
         warn(["[lyn-rails] #{req&.method} #{req&.path}: #{err.class}: #{err.message}", *frames].join("\n"))
       end
-      @service_secret = ENV["LYN_SERVICE_SECRET"]
+      @service_secret = nil
       @require_service_signature = false
     end
 
-    # Whether error details may be shown to the client (hot-reload / development only).
+    # config.service_secret, else LYN_SERVICE_SECRET as it is now: read when used, so a secret that bootstrap.rb
+    # loads from .env still counts
+    def service_secret
+      @service_secret.to_s.empty? ? ENV["LYN_SERVICE_SECRET"] : @service_secret
+    end
+
+    # Whether error details may be shown to the client: hot-reload / development only, never in production
     def debug?
-      !!@hot_reload
+      !!@hot_reload && !Lyn::Config.production?
+    end
+
+    # LYN_ENV / APP_ENV / RAILS_ENV / RACK_ENV says production
+    def self.production?
+      %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].any? { |k| ENV[k].to_s.downcase == "production" }
     end
 
     def self.load_file(path)
@@ -96,7 +111,9 @@ module Lyn
       File.expand_path(@public_dir, @root)
     end
 
+    # Studio shows paths, routes and ENV and can publish Live events: never in production, whatever is set
     def studio_enabled?
+      return false if Lyn::Config.production?
       @studio.nil? ? !!@hot_reload : !!@studio
     end
 

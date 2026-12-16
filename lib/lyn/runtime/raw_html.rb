@@ -9,22 +9,43 @@ module Lyn
       ].freeze
 
       # Attributes holding a URL, and the schemes they may use (as Lyn PHP's Html::safeUrl and runtime/lyn.js)
-      URL_ATTRS = %w[href xlink:href src action formaction poster cite].freeze
+      URL_ATTRS = %w[href xlink:href src action formaction poster cite srcset].freeze
       SAFE_SCHEMES = %w[http https mailto tel sms blob].freeze
+      # Attributes that load an image, where data:image/... is an image and nothing more. On href, action and the
+      # rest a data: URL is a document of its own, so it is refused there.
+      IMAGE_ATTRS = %w[src poster srcset].freeze
 
       attr_reader :html
 
       # url, or about:blank when its scheme could run script on the page (javascript:, vbscript:) or open a page
       # of its own (data:text/html). The scheme is read as a browser reads it: after leading spaces and control
       # characters, with tabs and newlines inside it ignored. Relative URLs are kept.
-      def self.safe_url(url)
+      def self.safe_url(url, image: true)
         str = url.to_s
         bare = str.sub(/\A[\x00-\x20]+/, "").delete("\t\n\r")
         m = /\A([a-z][a-z0-9+.\-]*):/i.match(bare)
         return str unless m
         scheme = m[1].downcase
-        return str if SAFE_SCHEMES.include?(scheme) || (scheme == "data" && bare.match?(%r{\Adata:image/}i))
+        return str if SAFE_SCHEMES.include?(scheme)
+        return str if image && scheme == "data" && bare.match?(%r{\Adata:image/(?!svg)[a-z0-9.+\-]+[;,]}i)
         "about:blank"
+      end
+
+      # srcset is a list of "url [descriptor]" candidates: each URL is checked as an image URL
+      def self.safe_srcset(value)
+        value.to_s.split(/,(?=\s)|,\z/).map do |cand|
+          lead = cand[/\A\s*/]
+          url, rest = cand.strip.split(/\s+/, 2)
+          next cand if url.nil?
+          "#{lead}#{safe_url(url)}#{rest ? " #{rest}" : ''}"
+        end.join(",")
+      end
+
+      # on* handlers and srcdoc are HTML/script, not data: they are never filled from an expression (an event
+      # handler is onClick={-> { ... }}, compiled to a listener)
+      def self.script_attr?(name)
+        lower = name.to_s.downcase
+        lower.start_with?("on") || lower == "srcdoc"
       end
 
       # A ; { or } in a style value stays part of it ("red;position:fixed" can't add a declaration)
@@ -49,7 +70,9 @@ module Lyn
       end
 
       def self.escape(str)
-        str.to_s
+        str = str.to_s
+        str = str.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD") unless str.valid_encoding?
+        str
            .gsub("&", "&amp;")
            .gsub("<", "&lt;")
            .gsub(">", "&gt;")
@@ -91,10 +114,15 @@ module Lyn
           return css.empty? ? "" : " style=\"#{escape(css)}\""
         end
 
+        return "" if script_attr?(lower)
         return " #{name}" if val == true
 
         str = val.to_s
-        str = safe_url(str) if URL_ATTRS.include?(lower)
+        if lower == "srcset"
+          str = safe_srcset(str)
+        elsif URL_ATTRS.include?(lower)
+          str = safe_url(str, image: IMAGE_ATTRS.include?(lower))
+        end
         " #{name}=\"#{escape(str)}\""
       end
     end

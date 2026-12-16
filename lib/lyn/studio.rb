@@ -59,6 +59,8 @@ module Lyn
       nil
     end
 
+    public :access_refusal
+
     def loopback_ip?(ip)
       IPAddr.new(ip.delete_prefix("[").delete_suffix("]")).loopback?
     rescue IPAddr::Error, ArgumentError

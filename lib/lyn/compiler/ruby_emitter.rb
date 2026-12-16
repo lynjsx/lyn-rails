@@ -3,6 +3,7 @@
 require "prism"
 require "json"
 require_relative "jsx_ast"
+require_relative "../runtime/raw_html"
 
 module Lyn
   module Compiler
@@ -266,7 +267,7 @@ module Lyn
               cv = comp.context_vars.find { |c| c.name == vname }
               return "#{line_mark(stmt.location.start_line, fixed: true)}\n" \
                      "#{vname} = ::Lyn::Runtime::ContextStore.read(#{cv.key_code}, #{cv.default_code})\n" \
-                     "__lyn_state[#{vname.inspect}] = #{vname}"
+                     "__lyn_state[#{vname.inspect}] = ::Lyn::Runtime::ContextStore.client_value(#{cv.key_code}, #{vname})"
             when :live
               lv = comp.live_vars.find { |l| l.name == vname }
               if lv.channel_code
@@ -433,6 +434,10 @@ module Lyn
           next if attr.name == "key"
 
           html_name = attr.name == "className" ? "class" : (attr.name == "htmlFor" ? "for" : attr.name)
+
+          # onclick={expr} / srcdoc={expr} would make data into script or a document: never bound, here or in the
+          # browser (event handlers are onClick={-> { ... }})
+          next if attr.kind == :expr && ::Lyn::Runtime::RawHtml.script_attr?(html_name)
 
           case attr.kind
           when :bool

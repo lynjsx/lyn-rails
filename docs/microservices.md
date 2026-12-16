@@ -216,11 +216,12 @@ curl -s -X POST http://127.0.0.1:8080/_lyn/rpc -H 'Content-Type: application/jso
 has a secret, the header:
 
 ```text
-X-Lyn-Service-Sig: t=<unix time>,v1=<hex HMAC-SHA256 of "<t>.<body>">
+X-Lyn-Service-Sig: t=<unix time>,n=<random nonce>,v1=<hex HMAC-SHA256 of "<t>.<nonce>.<METHOD>.<path>.<body>">
 ```
 
-Signatures cover the body and the time they were made, and are valid for 5 minutes (300 seconds), so a captured
-call can't be replayed later. Keep the nodes' clocks in sync (NTP); a node whose
+Signatures cover the method, path, body, a nonce and the time they were made. They are valid for 5 minutes (300
+seconds), and each nonce is accepted once, so a captured call can't be sent again, later or right away, nor to
+another endpoint. (Signatures from before v0.3, `t=...,v1=...`, are refused: upgrade both ends together.) Keep the nodes' clocks in sync (NTP); a node whose
 clock is more than 5 minutes off rejects every call.
 
 On the receiving node, set the same secret (`LYN_SERVICE_SECRET`, or `config.service_secret`): RPC then refuses
@@ -229,11 +230,9 @@ set also refuses **unsigned** RPC; elsewhere, set `config.require_service_signat
 `require_service_signature` is on but no secret is configured, every RPC fails with
 `500 {"ok":false,"error":"Service secret not configured"}`.
 
-The receiving side reads `LYN_SERVICE_SECRET` **when the server starts, before `bootstrap.rb` runs**. A secret
-loaded from a `.env` file by `Lyn::Env.load` in `bootstrap.rb` is therefore seen by `Lyn::Service.register` (the
-calling side) but **not** by the server's check: the node then accepts unsigned calls, and
-`--split` doesn't print the "RPC requires" line. Export the variable in the shell, systemd unit, Docker or
-Procfile environment instead, and look for that line at startup.
+The receiving side reads `LYN_SERVICE_SECRET` when it checks a call, so a secret loaded from `.env` in
+`bootstrap.rb` counts. In production (`LYN_ENV`/`RACK_ENV`/`RAILS_ENV`/`APP_ENV` = `production`),
+`lynr serve --split=<role>` refuses to start a service node without a secret.
 
 A signature proves who sent a request; it does not hide it. Use `https://` URLs between machines.
 
@@ -248,18 +247,19 @@ route "/internal/refunds", method: "POST"
 def create_refund(request, invoice_id, amount_cents)
   secret = Lyn::Env.require!("LYN_SERVICE_SECRET")
   signature = request.header("x-lyn-service-sig")
-  unless Lyn::Service.verify_signature(request.raw_body, signature, secret)
+  unless Lyn::Service.verify_signature(request.raw_body, signature, secret, method: "POST", path: "/internal/refunds")
     raise Lyn::RpcError.new("Invalid signature", 401)
   end
   { "ok" => true, "refunded_cents" => amount_cents.to_i, "invoice_id" => invoice_id }
 end
 ```
 
-The caller signs the exact body it sends with `Lyn::Service.sign(body, secret)`:
+The caller signs the exact method, path and body it sends with `Lyn::Service.sign(body, secret, method:, path:)`:
 
 ```ruby
 body = JSON.generate({ "invoice_id" => "inv_42", "amount_cents" => 500 })
-sig  = Lyn::Service.sign(body, ENV.fetch("LYN_SERVICE_SECRET"))   # "t=1797395696,v1=c46df200dafc..."
+sig  = Lyn::Service.sign(body, ENV.fetch("LYN_SERVICE_SECRET"), method: "POST", path: "/internal/refunds")
+# => "t=1797395696,n=5be0...,v1=c46df200dafc..."
 # POST body with headers Content-Type: application/json and X-Lyn-Service-Sig: sig
 # Real answers: signed -> 200 {"ok":true,"refunded_cents":500,"invoice_id":"inv_42"}
 #               unsigned, or signed 10 minutes ago -> 401 {"ok":false,"error":"Invalid signature","data":null}
@@ -271,8 +271,8 @@ sig  = Lyn::Service.sign(body, ENV.fetch("LYN_SERVICE_SECRET"))   # "t=179739569
 | --- | --- |
 | `Lyn::Service.register(name, base_url, secret: nil, rpc_path: "/_lyn/rpc")` | Names a node. Without `secret:`, uses `ENV["LYN_SERVICE_SECRET"]` at that moment; with no secret at all, calls are sent unsigned |
 | `Lyn::Service.call(name, fn, args = [], timeout: 10)` | Calls `fn(*args)` on that node and returns its result. Raises `Lyn::Service::Error` on an error answer |
-| `Lyn::Service.sign(body, secret)` | The `X-Lyn-Service-Sig` value for `body` |
-| `Lyn::Service.verify_signature(body, sig, secret)` | Whether `sig` signs `body` with `secret` and is less than 5 minutes old |
+| `Lyn::Service.sign(body, secret, method: "POST", path: "/_lyn/rpc")` | The `X-Lyn-Service-Sig` value for that request |
+| `Lyn::Service.verify_signature(body, sig, secret, method: "POST", path: "/_lyn/rpc")` | Whether `sig` signs that request with `secret`, is less than 5 minutes old and wasn't seen before |
 
 ## 2. Domain Events (`Lyn::Events`)
 

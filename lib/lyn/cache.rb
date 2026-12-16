@@ -61,9 +61,11 @@ module Lyn
     end
 
     class FileStore
+      # Cached values can be anything an app keeps (sessions, tokens, revoked token ids): the folder is the
+      # owner's only (0700) and each file 0600
       def initialize(dir)
         @dir = dir.to_s
-        FileUtils.mkdir_p(@dir)
+        FileUtils.mkdir_p(@dir, mode: 0o700)
       end
 
       def get(key)
@@ -81,7 +83,9 @@ module Lyn
 
       def put(key, value, ttl: nil)
         exp = ttl ? Time.now.to_f + ttl.to_f : nil
-        File.write(file_for(key), JSON.generate({ "value" => value, "expires_at" => exp }))
+        File.open(file_for(key), File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |f|
+          f.write(JSON.generate({ "value" => value, "expires_at" => exp }))
+        end
         value
       end
 
@@ -161,7 +165,7 @@ module Lyn
       end
 
       def command(*parts)
-        sock = TCPSocket.new(@host, @port)
+        sock = Socket.tcp(@host, @port, connect_timeout: @timeout)
         begin
           send_resp(sock, ["AUTH", @password]) if @password && !@password.empty?
           read_resp(sock) if @password && !@password.empty?

@@ -410,6 +410,8 @@ to. Put that rule in the model, so every caller gets it:
 ```ruby
 # app/models/user.rb
 class User < Lyn::Db::Model
+  fillable :name, :email, :avatar_key
+
   # Delete the row, then the avatar file it pointed to
   def self.destroy(id)
     user = find(id)
@@ -594,6 +596,8 @@ And delete from the bucket when the user is deleted:
 ```ruby
 # app/models/user.rb
 class User < Lyn::Db::Model
+  fillable :name, :email, :avatar_key
+
   def self.destroy(id)
     user = find(id)
     super

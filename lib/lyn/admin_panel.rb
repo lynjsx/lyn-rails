@@ -76,8 +76,9 @@ module Lyn
         @login_mutex.synchronize { @login_buckets.delete(ip.to_s) }
       end
 
+      # Same cost as a real hash, so an unknown account takes as long to refuse as a wrong password
       def dummy_hash
-        @dummy_hash ||= Lyn::Auth.hash_password(SecureRandom.hex(16), iterations: 10_000)
+        Lyn::Auth.dummy_password_hash
       end
     end
 
@@ -1027,7 +1028,9 @@ module Lyn
         pass_ok = if env_hash
                     Lyn::Auth.verify_password(password, env_hash)
                   elsif env_pass
-                    Lyn::Auth.secure_compare(env_pass, password)
+                    # digests first: secure_compare of the raw strings would return early on a length mismatch
+                    Lyn::Auth.secure_compare(OpenSSL::Digest::SHA256.hexdigest(env_pass),
+                                             OpenSSL::Digest::SHA256.hexdigest(password))
                   else
                     false
                   end
@@ -1061,6 +1064,9 @@ module Lyn
         return Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST" })
       end
 
+      # The token stops working on the server too, not only in this browser
+      tok = request.cookies[COOKIE_NAME].to_s
+      Lyn::Auth.revoke_token(tok) unless tok.empty?
       Lyn::Auth.logout
       Http::Response.json({ "ok" => true }, headers: { "set-cookie" => clear_session_cookie(request) })
     end
@@ -1111,6 +1117,16 @@ module Lyn
       end
       return nil unless Lyn::Auth.verify_password(password, stored)
 
+      # Upgrade a hash made with older (weaker) settings while the password is at hand
+      if Lyn::Auth.needs_rehash?(stored) && row.key?(Lyn::Auth.id_column)
+        begin
+          Lyn::Db.table(table).where(Lyn::Auth.id_column, row[Lyn::Auth.id_column])
+                 .update(pw_col => Lyn::Auth.hash_password(password))
+        rescue StandardError
+          nil
+        end
+      end
+
       normalize_user(row)
     end
 
@@ -1148,24 +1164,54 @@ module Lyn
       end
     end
 
+    SESSION_PURPOSE = "lyn_admin_session"
+    SESSION_TTL = 8 * 3600
+
+    # A signed token made for the admin session only (an app session or reset token is not one), for 8 hours.
+    # Secure on HTTPS and always in production (TLS may end at a proxy this app can't see).
     def build_session_cookie(user, request)
-      token = Lyn::Auth.encode_session(user, ttl: 86_400)
-      "#{COOKIE_NAME}=#{token}; Path=/; HttpOnly; SameSite=Lax#{request.https? ? '; Secure' : ''}"
+      token = Lyn::Auth.sign_token(user, purpose: SESSION_PURPOSE, ttl: SESSION_TTL)
+      "#{COOKIE_NAME}=#{token}; Path=/; Max-Age=#{SESSION_TTL}; HttpOnly; SameSite=Lax#{secure_flag(request)}"
     end
 
     def clear_session_cookie(request)
-      "#{COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax#{request.https? ? '; Secure' : ''}"
+      "#{COOKIE_NAME}=; Path=/; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; SameSite=Lax#{secure_flag(request)}"
     end
 
-    def admin_session_user(request)
+    def secure_flag(request)
+      request.https? || Lyn::Auth.production? ? "; Secure" : ""
+    end
+
+    # The user of a valid admin session cookie. When the account comes from the users table (or users_provider),
+    # it is looked up again, so a deleted account loses access and a changed role takes effect at once.
+    def session_user(request)
       tok = request.cookies[COOKIE_NAME].to_s
       return nil if tok.empty?
 
-      data = Lyn::Auth.decode_session(tok)
+      data = Lyn::Auth.verify_token(tok, purpose: SESSION_PURPOSE)
       return nil unless data.is_a?(Hash)
 
       data.delete("_exp")
+      refresh_session_user(data)
+    end
+    public :session_user
+    alias admin_session_user session_user
+
+    def refresh_session_user(data)
+      return data if data["id"] == "env-admin" || @authenticate
+      if has_db_users_table?
+        row = Lyn::Db.table(Lyn::Auth.table_name).where(Lyn::Auth.id_column, data["id"]).first
+        return row ? normalize_user(row) : nil
+      end
+      if Lyn::Auth.users_provider
+        row = Array(Lyn::Auth.users_provider.call(1000)).find do |r|
+          r.is_a?(Hash) && (r["id"] || r[:id]).to_s == data["id"].to_s
+        end
+        return row ? normalize_user(row) : nil
+      end
       data
+    rescue StandardError
+      nil
     end
 
     def resolve_active_user(request)
@@ -1220,7 +1266,7 @@ module Lyn
         unless signed_in
           if !is_api && !expects_json?(request)
             return @built_in_login ? Http::Response.html(render_login_html(request))
-                                   : Http::Response.redirect(Lyn::Auth.login_redirect)
+                                   : Http::Response.redirect(Lyn::Auth.login_redirect, allow_external: true)
           end
           return Http::Response.json({ "ok" => false, "error" => "Unauthenticated" }, status: 401)
         end
@@ -1235,7 +1281,7 @@ module Lyn
         if admin_sess.nil? && active_user.nil?
           if !is_api && !expects_json?(request)
             return @built_in_login ? Http::Response.html(render_login_html(request))
-                                   : Http::Response.redirect(Lyn::Auth.login_redirect)
+                                   : Http::Response.redirect(Lyn::Auth.login_redirect, allow_external: true)
           end
           return Http::Response.json({ "ok" => false, "error" => "Unauthenticated" }, status: 401)
         end

@@ -100,7 +100,7 @@ class HttpRuntimeRailsCoverageTest < Minitest::Test
       assert_includes r_404.body_string, "Custom 404"
 
       # 3. resolve_user via signed _lyn_admin_session cookie + endpoint with files/req/coercion/kw_args
-      admin_tok = Lyn::Auth.encode_session({ "id" => 77, "role" => "admin" })
+      admin_tok = Lyn::Auth.sign_token({ "id" => 77, "role" => "admin" }, purpose: Lyn::AdminPanel::SESSION_PURPOSE)
       tester = Lyn::Testing::AppTester.new(app)
       tester.with_header("Cookie", "#{Lyn::AdminPanel::COOKIE_NAME}=#{admin_tok}")
       r_up = tester.post_multipart(

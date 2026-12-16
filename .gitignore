@@ -12,3 +12,15 @@ data/*.sqlite*
 tmp/
 /dist/
 .DS_Store
+
+# Secrets and local data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.db
+storage/
+coverage/
+.lyn-test-*/

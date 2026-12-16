@@ -171,6 +171,19 @@ In this version, moving to another page is a full page load (see
 their default (or from the server value) on every page. To keep a cart across pages, save it on the server with a
 server function and set it back with `ContextStore.set` when the next page renders.
 
+### Keeping a context value on the server
+
+A context value an island reads is sent to the browser with the island's state. To keep one on the server, or
+send it only to some users, define a policy in `bootstrap.rb`:
+
+```ruby
+Lyn::Runtime::ContextStore.define(:billing, server_only: true)              # never sent to the browser
+Lyn::Runtime::ContextStore.define(:flags, allow: ["admin"])                  # only to users allowed "admin"
+Lyn::Runtime::ContextStore.define(:team, guard: ->(user) { user && user["team_id"] })
+```
+
+When the policy says no, the server render still sees the value, but the browser gets `nil`.
+
 ### State, Props or Context?
 
 | Use | When |

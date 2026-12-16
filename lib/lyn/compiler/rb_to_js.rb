@@ -4,6 +4,7 @@ require "prism"
 require "json"
 require_relative "../errors"
 require_relative "jsx_ast"
+require_relative "../runtime/raw_html"
 
 module Lyn
   module Compiler
@@ -388,6 +389,8 @@ module Lyn
           perm_attr = jnode.attrs.find { |a| a.name == "permission" }
           attrs_pairs = jnode.attrs.filter_map do |a|
             next if a.name == "permission"
+            # onclick={expr} / srcdoc={expr}: data never becomes script or a document (see RawHtml.script_attr?)
+            next if a.kind == :expr && a.name !~ /\Aon[A-Z]/ && ::Lyn::Runtime::RawHtml.script_attr?(a.name)
             key_js = JSON.generate(a.name)
             val_js = if a.name =~ /\Aon[A-Z]/
                        if a.kind == :expr

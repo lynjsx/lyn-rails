@@ -424,6 +424,9 @@ A request for `/old-blog` gets status `301` and `Location: /posts`; the browser 
 shows the `<p>`. Use `301` when the move is permanent and `302` (the default) when it is temporary.
 
 - Call `Page.redirect` while the server renders the page, typically at the top of the component.
+- It redirects within your site. A URL on another site (`https://...`, `//host`) raises `ArgumentError` unless you
+  pass `allow_external: true`, so a `?next=` value from the query string can't turn the page into an open redirect.
+  `nil` or `""` does nothing.
 - In browser code (event handlers), use `navigate(url)` after an action instead, as in the
   [blog form](#example-a-blog-with-postsslug). `Page.redirect(url)` inside a handler also works: it navigates there,
   replacing the current history entry.

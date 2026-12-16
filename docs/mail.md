@@ -36,7 +36,7 @@ Lyn ships three drivers:
 | --- | --- | --- |
 | `Lyn::Mail::ArrayDriver.new` | Keeps it in memory, in `driver.sent` | tests |
 | `Lyn::Mail::LogDriver.new` | Prints one line (to, from, subject; **not** the body) to stdout | quick checks |
-| `Lyn::Mail::SmtpDriver.new(host:, port:, domain:)` | Sends it to an SMTP server over a plain TCP connection | Mailpit / MailHog, a local mail relay |
+| `Lyn::Mail::SmtpDriver.new(host:, port:, domain:, tls:, username:, password:)` | Sends it to an SMTP server (plain TCP, STARTTLS or TLS) | Mailpit / MailHog, a mail relay, a hosted SMTP service |
 
 > **If you configure nothing, the driver is `ArrayDriver`.** `Mail.deliver` then succeeds, but the email only sits
 > in memory and nobody receives it. Always pick a driver in `bootstrap.rb`.
@@ -617,19 +617,29 @@ QUIT
 html: "<p>Hi!</p>\n.\n<p>bye</p>", text: "Hi!", headers: { "Reply-To" => "support@myapp.test" })`). Notice the
 encoded subject, and the body line `.` sent as `..`, so it can't end the message early.
 
-Know its limits before you use it in production:
+Know what it does before you use it in production:
 
 | `SmtpDriver` does | `SmtpDriver` does not |
 | --- | --- |
-| send to every `to` address | encrypt the connection (no TLS / STARTTLS) |
-| encode non-ASCII subjects | log in (no SMTP `AUTH`) |
-| refuse header injection, normalise line endings, escape lone dots | send `text:` when `html:` is also given (it sends the HTML only) |
-| raise `RuntimeError` ("SMTP error: ...") when the server refuses | add `Date` or `Message-ID` headers, or time out on a server that stops answering |
+| send to every `to` address | send `text:` when `html:` is also given (it sends the HTML only) |
+| encode non-ASCII subjects, quote display names | add `Date` or `Message-ID` headers |
+| refuse header injection, normalise line endings, escape lone dots | |
+| TLS: `tls: :starttls` (port 587) or `tls: :ssl` (port 465), certificate and host name verified | |
+| log in with `username:` / `password:` (AUTH PLAIN), **only over TLS** | |
+| time out (`timeout:`, default 10 s) and raise `SmtpDriver::SmtpError` (a `RuntimeError`) when the server refuses | |
 
-So in production, `SmtpDriver` fits a **mail relay on your own machine or private network** that accepts mail
-from your app without a password (for example Postfix on `127.0.0.1:25`), and the relay delivers it onward.
-Hosted email services (Amazon SES, Postmark, SendGrid, Mailgun...) require a login and TLS, which `SmtpDriver`
-doesn't support. For those, write a small driver that calls the service's HTTPS API:
+```ruby
+Lyn::Mail.use(Lyn::Mail::SmtpDriver.new(
+  host: "smtp.example.com", port: 587, domain: "myapp.test",
+  tls: :starttls, username: ENV["SMTP_USER"], password: ENV["SMTP_PASSWORD"]
+))
+```
+
+With `tls: :starttls`, a server that doesn't offer STARTTLS is an error, never a quiet fall back to plain text.
+A `username:` without `tls:` raises rather than send the password in clear. `verify: false` turns certificate
+checks off (a local test server only).
+
+Hosted email services also offer HTTPS APIs. To use one, write a small driver that calls it:
 
 ```ruby
 # lib/http_api_mail_driver.rb — sends through an email provider's HTTPS API

@@ -206,6 +206,7 @@ Lyn::Http::Response.json({ id: 1 }, status: 201)                   # JSON
 Lyn::Http::Response.html("<p>Saved!</p>")                          # HTML
 Lyn::Http::Response.text("pong")                                   # plain text
 Lyn::Http::Response.redirect("/dashboard")                         # 302 redirect (status: 301, 303 ... also work)
+Lyn::Http::Response.redirect(provider_url, allow_external: true)   # another site: only when you say so
 Lyn::Http::Response.new("", status: 204)                           # no body at all
 Lyn::Http::Response.json({ ok: true }, headers: { "x-request-id" => "abc" })
 ```
@@ -402,9 +403,13 @@ Write the rules as one string separated by `|` (`"required|string|max:200"`) or 
 | `string` | The value is a String (or missing) |
 | `int` / `integer` | The value is an Integer or a String of digits such as `"42"` or `"-3"` (or missing) |
 | `email` | The value looks like `name@domain.tld` (a format check only; it doesn't prove the address exists) |
-| `min:N` | Strings: at least N characters. Numbers: at least N |
-| `max:N` | Strings: at most N characters. Numbers: at most N |
+| `numeric` | The value is a number or a String such as `"4.5"` (or missing) |
+| `boolean` | `true`, `false`, `0`, `1`, `"0"`, `"1"`, `"true"` or `"false"` (or missing) |
+| `array` | The value is an Array (or missing) |
+| `min:N` | With `integer`/`numeric` (or a number given): at least N. Strings: at least N characters. Arrays: N items |
+| `max:N` | With `integer`/`numeric` (or a number given): at most N. Strings: at most N characters. Arrays: N items |
 | `in:a,b,c` | The value, as a string, is one of the listed values |
+| `nullable`, `sometimes` | Accepted and ignored (a field is optional unless `required`) |
 
 Only `required` rejects a missing field. A field without `required` may be left out, and its other rules only run
 when it is there:
@@ -414,13 +419,13 @@ validate({}, { nickname: "string|max:20" })           # => {}  (passes)
 validate({ "age" => 17 }, { age: "integer|min:18" })  # raises: {"age" => ["must be at least 18"]}
 ```
 
-Two things that surprise people:
+Two things to know:
 
-1. **`min` and `max` count characters when the value is a String.** Form and query values are always Strings,
-   so `validate({ "age" => "17" }, { age: "integer|min:18" })` fails with `"must be at least 18 characters"`.
-   For numbers that arrive as text, check them with `integer`, then compare `clean["age"].to_i` yourself.
-2. **A rule name Lyn doesn't know is ignored without a warning.** `"required|boolean"` only checks `required`.
-   For true/false, use `in:true,false`.
+1. **With `integer` or `numeric`, `min` and `max` compare the number.** Form and query values are Strings, so
+   `validate({ "age" => "17" }, { age: "integer|min:18" })` fails with `"must be at least 18"`, and
+   `"999"` fails `integer|max:10`. Without a numeric rule, a String's length is checked.
+2. **A rule name Lyn doesn't know raises `ArgumentError`** (a 500 in production, so you see it while testing):
+   a typo such as `"requred"` can't silently check nothing.
 
 ### Showing validation errors on an HTML form
 
@@ -712,9 +717,8 @@ them as assertions.) These tests use the same database as `bootstrap.rb` sets up
 ## Common mistakes
 
 - **Expecting numbers from the URL or a form.** `id` in `/api/todos/:id` is `"3"`, not `3`. Call `.to_i`.
-- **Using `min:`/`max:` on numbers that arrive as text.** They count characters for Strings. See
-  [Built-In `validate()`](#built-in-validate).
-- **A typo in a rule name** (`"requred"`). Unknown rules are skipped silently, so the field isn't checked.
+- **Using `min:`/`max:` on numbers that arrive as text without `integer` or `numeric`.** They count characters
+  then. See [Built-In `validate()`](#built-in-validate).
 - **Putting code between `route` and `def`.** Only comments may sit between the annotations and the method.
 - **Sending JSON without `Content-Type: application/json`.** `req.json` parses the body anyway, but `req.params`
   and named arguments only read JSON when the content type says it is JSON. With `curl`, add

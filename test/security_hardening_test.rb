@@ -31,7 +31,7 @@ class SecurityHardeningTest < Minitest::Test
 
     route "/api/go", method: "GET"
     def go(to)
-      Lyn::Http::Response.redirect(to)
+      Lyn::Http::Response.redirect(to, allow_external: true)
     end
 
     route "/api/boom", method: "GET"
@@ -504,7 +504,7 @@ class SecurityHardeningTest < Minitest::Test
   def test_16_service_signatures_expire_and_are_enforced
     body = '{"fn":"limited","args":[]}'
     sig = Lyn::Service.sign(body, "svc-secret")
-    assert_match(/\At=\d+,v1=\h{64}\z/, sig)
+    assert_match(/\At=\d+,n=\h{32},v1=\h{64}\z/, sig)
     assert Lyn::Service.verify_signature(body, sig, "svc-secret")
     refute Lyn::Service.verify_signature(body + " ", sig, "svc-secret")
     refute Lyn::Service.verify_signature(body, sig, "other")

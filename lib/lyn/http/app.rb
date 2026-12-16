@@ -49,7 +49,7 @@ module Lyn
         if project.config.admin_enabled?
           @admin_panel = Lyn::AdminPanel.new(
             project,
-            allow_loopback_dev: true,
+            allow_loopback_dev: !Lyn::Auth.production?,
             prefix: project.config.admin_path,
             rpc_path: project.config.rpc_path,
             studio_url: -> { @project.config.studio_enabled? ? @project.config.studio_path : nil }
@@ -118,15 +118,26 @@ module Lyn
 
       # Rack entry point
       def call(env)
-        if !env.is_a?(Request) && (limit = @project.config.max_body_bytes) && env["CONTENT_LENGTH"].to_i > limit
-          return too_large.to_rack
-        end
-        req = env.is_a?(Request) ? env : Request.new(env, max_body_bytes: @project.config.max_body_bytes)
+        limit = env.is_a?(Request) ? nil : body_limit_for(env)
+        return too_large.to_rack if limit && env["CONTENT_LENGTH"].to_i > limit
+        req = env.is_a?(Request) ? env : Request.new(env, max_body_bytes: limit)
         return too_large.to_rack if req.body_too_large?
         dispatch_with_middleware(req).to_rack
       end
 
+      # RPC calls and JSON bodies get the smaller config.max_json_bytes; anything else (uploads) max_body_bytes
+      def body_limit_for(env)
+        cfg = @project.config
+        media = env["CONTENT_TYPE"].to_s.split(";").first.to_s.strip.downcase
+        json = env["PATH_INFO"].to_s == cfg.rpc_path || media == "application/json" || media.end_with?("+json")
+        limits = [cfg.max_body_bytes, (cfg.max_json_bytes if json)].compact
+        limits.min
+      end
+
       def handle(req)
+        if (limit = body_limit_for(req.env)) && req.raw_body.bytesize > limit
+          return too_large
+        end
         dispatch_with_middleware(req)
       end
 
@@ -157,6 +168,10 @@ module Lyn
           key = k.to_s.downcase
           res[key] = v unless v.nil? || res.headers.key?(key)
         end
+        # HSTS only when the app opts in, and only on HTTPS (on plain HTTP browsers ignore it anyway)
+        if cfg.hsts && !cfg.hsts.to_s.empty? && req.https? && !res.headers.key?("strict-transport-security")
+          res["strict-transport-security"] = cfg.hsts.to_s
+        end
         if cfg.studio_enabled? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr"
           ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0
           @profiler.record(method: req.method, path: req.path, status: res.status, duration_ms: ms)
@@ -170,7 +185,11 @@ module Lyn
       rescue ValidationError => e
         Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: 422)
       rescue RpcError => e
-        Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: e.status)
+        headers = {}
+        if e.is_a?(RateLimitError) && e.data.is_a?(Hash) && e.data["retry_after"]
+          headers["retry-after"] = e.data["retry_after"].to_i.to_s
+        end
+        Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: e.status, headers: headers)
       rescue StandardError => e
         internal_error(e, req)
       end
@@ -191,18 +210,13 @@ module Lyn
         Response.json({ "ok" => false, "error" => err.message, "exception" => err.class.name, "trace" => trace }, status: 500)
       end
 
-      # The signed-in user: config.auth_resolver's answer, else what a middleware put on req.user,
-      # else signed admin session cookie (if any), else thread-local `Lyn::Auth.current_user`.
+      # The signed-in user. With config.auth_resolver, its answer is final: nil means signed out, even if a
+      # middleware found a still-valid cookie for a user the resolver no longer knows (deleted, banned).
+      # Without one: what a middleware put on req.user, else the Lyn Admin session, else Lyn::Auth.current_user.
       def resolve_user(req)
-        user = @project.config.auth_resolver&.call(req)
-        user = req.user if user.nil?
-        if user.nil? && (tok = req.cookies[Lyn::AdminPanel::COOKIE_NAME].to_s) && !tok.empty?
-          decoded = Lyn::Auth.decode_session(tok)
-          if decoded.is_a?(Hash)
-            decoded.delete("_exp")
-            user = decoded
-          end
-        end
+        return req.user = @project.config.auth_resolver.call(req) if @project.config.auth_resolver
+        user = req.user
+        user = @admin_panel.session_user(req) if user.nil? && @admin_panel
         user = Lyn::Auth.current_user if user.nil?
         req.user = user
       end
@@ -252,8 +266,11 @@ module Lyn
           return handle_live(req)
         end
 
-        # 4. Dev hot-reload poll (`GET /_lyn/hmr`)
-        if path == "/_lyn/hmr" && req.method == "GET" && cfg.hot_reload
+        # 4. Dev hot-reload poll (`GET /_lyn/hmr`): a dev tool, so it answers this machine only, as Studio does
+        if path == "/_lyn/hmr" && req.method == "GET" && cfg.hot_reload && !Lyn::Config.production?
+          if (refusal = @studio.access_refusal(req))
+            return refusal
+          end
           return Response.json({ "version" => @project.version_token })
         end
 
@@ -322,7 +339,7 @@ module Lyn
           return Response.json({ "ok" => false, "error" => "Service secret not configured" }, status: 500)
         end
         return nil if secret.empty? || (sig.empty? && !cfg.require_service_signature)
-        return nil if Lyn::Service.verify_signature(req.raw_body, sig, secret)
+        return nil if Lyn::Service.verify_signature(req.raw_body, sig, secret, method: req.method, path: req.path)
         Response.json({ "ok" => false, "error" => "Invalid service signature" }, status: 401)
       end
 
@@ -496,7 +513,8 @@ module Lyn
             rescue AuthError => e
               if e.status == 401 && @project.config.login_path
                 sep = @project.config.login_path.include?("?") ? "&" : "?"
-                return Response.redirect("#{@project.config.login_path}#{sep}next=#{URI.encode_www_form_component(req.path)}")
+                return Response.redirect("#{@project.config.login_path}#{sep}next=#{URI.encode_www_form_component(req.path)}",
+                                         allow_external: true)
               end
               return Response.html("<h1>#{e.status == 401 ? '401 Unauthorized' : '403 Forbidden'}</h1>", status: e.status)
             end
@@ -510,7 +528,8 @@ module Lyn
             request_path: req.path,
             csrf_token: csrf
           )
-          return Response.redirect(rendered[:redirect], status: rendered[:status]) if rendered[:redirect]
+          # Page.redirect already refused external URLs that weren't allowed
+          return Response.redirect(rendered[:redirect], status: rendered[:status], allow_external: true) if rendered[:redirect]
 
           headers = { "x-content-type-options" => "nosniff" }
           if csrf != cookie_csrf

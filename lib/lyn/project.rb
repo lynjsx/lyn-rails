@@ -40,6 +40,7 @@ module Lyn
       @endpoint_routes = []
       @not_found_route = nil
       @server_registry = Runtime::ServerRegistry.new
+      @server_registry.config = @config
       @server_registry.guard = @config.rpc_guard
       @server_registry.auth_resolver = @config.auth_resolver
       @bootstrap_loaded = false
@@ -227,6 +228,7 @@ module Lyn
       @endpoint_routes = []
       @not_found_route = nil
       @server_registry = Runtime::ServerRegistry.new
+      @server_registry.config = @config
       @server_registry.guard = @config.rpc_guard
       @server_registry.auth_resolver = @config.auth_resolver
 
@@ -364,6 +366,8 @@ module Lyn
     end
 
     def wrap_document(body_html, page_snap, scripts, csrf_token: nil)
+      # Text with bytes that aren't UTF-8 (a file, a legacy column) is shown with U+FFFD rather than a 500
+      body_html = body_html.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD") unless body_html.valid_encoding? && body_html.encoding == Encoding::UTF_8
       return body_html if body_html.lstrip.downcase.start_with?("<!doctype", "<html")
 
       title = Runtime::RawHtml.escape(page_snap[:title] || "Lyn Rails")

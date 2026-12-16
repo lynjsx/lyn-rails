@@ -28,7 +28,7 @@ sends it the SQL, and reads the rows back as JSON. Some consequences are worth k
 | The `sqlite3` program must be installed and on your `PATH`. | macOS ships it. On Debian/Ubuntu: `apt install sqlite3`. Check with `sqlite3 --version`. |
 | Each query starts a new process (a few milliseconds each). | Fine for prototypes, internal tools and small sites. For busy apps, use a [native connection](#using-activerecord-or-another-native-driver). |
 | `":memory:"` (the default path) doesn't keep data between queries. | Each process gets its own empty in-memory database. **Always pass a file path.** |
-| `transaction { }` doesn't open a real transaction on this driver. | It only runs your block. See [Raw SQL and transactions](#raw-sql-and-transactions). |
+| `transaction { }` collects the block's writes and runs them as one `BEGIN IMMEDIATE ... COMMIT`. | All or nothing, but reads inside the block raise. See [Raw SQL and transactions](#raw-sql-and-transactions). |
 | Many writes at the same moment can fail with `database is locked`. | SQLite allows one writer at a time, and this driver doesn't wait for the lock. Fine for low write traffic; otherwise use a native connection. |
 
 Rows always come back as Ruby hashes with **string keys**: `post["title"]`, not `post[:title]`.
@@ -365,11 +365,11 @@ Either way, a value can't change the shape of the query.
 | `.update(hash)` | Update the matching rows. |
 | `.delete` | Delete the matching rows. |
 
-Things the builder does **not** do: `OR`, `IS NULL`, `NOT IN`, `NOT LIKE`, joins, `GROUP BY`. Two of
-those fail quietly, so be careful:
+Things the builder does **not** do: `OR`, `NOT IN`, `NOT LIKE`, joins, `GROUP BY`.
 
-- `where("avatar_key", nil)` writes `"avatar_key" = NULL`, which is never true in SQL, so it returns nothing.
-- An operator that isn't in the list above (for example `"NOT IN"`) is replaced by `=`, with no error.
+- `where("avatar_key", nil)` (or `where("avatar_key", "=", nil)`) writes `"avatar_key" IS NULL`;
+  `where("avatar_key", "!=", nil)` writes `IS NOT NULL`.
+- An operator that isn't in the list above (for example `"NOT IN"`) raises `Lyn::Db::Error`.
 
 For those, write the SQL yourself, still with `?` placeholders.
 
@@ -416,14 +416,17 @@ SQLite error: Parse error near line 1: no such table: nope (SQL: SELECT * FROM n
 - `query(sql, params)` returns an array of hashes. `query_one` returns the first hash or `nil`.
   `execute` returns `true` and is for statements that don't return rows.
 - Each `?` takes the next value from the array. Too few values raises `Lyn::Db::Error`.
-- The `where("avatar_key", nil)` line counted `0`; the `IS NULL` query found the user.
+- `where("avatar_key", nil)` and the hand-written `IS NULL` query find the same user.
 - On the built-in SQLite driver, a NUL byte inside a string, or `Float::NAN`/`Float::INFINITY`, raises
   `Lyn::Db::Error` instead of being sent.
 - SQL errors raise `Lyn::Db::Error` with SQLite's message and the SQL.
 
 `db.transaction { |db| ... }` runs the block inside the native driver's transaction when the connection
-is native. On the built-in SQLite driver it only runs the block, so nothing is rolled back if something
-fails half way. Plan writes so that each single statement leaves the data in a valid state.
+is native. On the built-in SQLite driver, each statement would be its own `sqlite3` process, so the block's
+writes are collected and run at the end as one `BEGIN IMMEDIATE; ...; COMMIT;` script that stops at the first
+error: all of them happen or none do, and if the block raises nothing is written. A read inside the block raises
+`Lyn::Db::Error` (it couldn't see the pending writes), and `insert` returns `true` there instead of the new id.
+Migrations run this way, so one that fails half way is not recorded and leaves no partial changes.
 
 ## Lightweight Models with Automatic `live()` Sync
 
@@ -435,6 +438,9 @@ data: how to create it, which checks to run, which queries you use often. Subcla
 class Post < Lyn::Db::Model
   table_name "posts"
   live_channel "posts"
+  # Columns create / update_by_id may set. Without fillable (or guarded) they raise: mass assignment is closed
+  # by default, so a form field named "role" can't write a column you didn't mean to expose.
+  fillable :title, :body, :author, :status
 
   PER_PAGE = 10
 
@@ -471,6 +477,7 @@ end
 ```ruby
 # app/models/user.rb
 class User < Lyn::Db::Model
+  fillable :name, :email, :avatar_key
 end
 ```
 
@@ -493,6 +500,7 @@ Every method is a **class method**, and every row is a plain hash. There are no 
 | Method | What it does |
 | --- | --- |
 | `table_name "posts"` | Set the table. Without it: the lowercased class name plus `s`. `User` → `users`, but `BlogPost` → `blogposts`. |
+| `fillable :a, :b` / `guarded :role` / `guarded` | Columns `create` and `update_by_id` may set: only these / all but these / all. With neither, they raise `Lyn::Db::Error`. Names are compared case-folded, as SQL reads them (`" ROLE"` is `role`). |
 | `live_channel "posts"` | After `create`, `update_by_id` and `destroy`, notify this live channel. |
 | `Post.query` | A fresh query builder for the table. |
 | `Post.all` | Every row. There's no limit, so be careful on big tables. |

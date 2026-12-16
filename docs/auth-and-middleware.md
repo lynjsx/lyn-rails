@@ -137,8 +137,8 @@ Lyn::Http::DevServer.new(app, host: "127.0.0.1", port: Integer(ENV.fetch("PORT",
 Run it with `ruby server.rb` (or `bundle exec ruby server.rb` when your app has a Gemfile). It prints the same
 `Listening on http://127.0.0.1:8080` line as `lynr serve`.
 
-Why set settings before `Lyn::Project.new`? Some settings, such as `config.rpc_guard`, are copied when the project
-is built; changing them later has no effect. Setting everything first is always safe.
+Settings such as `config.rpc_guard` and `config.auth_resolver` are read on every request, so they apply even when
+set after `Lyn::Project.new`. Setting everything first is still the clearest.
 
 `cookie_name:` defaults to `"lyn_session"`. A cookie with a bad signature, a broken format or a past expiry time
 is ignored, and the request simply has no user.
@@ -214,18 +214,20 @@ private, or an API key in it.
 **"Stateless" means the server keeps no list of sessions.** The cookie alone proves who you are. That is simple
 and fast, but it has two consequences you must design around:
 
-1. **Logging out only deletes the cookie in that browser.** A copy of the token (stolen, or saved before logout)
-   keeps working until its `_exp`. Keep `ttl` reasonable (hours to days, not months). To sign out *everyone*,
-   change the secret.
+1. **Logging out deletes the cookie; revoke the token too.** Call `Lyn::Auth.revoke_session(token)` on logout and
+   a copy of the token (stolen, or saved before logout) stops working on the server as well. Revocations live in
+   `Lyn::Cache` until the token would have expired, so with several processes use a shared store
+   (`Lyn::Cache.use(Lyn::Cache::FileStore.new(...))` or `RedisStore`). Keep `ttl` reasonable (hours to days, not
+   months). To sign out *everyone*, change the secret.
 2. **The payload can go stale.** If you make a user an admin, their current cookie still says `"member"` until they
    log in again. See [Keep `req.user` fresh](#keep-requser-fresh-load-the-user-on-every-request) for the fix.
 
-> **Only sign session data with `encode_session`.** The session middleware accepts **any** token signed with
-> your secret as a signed-in session, and a plain `auth` only checks that someone is signed in. If you signed
-> something else with `encode_session` (a password-reset link, an OAuth `state`) and gave it to a user, they
-> could paste it into their `lyn_session` cookie and pass `auth`. For other signed values, use your own HMAC with
-> a different key, as the [password-reset example](mail.md#use-case-password-reset-email-with-a-signed-link)
-> does.
+> **Every token has a purpose.** `encode_session` / `decode_session` make and read tokens for the purpose
+> `"session"`, which is all the session middleware accepts. For other signed values use
+> `Lyn::Auth.sign_token(data, purpose: "password_reset", ttl: 3600)` and
+> `Lyn::Auth.verify_token(token, purpose: "password_reset")`: a reset link or an OAuth `state` is then refused as a
+> session cookie, and a session token is refused as a reset link. Tokens made before v0.3 carry no purpose and are
+> no longer accepted, so users sign in again once after upgrading.
 
 ---
 
@@ -642,11 +644,9 @@ end
 Now a role change applies on the next request, and a deleted user's old cookie stops working (`/api/me` answers
 401). The cost is one database query per request that carries a session cookie.
 
-Why a middleware and not `config.auth_resolver`? `auth_resolver` is a lambda (`->(req) { user }`) whose answer
-`auth` prefers over `req.user`, but when it returns `nil` Lyn **falls back to `req.user`**. A resolver can't sign
-out a deleted user whose cookie is still valid. Use `auth_resolver` when your users come from somewhere else
-entirely (Rails sets it to Warden's user), and set `req.user` in a middleware when you want `nil` to mean
-"signed out".
+`config.auth_resolver` (a lambda, `->(req) { user }`) works too. When it is set, its answer is final: `nil` means
+signed out, even if a middleware put a user on `req.user` from a still-valid cookie. So a resolver that loads the
+user from the database signs out a deleted user at once. Rails sets it to Warden's user.
 
 ### Rules for writing guards
 
@@ -761,7 +761,7 @@ content-type: application/json; charset=utf-8
 ```
 
 Every call counts, successful or not, and the answer is JSON (also for HTML forms and pages). `retry_after` is
-the window length in seconds; there is no `Retry-After` header.
+the window length in seconds, and the `Retry-After` header says the same.
 
 How the counting works, and what that means for you:
 
@@ -998,7 +998,7 @@ def github_start(req)
   # Remember state and verifier for step 2, for 10 minutes, in a cookie only the server reads
   secure = req.https? ? "; Secure" : ""
   cookie = "github_oauth=#{state}.#{pkce[:verifier]}; Path=/auth/github; HttpOnly; SameSite=Lax; Max-Age=600#{secure}"
-  Lyn::Http::Response.redirect(url, headers: { "set-cookie" => cookie })
+  Lyn::Http::Response.redirect(url, headers: { "set-cookie" => cookie }, allow_external: true)
 end
 
 # Step 2. GitHub sends the browser back here with ?code=...&state=...
@@ -1147,7 +1147,7 @@ inside Rails.
 | `hot_reload` | `false` (`lynr serve` turns it on unless `--no-hot`) | Reloads changed files and shows error details to clients. Keep it off in production |
 | `auth_resolver` | `nil` | `->(req) { user }`; its answer is used by `auth` when not `nil`, else `req.user` |
 | `csrf_verifier` | `nil` | `->(req) { true/false }`; replaces the `X-Lyn-Rpc` check on RPC; `false` gives 419 |
-| `rpc_guard` | `nil` | `->(fn_name, args, req, user) { true/false }`; runs before every server function; `false` gives 403. Set before the project is built |
+| `rpc_guard` | `nil` | `->(fn_name, args, req, user) { true/false }`; runs before every server function; `false` gives 403. Read on every call |
 | `studio_hosts` | `[]` | Extra `Host` names Lyn Studio answers to (it only ever answers loopback clients) |
 | `admin` | `nil` (follows `hot_reload`) | Enable or disable auto-mounting the `/_lyn/admin` console; configure production auth via `app.admin(...)` |
 | `admin_path` | `"/_lyn/admin"` | Mount prefix for the built-in Application Admin Console (see [admin.md](admin.md)) |

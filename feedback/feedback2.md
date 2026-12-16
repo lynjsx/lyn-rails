@@ -4,6 +4,13 @@ These bugs were found while the guides in `docs/` were rewritten and each exampl
 an `AppTester` script or headless Chromium. None of them is fixed yet. Where a doc depends on one, the doc
 documents it as a current limitation and shows a workaround. When a bug is fixed, update that doc as well.
 
+> **Status (2026-12-16, branch `common-hardening`):** fixed with the cross-port hardening baseline (see
+> [hardening-baseline.md](hardening-baseline.md)): #1 (tokens carry a purpose), #2 (`auth_resolver`'s answer is
+> final), #3 (`rpc_guard` read on every call), #4 (`LYN_SERVICE_SECRET` read when used; a production split node
+> refuses to start without it), #5 (context policies enforced), #6 (SMTP STARTTLS/TLS, AUTH, timeouts), #7 in part
+> (`Retry-After` sent; counters are still per process), #18, #32 in part (`transaction` is atomic on the sqlite3
+> CLI; no busy timeout yet), #33 and #41. The docs that described these limits were updated. The rest is open.
+
 Severity: **S** is security, **H** is a crash or wrong result on a common path, **M** is a wrong result on a
 less common path, **L** is polish.
 
