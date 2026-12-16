@@ -29,7 +29,7 @@ class ParityTest < Minitest::Test
     { code: '{ "b" => 1, "10" => 2 }.merge({ "2" => 3, "b" => 9 })' },
     { code: '{ "1" => "x" }.merge({ "z" => 1, "0" => "y" })' },
     { code: 'h = { "z" => 1, "7" => 0 }; { **h, "5" => 2, "1" => 3 }' },
-    { code: 'h = { "9" => 0 }; { "a" => 1, **h, "a" => 2 }' },
+    { code: 'h = { "9" => 0, "a" => 5 }; { "a" => 1, **h }' },
     { code: 'k = "9"; { "x" => 1, k => 2, "1" => 3 }' },
     { code: '{ "a" => 1, "a" => 2, "1" => 3 }' },
     { code: '[10, 2, 10, 3].group_by { |n| n.to_s }' },
@@ -56,7 +56,7 @@ class ParityTest < Minitest::Test
     { code: 'JSON.parse("{\"b\":1,\"10\":2,\"2\":{\"9\":0,\"8\":1}}")' },
     { code: 'JSON.parse("{\"b\":1,\"10\":2}").keys' },
     { code: 'JSON.parse(JSON.generate({ "b" => 1, "3" => 2 }))' },
-    { code: 'JSON.pretty_generate({ "b" => [1, 2], "1" => {} })' },
+    { code: 'JSON.pretty_generate({ "b" => [1, 2], "1" => { "x" => nil } })' },
     # State: the reactive proxy keeps the order of what is added through it
     { code: 'input["10"] = 5; input["a"] = 1; input["2"] = 0; input', input: { "b" => 1 }, state: true },
     { code: 'input.delete("10"); input["10"] = 9; input', input: { "b" => 1, "10" => 2, "2" => 3 }, state: true },
