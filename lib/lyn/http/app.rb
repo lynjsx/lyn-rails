@@ -287,15 +287,16 @@ module Lyn
         end
 
         # 1. Runtime JS assets (`/_lyn/assets/{lyn,nav,hmr}.js`): served before `refresh!` so error pages can load hmr.js
-        if path.start_with?(cfg.assets_path + "/") && req.method == "GET"
+        if path.start_with?(cfg.assets_path + "/") && (req.method == "GET" || req.method == "HEAD")
           asset_name = path.delete_prefix(cfg.assets_path + "/")
           content = Runtime::BrowserRuntime.asset_content(asset_name)
           return Response.text("Not Found", status: 404) unless content
           return Response.new(
-            content,
+            req.method == "HEAD" ? "" : content,
             status: 200,
             headers: {
               "content-type" => "application/javascript; charset=utf-8",
+              "content-length" => content.bytesize.to_s,
               "cache-control" => "public, max-age=3600"
             }
           )
@@ -325,7 +326,7 @@ module Lyn
 
         # 5. Static files in `public/`
         if req.method == "GET" || req.method == "HEAD"
-          static_res = try_static(path)
+          static_res = try_static(path, head_only: req.method == "HEAD")
           return static_res if static_res
         end
 
@@ -592,7 +593,7 @@ module Lyn
         end
       end
 
-      def try_static(path)
+      def try_static(path, head_only: false)
         pub = @project.config.public_path
         return nil unless Dir.exist?(pub)
         clean = path.sub(/\A\/+/, "")
@@ -610,10 +611,15 @@ module Lyn
 
         ext = File.extname(full).downcase
         mime = MIME_TYPES.fetch(ext, "application/octet-stream")
+        body = head_only ? "" : File.binread(real)
         Response.new(
-          File.binread(real),
+          body,
           status: 200,
-          headers: { "content-type" => mime, "cache-control" => "public, max-age=300" }
+          headers: {
+            "content-type" => mime,
+            "content-length" => File.size(real).to_s,
+            "cache-control" => "public, max-age=300"
+          }
         )
       rescue SystemCallError
         nil
