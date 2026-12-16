@@ -30,6 +30,25 @@ class CompilerTest < Minitest::Test
     refute cf.components.first.is_interactive
   end
 
+  # A Ruby hash keeps the order its keys are written in; a JS object literal lists integer-like keys first. Most
+  # literals are already in JS's order and stay plain object literals; the others are built in order by rb.hash.
+  def test_hash_literals_stay_object_literals_unless_js_would_reorder_them
+    emit = lambda do |code|
+      Lyn::Compiler::RbToJs.new(locals: { "h" => true, "k" => true }).emit_expr(Prism.parse(code).value)
+    end
+    assert_equal '({ "a": 1, "b": 2 })', emit.('{ a: 1, "b" => 2 }')
+    assert_equal '({ "1": "x", "2": "y", "z": 0 })', emit.('{ 1 => "x", 2 => "y", z: 0 }')
+    assert_equal '__pe.rb.hash([["b", 1], ["10", 2]])', emit.('{ "b" => 1, "10" => 2 }')
+    assert_equal '__pe.rb.hash([["2", 1], ["1", 2]])', emit.('{ 2 => 1, 1 => 2 }')
+    assert_equal '__pe.rb.hash([[k, 1]])', emit.('{ k => 1 }')
+    assert_equal '__pe.rb.hash(h, [["a", 1]])', emit.('{ **h, "a" => 1 }')
+    assert_equal '__pe.rb.hash([["__proto__", 1]])', emit.('{ "__proto__" => 1 }')
+    assert_equal "__pe.rb.eq(h, k)", emit.("h == k")
+    assert_equal "((h) === (1))", emit.("h == 1")
+    assert_equal "__pe.php.json(h)", emit.("JSON.generate(h)")
+    assert_equal "__pe.rb.keys(__pe.php.parseJson(k))", emit.("JSON.parse(k).keys")
+  end
+
   def test_jsx_parser_distinguishes_less_than_operator_from_jsx_tags
     src = <<~'LYNR'
       def Meter(limit: 10)

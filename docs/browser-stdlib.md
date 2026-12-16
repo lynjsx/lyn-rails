@@ -47,9 +47,11 @@ is `""` and `"".empty?` is `true`).
 | --- | --- |
 | **Strings** | `.upcase`, `.downcase`, `.capitalize`, `.strip`, `.lstrip`, `.rstrip`, `.chomp`, `.length`, `.size`, `.empty?`, `.include?`, `.start_with?`, `.end_with?`, `.split`, `.gsub`, `.sub`, `.chars`, `.lines`, `.reverse`, `.slice(start, length)`, `.index`, `.to_s`, `.to_i`, `.to_f`, `"#{interp}"`, `+` |
 | **Numbers** | `+ - * / % **`, `== != < <= > >=`, `.abs`, `.round`, `.round(digits)`, `.floor`, `.ceil`, `.clamp(min, max)`, `.between?(min, max)`, `.even?`, `.odd?`, `.zero?`, `.positive?`, `.negative?`, `.to_s`, `.to_i`, `.to_f` |
-| **Arrays** | `.map` / `.collect`, `.each_with_index` (like `map` with the index as second block variable), `.select` / `.filter`, `.reject`, `.find` / `.detect`, `.any?`, `.all?`, `.none?`, `.count` (with no argument, a value, or a block), `.sum` (with or without a block), `.min`, `.max`, `.uniq`, `.compact`, `.flatten`, `.sort`, `.sort_by`, `.group_by`, `.first`, `.first(n)`, `.last`, `.last(n)`, `.take(n)`, `.drop(n)`, `.concat`, `.include?`, `.reverse`, `.join`, `.slice(start, length)`, `.index`, `.length`, `.size`, `.empty?`, `list[i]` (negative too), `a + b`, `&:method` shorthand (`names.map(&:upcase)`) |
+| **Arrays** | `.map` / `.collect`, `.each_with_index` (like `map` with the index as second block variable), `.select` / `.filter`, `.reject`, `.find` / `.detect`, `.any?`, `.all?`, `.none?`, `.count` (with no argument, a value, or a block), `.sum` (with or without a block), `.min`, `.max`, `.uniq`, `.compact`, `.flatten`, `.sort`, `.sort_by`, `.group_by`, `.first`, `.first(n)`, `.last`, `.last(n)`, `.take(n)`, `.drop(n)`, `.concat`, `.include?`, `.reverse`, `.join`, `.slice(start, length)`, `.index`, `.length`, `.size`, `.empty?`, `.delete(value)`, `list[i]` and `list[i] = v` (negative too), `a + b`, `&:method` shorthand (`names.map(&:upcase)`) |
 | **Ranges** | `(1..5)` and `(1...5)` become arrays: `(1..pages).map { |n| ... }` |
-| **Hashes** | `h["key"]`, `h["key"] = value`, `.keys`, `.values`, `.merge`, `.fetch(key, default)`, `.dig("a", "b")`, `.include?(key)`, `.length`, `.size`, `.empty?`, `.map` / `.select` / `.reject` with `|key, value|`, `.compact` |
+| **Hashes** | `h["key"]`, `h["key"] = value`, `.delete(key)`, `.keys`, `.values`, `.merge`, `.fetch(key, default)`, `.dig("a", "b")`, `.include?(key)`, `.length`, `.size`, `.empty?`, `.map` / `.select` / `.reject` with `|key, value|`, `.compact`, `{ **other, "k" => v }` |
+| **Equality** | `==` and `!=` compare arrays and hashes by their contents, as in Ruby: `[1, 2] == [1, 2]` is `true`, and so is `{ "a" => 1, "b" => 2 } == { "b" => 2, "a" => 1 }` |
+| **JSON** | `JSON.generate(value)`, `JSON.pretty_generate(value)`, `JSON.parse(text)` (and JavaScript's `JSON.stringify` / `JSON.parse`), keeping each hash's key order |
 | **Truthiness & Nil** | Ruby truthiness (`false` and `nil` are falsy; `0` and `""` are truthy!), `.nil?`, `.present?`, `.blank?`, `||`, `&&`, `!`, `||=`, ternary `a ? b : c` |
 | **Control flow** | `if` / `elsif` / `else`, `unless`, modifier `if` / `unless`, `case` / `when`, `begin` / `rescue => err` / `ensure`, `raise "message"`, local variables, lambdas (`-> { }`, `lambda { }`) |
 | **Formatting** | `format(...)` / `sprintf(...)` with `%s`, `%d`, `%f` and `%.2f`-style precision |
@@ -58,6 +60,21 @@ is `""` and `"".empty?` is `true`).
 
 Truthiness is Ruby's, not JavaScript's: in browser code `0` and `""` are still truthy, so `{count ? "yes" : "no"}`
 shows "yes" for `0`, exactly as on the server.
+
+So are `%` (`-7 % 3` is `2`, and `"%.1f" % x` formats), `.round` (halves away from zero: `(-2.5).round` is `-3`), and
+a string's `.length`, `.slice` and `.index`, which count characters (an emoji is one).
+
+### Hashes Keep Their Order
+
+A hash keeps its keys in the order they were added, in the browser as on the server, also when its keys look like
+numbers. A plain JavaScript object would not: it lists keys like `"10"` and `"2"` first, in ascending order, so
+`{ "b" => 1, "10" => 2, "2" => 3 }` would loop as `2, 10, b`. Lyn keeps the order through everything a hash goes
+through in the browser: literals, `h[k] = v`, `.delete` and adding a key again (it goes last), `.merge`, `.select`,
+`.reject`, `.compact`, `.group_by`, `**` splats, state changes, the state the server sends, server function results,
+`live()` updates, and `JSON.generate` / `JSON.parse` in browser code. `.keys`, `.values`, `.map` and loops in markup
+see the keys in that order, and what goes back to the server (server function arguments) is written in it too.
+
+What JSON can't carry is a key's type: in the browser every key is a string (see the table below).
 
 ### Browser Features You Can Use
 
@@ -116,11 +133,13 @@ The helpers follow Ruby, but a few operators come straight from JavaScript. Know
 | `7 / 2` | `3` | `3.5` | Use `(a / b).floor` when you want whole numbers. |
 | `2.0.to_s` or `{price}` with `2.0` | `"2.0"` | `"2"` | Format numbers with `format("%.2f", price)`. |
 | `"abc".gsub(/\Aa/, "X")` | `"Xbc"` | `"abc"` | Regular expressions run as JavaScript regexes: use `^` and `$`, not `\A` and `\z`. |
-| `[1] == [1]` (two arrays or hashes) | `true` | compared by identity | Compare ids or single values instead. |
-| `(-2.5).round` | `-3` | `-2` | Round positive numbers, or format with `format`. |
 | `format("%05d", n)` | `"00042"` | not supported | Only `%s`, `%d`, `%f`, `%.Nf` are supported in the browser. |
 | `name.blank?`, `name.present?` | error outside Rails | works | Use `name.strip.empty?` in reactive markup. |
 | `{ id: 1 }[:id]` | `1` | `1` (all keys become strings) | Use string keys everywhere (see [components](components.md#reactive-state--derived-locals)). |
+| `{ 1 => "a" }.keys`, `{ 1 => "a" }["1"]` | `[1]`, `nil` | `["1"]`, `"a"` | A key is a string in the browser, as JSON makes it: an integer or symbol key becomes its string. The order is kept. |
+| `{ 1 => "a", "1" => "b" }`, `{ a: 1, "a" => 2 }` | two keys | one key (`"1" => "b"`, `"a" => 2`) | Don't mix `1` and `"1"` (or `:a` and `"a"`) as keys of one hash. |
+| `[3, 1].group_by(&:odd?)` | keys `true`, `false` | keys `"true"`, `"false"` | Group by a string. |
+| `"a" < 1`, `[3, "a"].sort`, `nil > 0` | raises | `false`, `[3, "a"]`, `false` | Compare values of one type. |
 
 `.blank?` and `.present?` come from Rails (ActiveSupport). In a standalone Lyn app the server render fails with
 `undefined method 'blank?'` when reactive markup uses them, because that markup also runs on the server. Inside
