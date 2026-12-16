@@ -97,7 +97,9 @@ module Lyn
         "sprintf" => "format",
         "z_index" => "z_index",
         "z_index_next" => "z_index_next",
-        "z_index_release" => "z_index_release"
+        "z_index_release" => "z_index_release",
+        "is_allowed" => "is_allowed",
+        "isAllowed" => "is_allowed"
       }.freeze
 
       BINARY_OPS = {
@@ -359,7 +361,9 @@ module Lyn
           kids = jnode.children.map { |c| emit_jsx_vnode(c) }
           "__pe.frag(#{kids.join(', ')})"
         when ElementNode
-          attrs_pairs = jnode.attrs.map do |a|
+          perm_attr = jnode.attrs.find { |a| a.name == "permission" }
+          attrs_pairs = jnode.attrs.filter_map do |a|
+            next if a.name == "permission"
             key_js = JSON.generate(a.name)
             val_js = if a.name =~ /\Aon[A-Z]/
                        if a.kind == :expr
@@ -382,11 +386,20 @@ module Lyn
           attrs_js = attrs_pairs.empty? ? "null" : "{ #{attrs_pairs.join(', ')} }"
           kids = jnode.children.map { |c| emit_jsx_vnode(c) }
           args = [JSON.generate(jnode.tag), attrs_js, *kids]
-          "__pe.h(#{args.join(', ')})"
+          h_js = "__pe.h(#{args.join(', ')})"
+          if perm_attr
+            use_rb("is_allowed")
+            perm_js = emit_permission_attr_js(perm_attr)
+            "(__pe.rb.is_allowed(#{perm_js}) ? #{h_js} : null)"
+          else
+            h_js
+          end
         when ComponentNode
           # Child component rendered dynamically inside a block/list
           @used_modules["components"] = true
-          props_pairs = jnode.attrs.map do |a|
+          perm_attr = jnode.attrs.find { |a| a.name == "permission" }
+          props_pairs = jnode.attrs.filter_map do |a|
+            next if a.name == "permission"
             k = JSON.generate(a.name)
             v = case a.kind
                 when :string then JSON.generate(a.value)
@@ -406,7 +419,14 @@ module Lyn
             kids = jnode.children.map { |c| emit_jsx_vnode(c) }
             props_pairs << "\"children\": __pe.frag(#{kids.join(', ')})"
           end
-          "__pe.comp(#{JSON.generate(jnode.name)}, { #{props_pairs.join(', ')} })"
+          comp_js = "__pe.comp(#{JSON.generate(jnode.name)}, { #{props_pairs.join(', ')} })"
+          if perm_attr
+            use_rb("is_allowed")
+            perm_js = emit_permission_attr_js(perm_attr)
+            "(__pe.rb.is_allowed(#{perm_js}) ? #{comp_js} : null)"
+          else
+            comp_js
+          end
         else
           "null"
         end
@@ -427,6 +447,14 @@ module Lyn
 
       def use_rb(name)
         @used_rb[name] = true
+      end
+
+      def emit_permission_attr_js(attr)
+        case attr.kind
+        when :string then JSON.generate(attr.value)
+        when :expr then emit_expr(Prism.parse(attr.value).value)
+        else '""'
+        end
       end
 
       def emit_inline_vnode_handler(node, default_param)
@@ -707,6 +735,13 @@ module Lyn
           end
         end
 
+        # 4b. Permissions.allowed?("key") / Lyn::Permissions.allowed?("key")
+        if (m == "allowed?" || m == "allowed") && permissions_receiver?(node.receiver)
+          use_rb("is_allowed")
+          arg_js = args.first ? emit_expr(args.first) : '""'
+          return "__pe.rb.is_allowed(#{arg_js})"
+        end
+
         # 5. `navigate(url, shallow: ..., replace: ..., reload: ..., title: ...)`
         if node.receiver.nil? && m == "navigate"
           @used_modules["nav"] = true
@@ -854,6 +889,15 @@ module Lyn
         inner.requireds.each { |p| out << p.name.to_s if p.respond_to?(:name) } if inner.respond_to?(:requireds)
         inner.optionals.each { |p| out << p.name.to_s if p.respond_to?(:name) } if inner.respond_to?(:optionals)
         out
+      end
+
+      def permissions_receiver?(node)
+        return true if node.is_a?(Prism::ConstantReadNode) && node.name == :Permissions
+        if node.is_a?(Prism::ConstantPathNode) && node.name == :Permissions
+          parent = node.parent
+          return parent.nil? || (parent.is_a?(Prism::ConstantReadNode) && parent.name == :Lyn)
+        end
+        false
       end
 
       def dom_receiver?(node)

@@ -62,6 +62,22 @@ module Lyn
         Query.new(self, name.to_s)
       end
 
+      def table_exists?(name)
+        t = name.to_s
+        return !!@native.table_exists?(t) if @native && @native.respond_to?(:table_exists?)
+        !query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;", [t]).empty?
+      rescue StandardError
+        false
+      end
+
+      def columns(name)
+        t = name.to_s
+        return @native.columns(t).map(&:name) if @native && @native.respond_to?(:columns)
+        query("PRAGMA table_info(#{quote_ident(t)});").map { |r| r["name"].to_s }
+      rescue StandardError
+        []
+      end
+
       def quote_ident(name)
         clean = name.to_s.gsub(/[^A-Za-z0-9_]/, "")
         # The adapter's own quoting: MySQL reads "name" as a string, not a column
@@ -157,9 +173,13 @@ module Lyn
         else
           allowed_op = %w[= != <> < <= > >= LIKE IN].include?(op_or_val.to_s.upcase) ? op_or_val.to_s.upcase : "="
           if allowed_op == "IN" && val.is_a?(Array)
-            placeholders = val.map { "?" }.join(", ")
-            @wheres << "#{@conn.quote_ident(col)} IN (#{placeholders})"
-            @params.concat(val)
+            if val.empty?
+              @wheres << "1 = 0"
+            else
+              placeholders = val.map { "?" }.join(", ")
+              @wheres << "#{@conn.quote_ident(col)} IN (#{placeholders})"
+              @params.concat(val)
+            end
           else
             @wheres << "#{@conn.quote_ident(col)} #{allowed_op} ?"
             @params << val
@@ -341,6 +361,26 @@ module Lyn
           return @connections[key] = @factories[key].call
         end
         raise Error, "No Lyn::Db connection registered for :#{key}"
+      end
+
+      def connected?(name = :default)
+        key = name.to_sym
+        !!((@connections && @connections[key]) || (@factories && @factories[key]))
+      end
+      alias has_connection? connected?
+
+      def table_exists?(table_name, connection: :default)
+        return false unless connected?(connection)
+        self.connection(connection).table_exists?(table_name)
+      rescue StandardError
+        false
+      end
+
+      def columns(table_name, connection: :default)
+        return [] unless connected?(connection)
+        self.connection(connection).columns(table_name)
+      rescue StandardError
+        []
       end
 
       def table(table_name, connection: :default)

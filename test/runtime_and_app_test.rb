@@ -12,6 +12,15 @@ class RuntimeAndAppTest < Minitest::Test
     Lyn::Runtime::LiveHub.reset!
     Lyn::Runtime::ContextStore.reset_policies!
     Lyn::Runtime::ZIndex.reset!
+    Lyn::Permissions.reset!
+    Lyn::Admin.reset!
+    Lyn::Auth.reset!
+  end
+
+  def teardown
+    Lyn::Permissions.reset!
+    Lyn::Admin.reset!
+    Lyn::Auth.reset!
   end
 
   def test_taskboard_ssr_rpc_live_and_multipart_upload
@@ -100,7 +109,7 @@ class RuntimeAndAppTest < Minitest::Test
     tester.get("/_lyn/studio/api/overview").assert_ok
           .assert_json_path("framework", "lyn-rails")
           .assert_json_path("pagesCount", 2)
-          .assert_json_path("endpointsCount", 2)
+          .assert_json_path("endpointsCount", 9)
 
     routes = tester.get("/_lyn/studio/api/routes").assert_ok.json
     assert_includes routes["rpcs"].map { |r| r["name"] }, "move_task"

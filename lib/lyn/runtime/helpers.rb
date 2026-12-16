@@ -21,8 +21,18 @@ module Lyn
       Storage = ::Lyn::Storage
       Mail = ::Lyn::Mail
       Auth = ::Lyn::Auth
+      Permissions = ::Lyn::Permissions
+      Admin = ::Lyn::Admin
       Events = ::Lyn::Events
       Service = ::Lyn::Service
+
+      def is_allowed(permission, user = :__current__)
+        ::Lyn::Permissions.allowed?(permission, user)
+      end
+
+      def isAllowed(permission, user = :__current__)
+        ::Lyn::Permissions.allowed?(permission, user)
+      end
 
       def env(key, default = nil)
         ::Lyn::Env.get(key, default)

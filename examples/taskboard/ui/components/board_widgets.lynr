@@ -1,0 +1,8 @@
+permission "analytics.view", label: "View Board Analytics", group: "Analytics", description: "View open/completed KPI summary chip on the TaskBoard"
+def BoardAnalyticsChip(open_count: 0, total_count: 0)
+  return (
+    <span class="pill" data-analytics-chip="true">
+      Analytics: {open_count} open / {total_count} total
+    </span>
+  )
+end

@@ -1,0 +1,104 @@
+# Lyn Rails (.lynr · v0.2.2)
+
+> Version: v0.2.2 · Canonical: https://lynjsx.com/rails/llms.txt · Pinned: https://lynjsx.com/rails/v0.2.2/llms.txt
+> Zero-dependency full-stack JSX-in-Ruby framework (`v0.2.2`, Ruby 3.3+ / 4.0+ with built-in Prism parser, no Node.js). Components are capitalized Ruby methods returning inline JSX in `.lynr` files; static components ship 0 bytes of JavaScript, reactive islands compile to tree-shaken JS (`__pe.rb`), and lowercase methods called from event handlers become CSRF-protected server RPCs at `POST /_lyn/rpc`. Works standalone (built-in server / Rack) or inside Ruby on Rails 7.1+/8.0+ via `Lyn::Rails::Railtie`, and ships a production-ready Application Admin Console (`/_lyn/admin`) with Granular RBAC.
+
+## Install & Verification Loop
+
+```bash
+gem install lyn-rails             # or in Gemfile: gem "lyn-rails", "~> 0.2"
+lynr new my_app && cd my_app      # scaffold lyn.json, ui/pages/, public/
+lynr check --format=json          # Prism + JSX compile check (text|json|github; exit 0/1)
+lynr list --json                  # inspect discovered pages, endpoints, RPCs, components
+lynr serve --port 8080            # dev server + hot reload + Studio (/_lyn/studio) + Admin (/_lyn/admin)
+lynr cache                        # pre-compile .lynr files into .lyn-cache/compiled/
+bundle exec rake test             # run Minitest / Lyn::Testing::AppTester suite
+```
+
+Project config (`lyn.json`): `{"sources": ["ui"], "pages": "ui/pages", "cache": ".lyn-cache", "navigation": "spa", "public": "public", "bootstrap": "bootstrap.rb"}`. Set `"pages": false` to use explicit `route` declarations only; `"navigation": "mpa"` disables SPA navigation. `bootstrap.rb` runs once at startup (loaded by `serve`, `check`, `list`, `cache`, `queue:work`, `schedule:run`, and `AppTester`).
+
+## Writing `.lynr` Files
+
+```ruby
+# ui/pages/index.lynr  ->  GET /
+def save_name(name)                        # lowercase + called from handler = server RPC (POST /_lyn/rpc)
+  clean = validate({ name: name }, name: "required|min:2|max:80")
+  "Saved #{clean["name"].upcase}"
+end
+
+def Index                                  # capitalized + matches file name in ui/pages/ = page
+  name = state("")                         # reactive state (top-level of component)
+  status = state("")
+  Page.title(name == "" ? "Hello" : "Hello, #{name}")
+
+  return (
+    <main class="card">
+      <h1>Hello, {name == "" ? "stranger" : name}!</h1>
+      <input value={name} onInput={->(e) { name = e.target.value }} />
+      <button onClick={-> { status = save_name(name) }}>Save</button>
+      {status != "" ? <p>{status}</p> : nil}
+    </main>
+  )
+end
+```
+
+## Core Rules
+
+- **Components vs Functions**: Capitalized `def Name(prop:, opt: "x", children: nil)` is a component rendered as `<Name prop={v} />` (global across `sources`). Lowercase `def fn(...)` is file-private Ruby: SSR-only if called only on the server, compiled to JS (`__pe.fn.*`) if pure and called in reactive markup, or exposed as a server RPC (`POST /_lyn/rpc`) when called from an event handler.
+- **State, Derived Locals, Context, Live & Call**: Declare `x = state(init)`, `c = context("key", init)`, `rows = live("ch", fetch_fn())` (open channels in `bootstrap.rb` via `Lyn::Live.channel("ch")`, broadcast with `live_notify("ch", payload)`), and `data, status, err, loading, run, progress = call(url_or_lambda, initial: nil, method: "GET", lazy: nil)` at the top level of a component. Mutate state only in handlers. Single-assignment locals reading state (`total = price * qty`) recompute reactively in the browser.
+- **Handlers, DnD, `onMount` & HTML**: Use `-> { ... }` or `->(e) { ... }` (auto-awaits server RPCs; no `async`/`await`). Supports HTML5 Drag-and-Drop (`onDragStart`/`onDragOver`/`onDrop`/`onDragEnd`), `onMount={->(el) { ...; -> { cleanup } }}`, and `z_index`/`z_index_next`/`z_index_release`. `{text}` is HTML-escaped; for trusted HTML use `<div html={trusted_html}></div>` (no children).
+- **Pages, Layouts & SPA Nav**: Under `ui/pages/`, component name must match filename in CamelCase (`about_us.lynr` -> `def AboutUs` -> `/about-us`; `index.lynr` -> `/`). Required keyword args append path params (`def User(id:)` -> `/user/:id`), or place `route "/users/:id"` above `def`. `layout.lynr` (`def Layout(children:)`) wraps its folder; `not_found.lynr` (`def NotFound`) handles 404s. `Page.title`, `Page.head`, `Page.path`, `Page.redirect`, and `navigate(url, shallow: true)` handle reactive head and shallow History updates.
+- **Endpoints, Validation & Uploads**: Place `route "/api/...", method: "POST"` (or `methods: ["POST", "PATCH"]`), `auth`, `auth "ability"`, `permission "..."`, `rate_limit max: 30, per: 60` directly above a lowercase `def`. `validate(data, rules)` returns only validated keys and raises `Lyn::ValidationError` (HTTP 422). Multipart uploads receive `Lyn::Http::UploadedFile` (`file.validate!(max_bytes: ...)`, `file.bytes`, `file.filename`, `file.size`); binding the 6th `call()` slot (`progress`) streams 0-100% XHR upload progress.
+- **Full-Stack Batteries (0 Gem Deps)**: `Lyn::Env` (`.env` `load`/`get`/`int`/`bool`/`require!`), `Lyn::Db` (lazy `Db.register`, SQLite3 WAL + ActiveRecord/PG/MySQL, fluent `Db.table`, `Model` with `live_channel`, `Migrator`), `Lyn::Cache` (`MemoryStore`, `FileStore`, pure-Ruby RESP2 `RedisStore`), `Lyn::Queue` (`use_directory`, `define`, `dispatch_job`, `job.progress`, `job_progress`, `lynr queue:work`), `Lyn::Schedule` (`every_minute`, `hourly`, `daily_at`, `weekly`, `lynr schedule:run`), `Lyn::Storage` (`LocalDisk`, pure-Ruby SigV4 `S3Disk`), `Lyn::Mail` (`LogDriver`, `ArrayDriver`, `SmtpDriver`, `deliver`), `Lyn::Auth` (PBKDF2, HMAC signed sessions, `session_middleware`, CSRF, OAuth 2.0 PKCE), `Lyn::Events` (`on`/`once`/`emit`), `Lyn::Service` (`--split=ROLE`, `X-Lyn-Service-Sig`), Rails `Lyn::Rails::Railtie` (`<%= lyn("Comp") %>`, `render_lyn`).
+- **Studio, LSP & Testing**: `lynr serve` enables **Lyn Studio** at `/_lyn/studio` (dev-only loopback UI: Overview, Routes & RPC Playground, Live Hub, Queue, Profiler, Diagnostics, plus topbar `Admin` link). `lynr lsp` runs the built-in stdio LSP 3.17 server; `Lyn::Testing::AppTester` tests pages, RPCs, uploads, auth, and admin without a socket.
+
+## Application Admin Console (`/_lyn/admin`) & Granular RBAC
+
+- **Enable & Fail-Closed Production Guard**: Auto-enabled alongside Studio in `lynr serve` (and mounted automatically by `Lyn::Rails::Middleware` in Rails). Configure in standalone `server.rb` or Rails initializer with `app.admin(ability: "admin", title: "Acme Admin", allowed_hosts: [...], prefix: "/_lyn/admin")` — also accepts `guard:`, `authenticate:`, `built_in_login:`, `require_login:`, `auto_discover:`, `include_all:`. In production (`LYN_ENV`/`RAILS_ENV`/`RACK_ENV`/`APP_ENV=production`), `app.admin` fails closed (raises `Lyn::Error`) unless `ability:`, `guard:`, `authenticate:`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured.
+- **Built-in Login & Localhost Dev Quick Admin Picker**: Serves rate-limited login (`/_lyn/admin/login`, 10 attempts / 60s), HMAC-signed `HttpOnly` session cookies, `X-Lyn-Admin: 1` + same-origin API checks, and a development-only localhost Quick Admin Sign-In selector (`POST /_lyn/admin/api/dev-login`, admin roles only, disabled in production).
+- **Discovery, 9 Typed Renderers, CSV & Docs**: Annotate endpoints, public RPCs, or admin-only `.lynr` functions with `admin group: "Users", type: Lyn::Admin::TABLE, title: "...", columns: %w[...], fields: { ... }, confirm: "...", danger: true, ability: "..."` (plus convention auto-discovery for `/api/admin/*`, `admin_*`, `auth :admin`; use `admin hidden: true` to exclude). Configure tabs and plain Ruby callables in `bootstrap.rb` with `Lyn::Admin.group("Users", icon: "users", order: 2)` and `Lyn::Admin.register("id", ...) { ... }`. Supports 9 renderers (`stats`, `table`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), paired CSV Export + drag-and-drop/Paste CSV Import with downloadable templates, 23 crisp SVG-only icons (zero emojis), a fixed bottom 9-guide `Documentation` dock on every tab, and contextual `Tab Docs`.
+- **Granular RBAC & Permission Objects (`/_lyn/admin#rbac/roles`)**:
+  - **4 ways to declare/check in `.lynr`** (auto-discovered into `/_lyn/admin#rbac/permissions`):
+    1. JSX tag or component: `<div permission="tasks.delete">...</div>`, `<BillingPanel permission="billing.view" />` (omitted on SSR + client when denied; `permission` attribute stripped from DOM HTML).
+    2. Component/page/endpoint/RPC declaration: `permission "analytics.view", label: "View Analytics", group: "Analytics", fallback: ""` above `def`.
+    3. Component body: `can_edit = isAllowed("tasks.edit")` or `return "" unless is_allowed("tasks.view")`.
+    4. Inline JSX: `{isAllowed("tasks.create") && <button ...>New</button>}` or `{is_allowed("tasks.export|tasks.manage") ? ... : ...}`.
+  - **Hydration & Auth Delegation**: Effective permissions hydrate into `<meta name="lyn-permissions" content='[...]'>` so client updates match SSR. `Lyn::Auth.can?` / `Lyn::Auth.allowed?` check explicit `Lyn::Auth.define_gate` callbacks first, then delegate to `Lyn::Permissions.allowed?`.
+  - **Programmatic `Lyn::Permissions` API** (auto-creates 7 RBAC tables in `Lyn::Db`, or uses in-memory store without DB): `Lyn::Permissions.define(key, label:, category:, description:)`, `create_role(name, slug:, permissions: %w[tasks.* analytics.view])`, `create_user_group(name, slug:, role_ids:, member_ids:)`, `allowed?("tasks.edit|tasks.manage", user)` (supports `*`, `prefix.*`, `prefix:*`, `a|b`), `allowed_all?(keys, user)`, `inspect_user(id)`, `grant(keys)`, `resolve_using { |u| ... }`.
+
+## Security Defaults & Common Mistakes (Don'ts)
+
+- **Security defaults**: `POST /_lyn/rpc` requires `Content-Type: application/json`, `X-Lyn-Rpc: 1` (or `config.csrf_verifier`), and same-origin headers; unsafe endpoint methods reject cross-site `Origin`/`Sec-Fetch-Site: cross-site` unless listed in `config.allowed_origins`. `LYN_APP_SECRET` is mandatory in production; `max_body_bytes` defaults to 16 MiB; unsafe URLs (`javascript:`, `vbscript:`, non-image `data:`) become `about:blank`; `Lyn::Auth.encode_session` cookies are signed, not encrypted (never store secrets or sign non-session tokens with it).
+- **Don't use symbol keys in state/RPC hashes**: Use string keys (`{ "id" => 1 }`, `item["id"]`) everywhere; JSON round-trips always return string keys.
+- **Don't use `[id].lynr` filenames**: Lyn Rails uses required keyword arguments (`def User(id:)`) or explicit `route "/users/:id"` — bracket filenames are ignored.
+- **Don't render `<Component />` tags inside reactive lists/conditionals or reference plain locals/constants in reactive markup**: Write inline markup inside `.map` and keep reactive values in `state()`, props, or single-assignment derived locals. Never name block variables `it`, `s`, `p`, or `e`.
+- **Don't chain Ruby methods directly on browser DOM values**: Store `raw = e.target.value` first, then call `raw.strip`. Always call `e.preventDefault()` with parentheses in `onSubmit`.
+- **Don't rely on page `auth` to protect RPCs**: Every server function callable via `POST /_lyn/rpc` needs its own `auth` / `permission` guard and `validate(...)`.
+- **Don't call `Lyn::Mail.deliver_component` or `Lyn::Cache.flush` on `RedisStore`**: Render the component HTML first and pass it to `Lyn::Mail.deliver(html: ...)`; use versioned keys instead of `flush` with `RedisStore`.
+
+## Docs
+
+Online docs: https://lynjsx.com/rails/docs
+
+- [Getting Started, Config & .env](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/getting-started.md): install, `lynr new`, `lyn.json`, `Lyn::Env`
+- [How Lyn Rails Works](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/concepts.md): server vs browser execution model, islands, glossary
+- [Common Snippets & Cookbook](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/snippets.md): copy-paste recipes for forms, search, modals, jobs, uploads, `live()`
+- [CLI Commands & Scaffolding](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/cli.md): full `lynr` CLI reference
+- [Components, State, call() & DnD](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/components.md): props, `state()`, derived locals, handlers, `call()`, DnD, `onMount`, `permission`
+- [Pages, Layouts & SPA Navigation](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/pages.md): file-based URLs, `route`, `layout.lynr`, `not_found.lynr`, shallow `navigate()`
+- [Shared Context, Page & z_index](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/context.md): `context()`, reactive `Page.*`, semantic `z_index` layers
+- [Ruby Functions in the Browser](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/browser-stdlib.md): supported `__pe.rb` methods and Ruby-vs-JS differences
+- [JSON Endpoints, Validation & Middleware](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/endpoints.md): `route`, `validate()`, `Lyn::Http::Response`, `app.use`
+- [Database, Query Builder, Models & Migrations](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/database.md): `Lyn::Db`, lazy `register`, WAL SQLite3, ActiveRecord, `Model`, `Migrator`
+- [Cache & Zero-Dep Redis Driver](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/cache.md): `MemoryStore`, `FileStore`, pure-Ruby RESP2 `RedisStore`
+- [File Uploads, Local Disk & S3/R2 Storage](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/uploads-and-storage.md): `UploadedFile`, `LocalDisk`, pure-Ruby SigV4 `S3Disk`
+- [Mailer & Component HTML Emails](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/mail.md): `Lyn::Mail`, `LogDriver`, `ArrayDriver`, `SmtpDriver`, queued emails
+- [Auth, Signed Sessions, CSRF & OAuth 2.0](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/auth-and-middleware.md): PBKDF2, sessions, `auth`, `rate_limit`, `Lyn::Permissions`, CSRF, OAuth PKCE, `Lyn::Config`
+- [Admin Console (/_lyn/admin) & Granular RBAC](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/admin.md): `admin(...)`, `app.admin(...)`, 9 renderers, CSV import/export, login + localhost picker, Roles & User Groups
+- [Realtime live() Subscriptions & LiveHub](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/live.md): `Lyn::Live.channel`, `live()`, `live_notify()`, ETag 304 polling, SSE
+- [Live Updates, Uploads & Guards Overview](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/live-and-uploads.md): combining `live()`, multipart uploads, and auth guards
+- [Durable Job Queue & Cron Scheduler](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/queue-and-schedule.md): `Lyn::Queue`, `job.progress`, `job_progress()`, `Lyn::Schedule`
+- [Microservices (--split) & Rails](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/microservices.md): `lynr serve --split`, `Lyn::Service`, `X-Lyn-Service-Sig`, `Lyn::Events`
+- [Ruby on Rails Integration](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/rails-integration.md): `Lyn::Rails::Railtie`, `lyn()`, `render_lyn`, Warden/Devise auth, CSRF
+- [Lyn Studio, LSP 3.17 & AppTester](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/studio-lsp-testing.md): `/_lyn/studio`, `lynr lsp`, `Lyn::Testing::AppTester`
+- [CLI, LSP, Testing & Backtraces](https://raw.githubusercontent.com/lynjsx/lyn-rails/main/docs/cli-lsp-testing.md): quick CLI reference and `.lynr`-mapped error backtraces

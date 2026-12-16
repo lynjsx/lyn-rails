@@ -38,6 +38,9 @@ module Lyn
         if @app.project.config.studio_enabled?
           puts "[lyn-rails] Lyn Studio UI: http://#{@host}:#{@port}#{@app.project.config.studio_path}"
         end
+        if @app.respond_to?(:admin_enabled?) && @app.admin_enabled?
+          puts "[lyn-rails] Lyn Admin UI:  http://#{@host}:#{@port}#{@app.admin_prefix}"
+        end
         $stdout.flush
 
         # Closing the listening socket inside the trap itself would fight the accept() it interrupts

@@ -100,6 +100,9 @@ class CliLspAndDevServerTest < Minitest::Test
   ensure
     server&.stop
     thread&.join(1)
+    Lyn::Permissions.reset!
+    Lyn::Admin.reset!
+    Lyn::Auth.reset!
   end
 
   def test_browser_js_runtime_hydration_and_reactivity_in_node

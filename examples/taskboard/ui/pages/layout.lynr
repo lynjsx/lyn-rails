@@ -10,7 +10,8 @@ def Layout(children:)
         <nav>
           <a href="/">Board</a>
           <a href="/about">About (0 JS)</a>
-          <a href="/_lyn/studio" data-reload>⚙ Lyn Studio</a>
+          <a href="/_lyn/admin" data-reload>Lyn Admin</a>
+          <a href="/_lyn/studio" data-reload>Lyn Studio</a>
         </nav>
       </header>
       <main>{children}</main>

@@ -5,7 +5,8 @@ library (`OpenSSL`, no gems):
 
 - password hashing (PBKDF2-HMAC-SHA256),
 - signed session cookies (HMAC-SHA256, with an expiry time),
-- the `auth` and `rate_limit` guards for pages, server functions and endpoints,
+- the `auth`, `permission` and `rate_limit` guards for pages, server functions, components and endpoints,
+- Granular RBAC Permission Objects, Roles, and User Groups (`Lyn::Permissions`),
 - protection against cross-site requests (CSRF),
 - helpers for "Sign in with Google / GitHub" (OAuth 2.0 with PKCE).
 
@@ -23,6 +24,7 @@ Contents:
 - [Signed Stateless Session Cookies](#signed-stateless-session-cookies)
 - [Use case: sign up, log in, log out](#use-case-sign-up-log-in-log-out)
 - [Declarative `auth` & `rate_limit` Guards](#declarative-auth--rate_limit-guards)
+- [Granular RBAC: Permission Objects, Roles & User Groups](#granular-rbac-permission-objects-roles--user-groups)
 - [Rate limiting](#rate-limiting)
 - [Cross-Site Request Protection](#cross-site-request-protection) and [CSRF Helpers](#csrf-helpers)
 - [OAuth 2.0 PKCE (Google / GitHub / Auth0)](#oauth-20-pkce-google--github--auth0)
@@ -539,17 +541,21 @@ After logging in from `/login?next=%2Fdashboard`, the login endpoint above sends
 ### Admin-only pages and abilities
 
 An **ability** is a name for something a user may do: `"admin"`, `"users:delete"`, `"billing"`. You pick the
-names. `auth "users:delete"` asks `Lyn::Auth.allowed?(user, "users:delete")`, which checks, in this order:
+names. `Lyn::Auth.can?(ability, user)` and `auth "users:delete"` check access in this order:
 
-1. If the user object has a `can?` method, `user.can?(ability)` decides alone.
-2. Otherwise the user is allowed when:
+1. If an explicit gate was registered with `Lyn::Auth.define_gate(ability) { |u| ... }`, that gate decides alone.
+2. If the user object has a `can?` method, `user.can?(ability)` decides alone.
+3. Otherwise the user is allowed when:
    - `abilities` (an Array) contains the ability, or
    - `role` or `roles` contains the ability, or
    - `role` or `roles` contains `"admin"` (admins may do everything), or
-   - `user.admin?` returns `true`.
+   - `user.admin?` returns `true`, or
+   - `Lyn::Permissions.allowed?(ability, user)` returns `true` (evaluating Roles and User Groups from the Granular RBAC store).
 
 `abilities`, `role` and `roles` are read as Hash keys (String or Symbol) or as methods, so a session Hash, a
-`Struct` or an ActiveRecord model all work. A user that answers none of these is **denied**.
+`Struct` or an ActiveRecord model all work. A user that answers none of these is **denied**. Permission caches
+are cleared automatically on `Lyn::Auth.login`, `Lyn::Auth.logout`, `Lyn::Auth.current_user=`,
+`Lyn::Auth.with_user`, `Lyn::Auth.define_gate`, and `Lyn::Auth.reset!`.
 
 ```ruby
 Lyn::Auth.allowed?({ "role" => "admin" }, "users:delete")                                  # => true
@@ -651,6 +657,78 @@ entirely (Rails sets it to Warden's user), and set `req.user` in a middleware wh
 - A server function that has `auth` never runs in the browser; it always goes to the server.
 
 When used inside Ruby on Rails, `Lyn::Rails::Middleware` automatically resolves Devise / Warden `current_user`.
+
+---
+
+## Granular RBAC: Permission Objects, Roles & User Groups
+
+When flat roles (`"admin"`, `"member"`) are not fine-grained enough, use `Lyn::Permissions` for **Granular RBAC**
+with named **Permission Objects**, **Roles**, and **User Groups** — managed interactively in the
+[Admin Console (`/_lyn/admin`)](admin.md#8-granular-rbac--permission-objects-roles--user-groups) or via Ruby.
+
+### Declaring & checking permissions in `.lynr`
+
+1. **Endpoints, server functions (RPCs), pages, and components (`permission(...)`)**:
+   ```ruby
+   # Enforces HTTP 401 (signed out) / 403 (missing permission) on endpoints and RPCs:
+   permission "tasks.delete", label: "Delete Tasks", group: "Tasks"
+   route "/api/tasks/:id", method: "DELETE"
+   def delete_task(id)
+     Db.table("tasks").where("id", id.to_i).delete
+     { "deleted" => id.to_i }
+   end
+
+   # Hides a component (or renders fallback HTML) when denied:
+   permission "analytics.view", label: "View Board Analytics", group: "Analytics", fallback: ""
+   def AnalyticsWidget
+     return <div class="analytics">...</div>
+   end
+   ```
+2. **JSX tags (`permission="..."`)**: `<div permission="tasks.delete">...</div>` and `<BillingPanel permission="billing.view" />` omit unauthorized elements on both SSR and browser renders and strip the `permission` attribute from the DOM.
+3. **Inline checks (`is_allowed("key")` / `isAllowed("key")`)**: evaluate the active user's effective permissions on SSR and in hydrated browser islands via `<meta name="lyn-permissions" content='[...]'>`.
+
+### Managing Roles & User Groups (`Lyn::Permissions`)
+
+When `Lyn::Db` is connected, `Lyn::Permissions` persists to 7 auto-created tables (`lyn_permission_objects`,
+`lyn_roles`, `lyn_role_permissions`, `lyn_user_groups`, `lyn_user_group_members`, `lyn_group_roles`,
+`lyn_user_roles`). Without a database connection, it seamlessly uses a thread-safe in-memory store.
+
+```ruby
+Lyn::Permissions.define(
+  "tasks.export",
+  label: "Export Tasks CSV",
+  category: "Tasks",
+  description: "Download task lists as CSV files."
+)
+
+lead_role = Lyn::Permissions.create_role(
+  "Board Lead",
+  slug: "lead",
+  description: "Full task management and analytics.",
+  permissions: %w[tasks.* analytics.view]
+)
+
+Lyn::Permissions.create_user_group(
+  "Engineering Leads",
+  slug: "engineering-leads",
+  role_ids: [lead_role["id"]],
+  member_ids: [2, 5]
+)
+
+Lyn::Permissions.allowed?("tasks.delete", user)        # => true (matched by tasks.*)
+Lyn::Permissions.allowed?("tasks.edit|tasks.manage")   # OR expression (| or ,)
+Lyn::Permissions.allowed_all?(%w[tasks.create analytics.view], user)
+Lyn::Permissions.inspect_user(2)                       # => { groups:, roles:, effective_permissions: }
+```
+
+Wildcards (`*`, `tasks.*`, `billing:*`) and OR expressions (`tasks.edit|tasks.manage`) are supported everywhere.
+For unit tests or custom identity providers, use `Lyn::Permissions.grant(["tasks.*"])` (pass `nil` to restore) or
+`Lyn::Permissions.resolve_using { |user| ... }`.
+
+Because `Lyn::Auth.can?` and `Lyn::Auth.allowed?` delegate to `Lyn::Permissions.allowed?` whenever no explicit
+`Lyn::Auth.define_gate` callback matches, existing `auth "tasks.delete"` guards and `app.admin(ability: ...)`
+work automatically with Roles and User Groups managed under `/_lyn/admin#rbac/roles`. See the complete reference
+in [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).
 
 ---
 
@@ -1071,6 +1149,8 @@ inside Rails.
 | `csrf_verifier` | `nil` | `->(req) { true/false }`; replaces the `X-Lyn-Rpc` check on RPC; `false` gives 419 |
 | `rpc_guard` | `nil` | `->(fn_name, args, req, user) { true/false }`; runs before every server function; `false` gives 403. Set before the project is built |
 | `studio_hosts` | `[]` | Extra `Host` names Lyn Studio answers to (it only ever answers loopback clients) |
+| `admin` | `nil` (follows `hot_reload`) | Enable or disable auto-mounting the `/_lyn/admin` console; configure production auth via `app.admin(...)` |
+| `admin_path` | `"/_lyn/admin"` | Mount prefix for the built-in Application Admin Console (see [admin.md](admin.md)) |
 | `service_secret` | `LYN_SERVICE_SECRET` | Checks `X-Lyn-Service-Sig` on RPC (see [microservices](microservices.md)) |
 | `require_service_signature` | `false` | Refuses RPC without a valid service signature |
 
@@ -1120,6 +1200,7 @@ and `referrer-policy: strict-origin-when-cross-origin`; set a header to `nil` in
 
 ## Next steps
 
+- [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md): built-in admin UI, login + localhost quick picker, Permission Objects, Roles, and User Groups.
 - [Mail](mail.md): welcome emails and a password-reset link that can only be used once.
 - [Endpoints](endpoints.md): more about `route`, `validate` and middleware.
 - [Rails integration](rails-integration.md): Devise / Warden users inside Rails.

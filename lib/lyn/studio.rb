@@ -312,6 +312,7 @@ module Lyn
             <button class="pill" id="tb-live" onclick="switchTab('live','channels')" title="Live Hub cursor">Live: —</button>
             <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
             <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
+            <a class="pill" href="#{@project.config.admin_path}">Admin ↗</a>
             <a class="pill" href="/">App ↗</a>
           </div>
         </header>

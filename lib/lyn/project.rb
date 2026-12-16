@@ -23,7 +23,7 @@ module Lyn
     PageRoute = Struct.new(:pattern, :regex, :param_names, :file, :mod, :comp_def, :layouts, keyword_init: true)
     EndpointRoute = Struct.new(:pattern, :regex, :param_names, :methods, :file, :mod, :fn_def, keyword_init: true)
 
-    attr_reader :config, :compiled_files, :page_routes, :endpoint_routes,
+    attr_reader :config, :compiled_files, :modules, :page_routes, :endpoint_routes,
                 :server_registry, :components, :not_found_route
 
     def self.from_config(path = Dir.pwd)
@@ -371,6 +371,12 @@ module Lyn
       csrf_meta = csrf_token ? %(<meta name="csrf-token" content="#{Runtime::RawHtml.escape(csrf_token)}">) : ""
       rpc_meta = @config.rpc_path != "/_lyn/rpc" ? %(<meta name="lyn-rpc" content="#{Runtime::RawHtml.escape(@config.rpc_path)}">) : ""
       nav_meta = @config.navigation == "spa" ? '<meta name="lyn-navigation" content="spa">' : ""
+      perms_meta = if defined?(Lyn::Permissions) && Lyn::Permissions.active?
+                     perms_json = JSON.generate(Lyn::Permissions.effective_permissions)
+                     %(<meta name="lyn-permissions" content="#{Runtime::RawHtml.escape(perms_json)}">)
+                   else
+                     ""
+                   end
 
       <<~HTML
         <!DOCTYPE html>
@@ -382,6 +388,7 @@ module Lyn
         #{nav_meta}
         #{csrf_meta}
         #{rpc_meta}
+        #{perms_meta}
         #{head_tags}
         </head>
         <body>

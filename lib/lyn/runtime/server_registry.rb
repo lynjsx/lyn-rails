@@ -45,7 +45,7 @@ module Lyn
         else
           fn_name = payload["fn"].to_s
           args = payload["args"]
-          args = [] unless args.is_a?(Array)
+          args = [] unless args.is_a?(Array) || args.is_a?(Hash)
           result = invoke_one(fn_name, args, request: request, user: user)
           { "ok" => true, "result" => result }
         end
@@ -68,13 +68,24 @@ module Lyn
         call_with_params(entry.mod, entry.fn_def, args, request)
       end
 
-      # `auth` and `rate_limit` above a server function, endpoint or page (fn_def: anything with #name, #auth and
-      # #rate_limit). Raises AuthError (401 signed out, 403 lacking the ability) or RateLimitError.
+      # `auth`, `permission`, and `rate_limit` above a server function, endpoint or page.
+      # Raises AuthError (401 signed out, 403 lacking ability/permission) or RateLimitError.
       def authorize!(fn_def, user, request)
         if (auth = fn_def.auth)
           raise AuthError.new("Authentication required", 401) if user.nil?
           if auth.ability && !Lyn::Auth.allowed?(user, auth.ability)
             raise AuthError.new("Forbidden (#{auth.ability} required)", 403)
+          end
+        end
+        if fn_def.respond_to?(:permissions)
+          Array(fn_def.permissions).each do |perm|
+            next unless perm.enforce
+            if user.nil? && (!defined?(Lyn::Permissions) || !Lyn::Permissions.granted_override?)
+              raise AuthError.new("Authentication required", 401)
+            end
+            unless defined?(Lyn::Permissions) && Lyn::Permissions.allowed?(perm.key, user)
+              raise AuthError.new("Forbidden (permission '#{perm.key}' required)", 403)
+            end
           end
         end
         enforce_rate_limit!(fn_def.name.to_s, fn_def.rate_limit, request) if fn_def.respond_to?(:rate_limit) && fn_def.rate_limit
@@ -85,6 +96,10 @@ module Lyn
 
       def call_with_params(mod, fn_def, args, request)
         params = fn_def.params
+        if args.is_a?(Hash)
+          return call_with_named_args(mod, fn_def, args, request)
+        end
+
         req_count = params.count { |p| p.kind == :req }
         has_kw = params.any? { |p| p.kind == :keyreq || p.kind == :keyopt || p.kind == :keyrest }
 
@@ -103,6 +118,59 @@ module Lyn
             mod.public_send(fn_def.name, *args)
           end
         end
+      end
+
+      def call_with_named_args(mod, fn_def, args_hash, request)
+        str_args = args_hash.transform_keys(&:to_s)
+        pos_entries = []
+        kw_args = {}
+        fn_def.params.each do |p|
+          val = if %w[request req].include?(p.name) && request
+                  request
+                elsif str_args.key?(p.name)
+                  str_args[p.name]
+                else
+                  :__missing__
+                end
+          case p.kind
+          when :req
+            raise RpcError.new("#{fn_def.name}() missing required argument '#{p.name}'", 400) if val == :__missing__
+            pos_entries << [p, val]
+          when :opt
+            pos_entries << [p, val]
+          when :keyreq
+            raise RpcError.new("#{fn_def.name}() missing required argument '#{p.name}'", 400) if val == :__missing__
+            kw_args[p.name.to_sym] = val
+          when :keyopt
+            kw_args[p.name.to_sym] = val unless val == :__missing__
+          end
+        end
+        last_present = pos_entries.rindex { |(p, v)| p.kind == :req || v != :__missing__ }
+        pos_args = if last_present
+                     pos_entries[0..last_present].map do |(p, v)|
+                       v == :__missing__ ? parse_default_val(p.default_code) : v
+                     end
+                   else
+                     []
+                   end
+        if kw_args.empty?
+          mod.public_send(fn_def.name, *pos_args)
+        else
+          mod.public_send(fn_def.name, *pos_args, **kw_args)
+        end
+      end
+
+      def parse_default_val(code)
+        s = code.to_s.strip
+        return nil if s.empty? || s == "nil"
+        return true if s == "true"
+        return false if s == "false"
+        return s.to_i if s.match?(/\A-?\d+\z/)
+        return s.to_f if s.match?(/\A-?\d+\.\d+\z/)
+        return s[1...-1] if (s.start_with?('"') && s.end_with?('"')) || (s.start_with?("'") && s.end_with?("'"))
+        return [] if s == "[]"
+        return {} if s == "{}"
+        nil
       end
 
       def enforce_rate_limit!(fn_name, rl, request)

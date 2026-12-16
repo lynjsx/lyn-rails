@@ -180,6 +180,12 @@ module Lyn
         body_stmts = comp.prism_node.body.is_a?(Prism::StatementsNode) ? comp.prism_node.body.body : []
         compiled_lines = [line_mark(comp.prism_node.location.start_line, fixed: true)]
 
+        Array(comp.permissions).each do |perm|
+          next unless perm.enforce
+          fb = JSON.generate(perm.fallback.to_s)
+          compiled_lines << "return ::Lyn::Runtime::RawHtml.new(#{fb}) unless ::Lyn::Permissions.allowed?(#{JSON.generate(perm.key)})"
+        end
+
         if comp.is_interactive
           compiled_lines << "__lyn_island_id = ::Lyn::Runtime::ComponentContext.next_island_id"
           compiled_lines << "__lyn_state = {}"
@@ -378,6 +384,17 @@ module Lyn
       end
 
       def emit_element_ruby(el, plan, is_root: false)
+        perm_attr = el.attrs.find { |a| a.name == "permission" }
+        if perm_attr && !is_root && plan && perm_attr.kind == :expr && expr_reactive?(perm_attr.value)
+          slot = next_block_id
+          j_id = @jsx_nodes.length
+          @jsx_nodes << el
+          plan.blocks << { slot: slot, code: "__lyn_jsx__(#{j_id})", line: el.line }
+          plan.component.uses_blocks = true
+          ssr_el = emit_element_ruby(el, nil, is_root: false)
+          return "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + (#{ssr_el}).to_s + \"<!--/pe:b:#{slot}-->\")"
+        end
+
         tag = el.tag
         is_void = VOID_TAGS.include?(tag.downcase)
         el_id = nil
@@ -390,6 +407,9 @@ module Lyn
         end
 
         el.attrs.each do |attr|
+          # Permission guard attribute is stripped so it NEVER leaks into DOM HTML
+          next if attr.name == "permission"
+
           # Event handlers (`onClick`, `onInput`, `onSubmit`, `onMount`, `onDragStart`, `onDrop`, etc.)
           if attr.name =~ /\Aon([A-Z].*)\z/
             next unless plan
@@ -440,19 +460,32 @@ module Lyn
         attr_parts.each { |ap| open_tag << " + (#{ap})" }
         open_tag << ' + ">"'
 
-        if is_void
-          return "::Lyn::Runtime::RawHtml.new(#{open_tag})"
-        end
+        el_expr = if is_void
+                    "::Lyn::Runtime::RawHtml.new(#{open_tag})"
+                  elsif raw_html_expr
+                    "::Lyn::Runtime::RawHtml.new(#{open_tag} + (#{raw_html_expr}).to_s + \"</#{tag}>\")"
+                  else
+                    child_exprs = el.children.map { |c| emit_jsx_ruby(c, plan, is_root: false) }
+                    if child_exprs.empty?
+                      "::Lyn::Runtime::RawHtml.new(#{open_tag} + \"</#{tag}>\")"
+                    else
+                      "::Lyn::Runtime::RawHtml.new(#{open_tag} + ::Lyn::Runtime::RawHtml.join([#{child_exprs.join(', ')}]).to_s + \"</#{tag}>\")"
+                    end
+                  end
 
-        if raw_html_expr
-          return "::Lyn::Runtime::RawHtml.new(#{open_tag} + (#{raw_html_expr}).to_s + \"</#{tag}>\")"
-        end
-
-        child_exprs = el.children.map { |c| emit_jsx_ruby(c, plan, is_root: false) }
-        if child_exprs.empty?
-          "::Lyn::Runtime::RawHtml.new(#{open_tag} + \"</#{tag}>\")"
+        if perm_attr
+          perm_ruby = permission_attr_ruby(perm_attr)
+          "(::Lyn::Permissions.allowed?(#{perm_ruby}) ? (#{el_expr}) : ::Lyn::Runtime::RawHtml.new(''))"
         else
-          "::Lyn::Runtime::RawHtml.new(#{open_tag} + ::Lyn::Runtime::RawHtml.join([#{child_exprs.join(', ')}]).to_s + \"</#{tag}>\")"
+          el_expr
+        end
+      end
+
+      def permission_attr_ruby(attr)
+        case attr.kind
+        when :string then JSON.generate(attr.value)
+        when :expr then "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(attr.value, nil)})"
+        else '""'
         end
       end
 
@@ -484,7 +517,12 @@ module Lyn
       def emit_component_tag_ruby(comp_node, plan)
         # If inside an interactive parent and any prop reads reactive state, emit as a reactive block!
         reactive_props = plan && comp_node.attrs.any? { |a| a.kind == :expr && expr_reactive?(a.value) }
+        perm_attr = comp_node.attrs.find { |a| a.name == "permission" }
         call_ruby = build_component_call_ruby(comp_node)
+        if perm_attr
+          perm_ruby = permission_attr_ruby(perm_attr)
+          call_ruby = "(::Lyn::Permissions.allowed?(#{perm_ruby}) ? (#{call_ruby}) : ::Lyn::Runtime::RawHtml.new(''))"
+        end
 
         if reactive_props
           slot = next_block_id
@@ -502,7 +540,7 @@ module Lyn
       def build_component_call_ruby(comp_node)
         kw_parts = []
         comp_node.attrs.each do |a|
-          next if a.name == "key"
+          next if a.name == "key" || a.name == "permission"
           val_ruby = case a.kind
                      when :string then JSON.generate(a.value)
                      when :bool then "true"
@@ -620,7 +658,7 @@ module Lyn
 
       def indent(str, spaces)
         pad = " " * spaces
-        str.lines.map { |l| l.strip.empty? ? "" : "#{pad}#{l}" }.join
+        str.lines.map { |l| l.strip.empty? ? "\n" : "#{pad}#{l}" }.join
       end
 
       def walk_prism(node, &block)

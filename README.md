@@ -44,11 +44,14 @@ end
 | **Cron Scheduler** | `Lyn::Schedule` | 5-field cron matcher (`every_minute`, `hourly`, `daily_at`, `weekly`, `lynr schedule:run`) |
 | **Storage & S3/R2** | `Lyn::Storage` | `LocalDisk` + pure-Ruby AWS Signature V4 `S3Disk` (`put`, `get`, `delete`, `signed_url`) |
 | **Mailer** | `Lyn::Mail` | HTML emails rendered from components, `ArrayDriver`, `LogDriver`, pure-Ruby `SmtpDriver` (local relays/Mailpit; see [mail.md](docs/mail.md)) |
-| **Auth & Security** | `Lyn::Auth` | PBKDF2-HMAC-SHA256 passwords, HMAC-SHA256 signed sessions, CSRF, OAuth 2.0 PKCE, middleware |
+| **Auth & RBAC** | `Lyn::Auth`, `Lyn::Permissions` | PBKDF2-HMAC-SHA256 passwords, HMAC-SHA256 signed sessions, CSRF, OAuth 2.0 PKCE, Granular RBAC Permission Objects (`<div permission="key">`, `permission(...)`, `isAllowed`/`is_allowed`, Roles & User Groups), middleware |
+| **Admin Console** | `Lyn::Admin`, `Lyn::AdminPanel` | Built-in `/_lyn/admin` console (dev + production): 9 typed renderers, CSV Import/Export, Login + Localhost Quick Admin Picker, SVG-only icons, fixed 9-guide Docs dock, Access Control tab (see [admin.md](docs/admin.md)) |
 | **Realtime & Mesh** | `LiveHub`, `Events`, `Service` | Multiplexed ETag 304 + SSE `live()`, Domain Events, HMAC-signed microservice RPCs & `--split` |
-| **DX & Rails** | `Studio`, `Lsp`, `AppTester`, `Railtie` | Unified Lyn Studio (`/_lyn/studio`), LSP 3.17, `AppTester`, Rails `<%= lyn(...) %>` + `LiveModel` |
+| **DX & Rails** | `Studio`, `Lsp`, `AppTester`, `Railtie` | Unified Lyn Studio (`/_lyn/studio`, with `Admin ↗` link to `/_lyn/admin`), LSP 3.17, `AppTester`, Rails `<%= lyn(...) %>` + `LiveModel` |
 
 ## Documentation
+
+> Online docs: [lynjsx.com/rails/docs](https://lynjsx.com/rails/docs) · AI / LLM reference: [llms.txt](llms.txt)
 
 ### New to Lyn Rails? Start here
 
@@ -80,7 +83,8 @@ Then pick the topics your app needs from the lists below.
 - [Cache & Zero-Dep Redis Driver](docs/cache.md)
 - [File Uploads, Local Disk & S3/R2 Storage](docs/uploads-and-storage.md)
 - [Mailer & Component HTML Emails](docs/mail.md)
-- [Auth, Signed Sessions, CSRF & OAuth 2.0](docs/auth-and-middleware.md)
+- [Auth, Signed Sessions, CSRF, OAuth 2.0 & Granular RBAC](docs/auth-and-middleware.md)
+- [Admin Console (/_lyn/admin) & Granular RBAC](docs/admin.md)
 
 ### Realtime & Scale
 - [Realtime `live()` Subscriptions & LiveHub](docs/live.md)

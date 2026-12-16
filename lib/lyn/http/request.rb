@@ -44,14 +44,18 @@ module Lyn
         @body_too_large
       end
 
-      def self.build(method: "GET", path: "/", headers: {}, body: "", query: nil)
+      def self.build(method: "GET", path: "/", headers: {}, body: "", query: nil, remote_addr: "127.0.0.1")
         p_path, q = path.to_s.split("?", 2)
-        qs = query || q || ""
+        qs = if query.is_a?(Hash)
+               URI.encode_www_form(query)
+             else
+               query || q || ""
+             end
         env = {
           "REQUEST_METHOD" => method.to_s.upcase,
           "PATH_INFO" => p_path.empty? ? "/" : p_path,
           "QUERY_STRING" => qs,
-          "REMOTE_ADDR" => "127.0.0.1",
+          "REMOTE_ADDR" => remote_addr.to_s,
           "rack.input" => StringIO.new(body.to_s)
         }
         headers.each do |k, v|

@@ -9,6 +9,7 @@ require_relative "response"
 require_relative "../runtime/live_hub"
 require_relative "../runtime/browser_runtime"
 require_relative "../studio"
+require_relative "../admin_panel"
 require_relative "../service"
 
 module Lyn
@@ -44,6 +45,67 @@ module Lyn
         @middlewares = []
         @profiler = Lyn::RequestProfiler.new
         @studio = Lyn::Studio.new(project, @profiler)
+        @admin_panel = nil
+        if project.config.admin_enabled?
+          @admin_panel = Lyn::AdminPanel.new(
+            project,
+            allow_loopback_dev: true,
+            prefix: project.config.admin_path,
+            rpc_path: project.config.rpc_path,
+            studio_url: -> { @project.config.studio_enabled? ? @project.config.studio_path : nil }
+          )
+        end
+      end
+
+      # Mounts and configures the built-in `/_lyn/admin` Application Admin Console.
+      # Fail-closed in production: raises `Lyn::Error` unless `guard:`, `ability:`, `authenticate:`,
+      # or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured.
+      def admin(
+        guard: nil,
+        ability: nil,
+        authenticate: nil,
+        title: "Lyn Admin",
+        built_in_login: true,
+        require_login: nil,
+        auto_discover: true,
+        include_all: false,
+        allowed_hosts: [],
+        prefix: Lyn::AdminPanel::PREFIX
+      )
+        has_auth = !guard.nil? || !ability.nil? || !authenticate.nil? || Lyn::AdminPanel.env_credentials?
+        if Lyn::Auth.production? && !has_auth
+          raise Lyn::Error, "app.admin() requires ability:, authenticate:, guard:, or LYN_ADMIN_PASSWORD/LYN_ADMIN_PASSWORD_HASH in production"
+        end
+
+        @admin_panel = Lyn::AdminPanel.new(
+          @project,
+          title: title,
+          guard: guard,
+          ability: ability,
+          authenticate: authenticate,
+          built_in_login: built_in_login,
+          require_login: require_login,
+          auto_discover: auto_discover,
+          include_all: include_all,
+          allow_loopback_dev: !Lyn::Auth.production?,
+          allowed_hosts: allowed_hosts,
+          prefix: prefix,
+          rpc_path: @project.config.rpc_path,
+          studio_url: -> { @project.config.studio_enabled? ? @project.config.studio_path : nil }
+        )
+        self
+      end
+
+      def admin_panel
+        @admin_panel
+      end
+
+      def admin_enabled?
+        !@admin_panel.nil?
+      end
+
+      def admin_prefix
+        @admin_panel ? @admin_panel.prefix : @project.config.admin_path
       end
 
       def use(mw = nil, &block)
@@ -129,10 +191,19 @@ module Lyn
         Response.json({ "ok" => false, "error" => err.message, "exception" => err.class.name, "trace" => trace }, status: 500)
       end
 
-      # The signed-in user: config.auth_resolver's answer, else what a middleware put on req.user
+      # The signed-in user: config.auth_resolver's answer, else what a middleware put on req.user,
+      # else signed admin session cookie (if any), else thread-local `Lyn::Auth.current_user`.
       def resolve_user(req)
         user = @project.config.auth_resolver&.call(req)
         user = req.user if user.nil?
+        if user.nil? && (tok = req.cookies[Lyn::AdminPanel::COOKIE_NAME].to_s) && !tok.empty?
+          decoded = Lyn::Auth.decode_session(tok)
+          if decoded.is_a?(Hash)
+            decoded.delete("_exp")
+            user = decoded
+          end
+        end
+        user = Lyn::Auth.current_user if user.nil?
         req.user = user
       end
 
@@ -149,6 +220,11 @@ module Lyn
         # 0. Built-in Lyn Studio Developer UI (`/_lyn/studio`)
         if cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/"))
           return @studio.handle(req)
+        end
+
+        # 0b. Built-in Application Admin Console (`/_lyn/admin`)
+        if @admin_panel && @admin_panel.handles?(path)
+          return @admin_panel.handle(req)
         end
 
         # 1. Runtime JS assets (`/_lyn/assets/{lyn,nav,hmr}.js`)
@@ -230,7 +306,9 @@ module Lyn
         return Response.json({ "ok" => false, "error" => "Invalid JSON payload" }, status: 400) unless payload.is_a?(Hash)
 
         user = resolve_user(req)
-        result = @project.server_registry.dispatch(payload, request: req, user: user)
+        result = Lyn::Auth.with_user(user) do
+          @project.server_registry.dispatch(payload, request: req, user: user)
+        end
         Response.json(result, status: 200)
       end
 
@@ -323,82 +401,123 @@ module Lyn
           end
         end
         user = resolve_user(req)
-        @project.server_registry.authorize!(route.fn_def, user, req)
+        Lyn::Auth.with_user(user) do
+          @project.server_registry.authorize!(route.fn_def, user, req)
 
-        # Build positional/keyword arguments by matching route param names, `request`, `file`, and JSON/form inputs
-        all_inputs = req.params.merge(path_params)
-        pos_args = []
-        kw_args = {}
+          # Build positional/keyword arguments by matching route param names, `request`, `file`, and JSON/form inputs
+          all_inputs = req.params.merge(path_params)
+          pos_entries = []
+          kw_args = {}
 
-        route.fn_def.params.each do |p|
-          val = case p.name
-                when "request", "req"
-                  req
-                when "file", "upload"
-                  req.file(p.name) || all_inputs[p.name]
-                when "files"
-                  req.files
-                else
-                  if req.files.key?(p.name)
-                    req.files[p.name]
-                  elsif all_inputs.key?(p.name)
-                    all_inputs[p.name]
+          route.fn_def.params.each do |p|
+            val = case p.name
+                  when "request", "req"
+                    req
+                  when "file", "upload"
+                    req.file(p.name) || all_inputs[p.name]
+                  when "files"
+                    req.files
                   else
-                    :__missing__
+                    if req.files.key?(p.name)
+                      req.files[p.name]
+                    elsif all_inputs.key?(p.name)
+                      coerce_endpoint_param(all_inputs[p.name], p.default_code)
+                    else
+                      :__missing__
+                    end
                   end
-                end
 
-          case p.kind
-          when :req
-            pos_args << (val == :__missing__ ? nil : val)
-          when :opt
-            pos_args << val unless val == :__missing__
-          when :keyreq
-            kw_args[p.name.to_sym] = (val == :__missing__ ? nil : val)
-          when :keyopt
-            kw_args[p.name.to_sym] = val unless val == :__missing__
+            case p.kind
+            when :req
+              pos_entries << [p, val == :__missing__ ? nil : val]
+            when :opt
+              pos_entries << [p, val]
+            when :keyreq
+              kw_args[p.name.to_sym] = (val == :__missing__ ? nil : val)
+            when :keyopt
+              kw_args[p.name.to_sym] = val unless val == :__missing__
+            end
           end
+
+          last_present = pos_entries.rindex { |(p, v)| p.kind == :req || v != :__missing__ }
+          pos_args = if last_present
+                       pos_entries[0..last_present].map do |(p, v)|
+                         v == :__missing__ ? parse_param_default(p.default_code) : v
+                       end
+                     else
+                       []
+                     end
+
+          result = if kw_args.empty?
+                     route.mod.public_send(route.fn_def.name, *pos_args)
+                   else
+                     route.mod.public_send(route.fn_def.name, *pos_args, **kw_args)
+                   end
+
+          return result if result.is_a?(Response)
+          Response.json(result, status: 200)
         end
+      end
 
-        result = if kw_args.empty?
-                   route.mod.public_send(route.fn_def.name, *pos_args)
-                 else
-                   route.mod.public_send(route.fn_def.name, *pos_args, **kw_args)
-                 end
+      def parse_param_default(default_code)
+        s = default_code.to_s.strip
+        return nil if s.empty? || s == "nil"
+        return true if s == "true"
+        return false if s == "false"
+        return s.to_i if s.match?(/\A-?\d+\z/)
+        return s.to_f if s.match?(/\A-?\d+\.\d+\z/)
+        return s[1...-1] if (s.start_with?('"') && s.end_with?('"')) || (s.start_with?("'") && s.end_with?("'"))
+        return [] if s == "[]"
+        return {} if s == "{}"
+        nil
+      end
 
-        return result if result.is_a?(Response)
-        Response.json(result, status: 200)
+      def coerce_endpoint_param(val, default_code)
+        return val unless val.is_a?(String) && !default_code.to_s.strip.empty?
+        dc = default_code.to_s.strip
+        if dc == "true" || dc == "false"
+          low = val.strip.downcase
+          return false if %w[false 0 no off].include?(low) || low.empty?
+          return true if %w[true 1 yes on].include?(low)
+        elsif dc.match?(/\A-?\d+\z/) && val.strip.match?(/\A-?\d+\z/)
+          return val.strip.to_i
+        elsif dc.match?(/\A-?\d+\.\d+\z/) && val.strip.match?(/\A-?\d+(?:\.\d+)?\z/)
+          return val.strip.to_f
+        end
+        val
       end
 
       def handle_page(route, path_params, req)
-        if route.comp_def.auth || route.comp_def.rate_limit
-          user = resolve_user(req)
-          begin
-            @project.server_registry.authorize!(route.comp_def, user, req)
-          rescue AuthError => e
-            if e.status == 401 && @project.config.login_path
-              sep = @project.config.login_path.include?("?") ? "&" : "?"
-              return Response.redirect("#{@project.config.login_path}#{sep}next=#{URI.encode_www_form_component(req.path)}")
+        user = resolve_user(req)
+        Lyn::Auth.with_user(user) do
+          if route.comp_def.auth || route.comp_def.rate_limit
+            begin
+              @project.server_registry.authorize!(route.comp_def, user, req)
+            rescue AuthError => e
+              if e.status == 401 && @project.config.login_path
+                sep = @project.config.login_path.include?("?") ? "&" : "?"
+                return Response.redirect("#{@project.config.login_path}#{sep}next=#{URI.encode_www_form_component(req.path)}")
+              end
+              return Response.html("<h1>#{e.status == 401 ? '401 Unauthorized' : '403 Forbidden'}</h1>", status: e.status)
             end
-            return Response.html("<h1>#{e.status == 401 ? '401 Unauthorized' : '403 Forbidden'}</h1>", status: e.status)
           end
-        end
 
-        cookie_csrf = req.cookies["_lyn_csrf"].to_s
-        csrf = cookie_csrf.match?(/\A\h{32}\z/) ? cookie_csrf : SecureRandom.hex(16)
-        rendered = @project.render_page_route(
-          route,
-          params: path_params,
-          request_path: req.path,
-          csrf_token: csrf
-        )
-        return Response.redirect(rendered[:redirect], status: rendered[:status]) if rendered[:redirect]
+          cookie_csrf = req.cookies["_lyn_csrf"].to_s
+          csrf = cookie_csrf.match?(/\A\h{32}\z/) ? cookie_csrf : SecureRandom.hex(16)
+          rendered = @project.render_page_route(
+            route,
+            params: path_params,
+            request_path: req.path,
+            csrf_token: csrf
+          )
+          return Response.redirect(rendered[:redirect], status: rendered[:status]) if rendered[:redirect]
 
-        headers = { "x-content-type-options" => "nosniff" }
-        if csrf != cookie_csrf
-          headers["set-cookie"] = "_lyn_csrf=#{csrf}; Path=/; HttpOnly; SameSite=Lax#{req.https? ? '; Secure' : ''}"
+          headers = { "x-content-type-options" => "nosniff" }
+          if csrf != cookie_csrf
+            headers["set-cookie"] = "_lyn_csrf=#{csrf}; Path=/; HttpOnly; SameSite=Lax#{req.https? ? '; Secure' : ''}"
+          end
+          Response.html(rendered[:html], status: rendered[:status], headers: headers)
         end
-        Response.html(rendered[:html], status: rendered[:status], headers: headers)
       end
 
       def try_static(path)

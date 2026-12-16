@@ -33,6 +33,7 @@ when it starts:
 ```text
 [lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
 [lyn-rails] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
+[lyn-rails] Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin
 ```
 
 ### What each tab shows
@@ -78,6 +79,21 @@ curl -s http://127.0.0.1:8080/_lyn/studio/api/diagnostics # check results and pe
 
 The other endpoints are `GET /api/overview`, `GET /api/queue`, `GET /api/profiler`, `POST /api/profiler/clear`
 and `POST /api/live/notify` (body `{"channel": "...", "payload": ...}`), all under `/_lyn/studio`.
+
+### Jumping to Lyn Admin (`/_lyn/admin`)
+
+Studio's topbar includes an `Admin ↗` button that jumps straight to your application's built-in **Lyn Admin Console**
+(`config.admin_path`, defaulting to `/_lyn/admin`), which is auto-enabled alongside Studio during `lynr serve`.
+
+- **Lyn Studio (`/_lyn/studio`)** is strictly development-only (loopback diagnostics, RPC playground, Live Hub,
+  queue stats, profiler, and compiler diagnostics).
+- **Lyn Admin (`/_lyn/admin`)** is your application's own admin console — featuring 9 typed renderers (`stats`,
+  `table`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), CSV import/export, built-in login +
+  localhost dev quick admin picker, SVG-only icons, a fixed 9-guide Docs dock, and a Granular RBAC **Access Control**
+  tab — and runs in **both development and production** (fail-closed in production via `app.admin(...)`).
+
+See [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md) for setup, `admin(...)` annotations, and production
+security configuration.
 
 ### Why Studio only answers this machine
 
@@ -406,6 +422,8 @@ at the start of the test, as test 4 does.
 
 ## Next steps
 
+- [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md): built-in application admin panels, CSV import/export,
+  and Roles/User Groups access control.
 - [CLI, LSP and testing](cli-lsp-testing.md): every `lynr` command, and how errors and backtraces point at your
   `.lynr` lines.
 - [CLI reference](cli.md): all commands and flags in detail.

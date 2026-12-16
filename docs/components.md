@@ -1182,6 +1182,42 @@ Components can also talk to the page around them. These are covered in their own
 
 ---
 
+## Permission-Gated UI (`permission="..."`, `permission(...)`, `isAllowed` / `is_allowed`)
+
+You can gate HTML elements, child components, and whole page/component definitions with Granular RBAC Permission Objects directly inside `.lynr` files.
+
+- **JSX `permission="..."` attribute**: works on any HTML element or component tag. Unauthorized elements are omitted cleanly from both SSR HTML and reactive browser renders, and the `permission` attribute is stripped so it never leaks into DOM HTML:
+  ```ruby
+  <div permission="tasks.delete" class="danger-zone">
+    <button onClick={-> { delete_task(task["id"]) }}>Delete</button>
+  </div>
+  <BillingPanel permission="billing.view" />
+  ```
+- **Component declaration (`permission(...)`)**: declare a permission above a component `def` with optional `label:`, `group:`, and `fallback:` metadata:
+  ```ruby
+  permission "analytics.view", label: "View Board Analytics", group: "Analytics", fallback: ""
+  def AnalyticsWidget
+    return <div class="analytics">...</div>
+  end
+  ```
+- **Programmatic checks (`is_allowed("key")` / `isAllowed("key")`)**: use in component bodies and inline JSX conditionals (supports OR expressions like `"tasks.edit|tasks.manage"` and wildcards like `"tasks.*"`):
+  ```ruby
+  can_manage = isAllowed("board.manage_columns")
+
+  return (
+    <section>
+      {isAllowed("tasks.create") && <button onClick={open_create}>New Task</button>}
+      {is_allowed("tasks.export|tasks.manage") ? <a href="/export">Export CSV</a> : <span>Read-only</span>}
+    </section>
+  )
+  ```
+
+Effective permissions for the active user are evaluated on the server during SSR and hydrated into `<meta name="lyn-permissions" content='[...]'>` so client-side updates and SPA navigations stay consistent with server checks. Remember that hiding UI controls only controls presentation — always enforce permissions on your server functions and endpoints with `permission(...)` or `auth` too.
+
+Every declared permission key is automatically discovered and surfaced inside `/_lyn/admin#rbac/permissions` so administrators can assign them to Roles and User Groups. See [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md#8-granular-rbac--permission-objects-roles--user-groups) and [Auth & Middleware](auth-and-middleware.md#granular-rbac-permission-objects-roles--user-groups).
+
+---
+
 ## What Runs Where
 
 | Code | On the server (first render) | In the browser |
@@ -1286,4 +1322,5 @@ is sent to the browser. Pass only what the browser needs: `<Greeting name={user[
 - [Endpoints & Validation](endpoints.md): JSON APIs and all `validate` rules.
 - [Database](database.md): save the todo list and the kanban board for real.
 - [Realtime `live()`](live.md): push changes to every open browser.
+- [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md): built-in admin panels, CSV import/export, Permission Objects, Roles, and User Groups.
 - [Common Snippets & Cookbook](snippets.md): more copy-paste recipes.

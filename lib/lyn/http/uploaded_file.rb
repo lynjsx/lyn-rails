@@ -39,6 +39,10 @@ module Lyn
         @bytes.bytesize
       end
 
+      def read
+        @bytes
+      end
+
       def extension
         File.extname(@filename).delete_prefix(".").downcase
       end

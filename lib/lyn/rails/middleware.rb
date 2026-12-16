@@ -20,7 +20,8 @@ module Lyn
 
         if path == cfg.rpc_path || path == cfg.live_path ||
            path == "/_lyn/hmr" || path.start_with?(cfg.assets_path + "/") ||
-           (cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/")))
+           (cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/"))) ||
+           (lyn_app.admin_panel && lyn_app.admin_panel.handles?(path))
           # Wire Warden/Devise user automatically if no custom auth_resolver is set
           if cfg.auth_resolver.nil? && env["warden"]
             cfg.auth_resolver = ->(req) { req.env["warden"]&.user }

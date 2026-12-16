@@ -6,7 +6,8 @@ module Lyn
   class Config
     attr_accessor :root, :sources, :pages_dir, :cache_dir, :navigation,
                   :bootstrap, :public_dir, :rpc_path, :live_path, :assets_path,
-                  :hot_reload, :studio, :studio_path, :csrf_verifier, :auth_resolver, :rpc_guard,
+                  :hot_reload, :studio, :studio_path, :admin, :admin_path,
+                  :csrf_verifier, :auth_resolver, :rpc_guard,
                   :studio_hosts, :allowed_origins, :trusted_proxies, :max_body_bytes, :login_path,
                   :security_headers, :error_logger, :service_secret, :require_service_signature
 
@@ -33,6 +34,8 @@ module Lyn
       @hot_reload = false
       @studio = nil
       @studio_path = "/_lyn/studio"
+      @admin = nil
+      @admin_path = "/_lyn/admin"
       @csrf_verifier = nil
       @auth_resolver = nil
       @rpc_guard = nil
@@ -95,6 +98,10 @@ module Lyn
 
     def studio_enabled?
       @studio.nil? ? !!@hot_reload : !!@studio
+    end
+
+    def admin_enabled?
+      @admin.nil? ? !!@hot_reload : !!@admin
     end
 
     def bootstrap_path
