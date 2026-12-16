@@ -141,6 +141,39 @@ __lyn.extend('nav', ({ global, lyn, hydrateAll, rpcUrl, pageUrl, whenReady }) =>
           continue;
         }
       }
+      const prop = el.getAttribute('property') || '';
+      if (tag === 'meta' && prop) {
+        const current = head.querySelector('meta[property="' + prop + '"]');
+        if (current) {
+          current.setAttribute('content', el.getAttribute('content') || '');
+          continue;
+        }
+      }
+      if (tag === 'link') {
+        const rel = (el.getAttribute('rel') || '').toLowerCase();
+        if (rel === 'canonical') {
+          const current = head.querySelector('link[rel="canonical"]');
+          if (current) {
+            current.setAttribute('href', el.getAttribute('href') || '');
+            continue;
+          }
+        }
+        if (rel === 'alternate' && el.getAttribute('type') === 'text/plain') {
+          const current = head.querySelector('link[rel="alternate"][type="text/plain"]');
+          if (current) {
+            current.setAttribute('href', el.getAttribute('href') || '');
+            if (el.hasAttribute('title')) current.setAttribute('title', el.getAttribute('title') || '');
+            continue;
+          }
+        }
+      }
+      if (tag === 'script' && el.getAttribute('type') === 'application/ld+json') {
+        const current = head.querySelector('script[type="application/ld+json"]');
+        if (current) {
+          current.textContent = el.textContent;
+          continue;
+        }
+      }
       if (tag === 'script') {
         const s = document.createElement('script');
         for (const attr of Array.from(el.attributes)) s.setAttribute(attr.name, attr.value);
