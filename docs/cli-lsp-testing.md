@@ -16,7 +16,9 @@
 
 ## Lyn Studio (`/_lyn/studio`)
 
-Automatically enabled in `lynr serve` and Rails development mode (`Rails.env.development?`). Shares the unified Lyn Studio layout across dark and light themes:
+Automatically enabled in `lynr serve` and Rails development mode (`Rails.env.development?`). Studio answers only
+requests from this machine: a loopback client, a loopback `Host` (add others with `config.studio_hosts`), and for
+POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Studio layout across dark and light themes:
 
 - **Overview**: Ruby version, `lyn-rails` version, static vs interactive component counts, pages/endpoints/RPCs, and redacted runtime environment variables.
 - **Routes & RPC Playground**: browse all `.lynr` pages and endpoints, select any Ruby server function, pass JSON arguments, and invoke live RPCs with timing & formatted output.

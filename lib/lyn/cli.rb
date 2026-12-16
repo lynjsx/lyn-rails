@@ -167,6 +167,11 @@ module Lyn
       if split_role
         ENV["LYN_SPLIT_ROLE"] = split_role.to_s
         puts "Lyn split service role: #{split_role}"
+        # A service node takes only signed calls from its mesh, once there is a secret to check them with
+        if split_role.to_s != "ui" && !app.project.config.service_secret.to_s.empty?
+          app.project.config.require_service_signature = true
+          puts "RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)"
+        end
       end
       Http::DevServer.new(app, host: host, port: port).start
       0

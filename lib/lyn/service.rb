@@ -4,6 +4,7 @@ require "json"
 require "net/http"
 require "uri"
 require "openssl"
+require_relative "auth"
 
 module Lyn
   # Microservices RPC mesh & `--split` service router.
@@ -24,14 +25,24 @@ module Lyn
         }
       end
 
-      def sign(body, secret)
-        OpenSSL::HMAC.hexdigest("SHA256", secret.to_s, body.to_s)
+      # How long a signed call stays valid: a captured request can't be replayed after this
+      MAX_SKEW = 300
+
+      # Signature header value for body at time ts: "t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<body>">".
+      # Covering the time means a captured call (charge_invoice(42, 4900)) can't be sent again later.
+      def sign(body, secret, ts: Time.now.to_i)
+        "t=#{ts.to_i},v1=#{OpenSSL::HMAC.hexdigest('SHA256', secret.to_s, "#{ts.to_i}.#{body}")}"
       end
 
-      def verify_signature(body, provided_sig, secret)
+      # Whether provided_sig (an X-Lyn-Service-Sig value) signs body with secret, made within MAX_SKEW seconds.
+      def verify_signature(body, provided_sig, secret, now: Time.now.to_i, max_skew: MAX_SKEW)
         return false if provided_sig.to_s.empty? || secret.to_s.empty?
-        expected = sign(body, secret)
-        expected.bytesize == provided_sig.bytesize && expected == provided_sig
+        m = /\At=(\d{1,12}),v1=([0-9a-f]{64})\z/.match(provided_sig.to_s.strip)
+        return false unless m
+        ts = m[1].to_i
+        return false if (now.to_i - ts).abs > max_skew.to_i
+        expected = OpenSSL::HMAC.hexdigest("SHA256", secret.to_s, "#{ts}.#{body}")
+        Lyn::Auth.secure_compare(expected, m[2])
       end
 
       def call(service_name, fn_name, args = [], timeout: 10)

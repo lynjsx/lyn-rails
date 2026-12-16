@@ -6,7 +6,18 @@ module Lyn
   class Config
     attr_accessor :root, :sources, :pages_dir, :cache_dir, :navigation,
                   :bootstrap, :public_dir, :rpc_path, :live_path, :assets_path,
-                  :hot_reload, :studio, :studio_path, :csrf_verifier, :auth_resolver, :rpc_guard
+                  :hot_reload, :studio, :studio_path, :csrf_verifier, :auth_resolver, :rpc_guard,
+                  :studio_hosts, :allowed_origins, :trusted_proxies, :max_body_bytes, :login_path,
+                  :security_headers, :error_logger, :service_secret, :require_service_signature
+
+    # Peers whose X-Forwarded-For is believed: loopback and private networks (a reverse proxy on the same host or LAN)
+    DEFAULT_TRUSTED_PROXIES = %w[127.0.0.0/8 ::1/128 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 fc00::/7].freeze
+
+    DEFAULT_SECURITY_HEADERS = {
+      "x-content-type-options" => "nosniff",
+      "x-frame-options" => "SAMEORIGIN",
+      "referrer-policy" => "strict-origin-when-cross-origin"
+    }.freeze
 
     def initialize(root: Dir.pwd)
       @root = File.expand_path(root)
@@ -25,6 +36,20 @@ module Lyn
       @csrf_verifier = nil
       @auth_resolver = nil
       @rpc_guard = nil
+      @studio_hosts = []          # extra Host names Studio answers to, besides localhost / 127.0.0.1 / [::1]
+      @allowed_origins = []       # origins (https://app.example.com) allowed to send unsafe cross-site requests
+      @trusted_proxies = DEFAULT_TRUSTED_PROXIES.dup
+      @max_body_bytes = 16 * 1024 * 1024
+      @login_path = nil           # where pages guarded by `auth` send signed-out visitors (401 page when nil)
+      @security_headers = DEFAULT_SECURITY_HEADERS.dup
+      @error_logger = ->(err, req) { warn "[lyn-rails] #{req&.method} #{req&.path}: #{err.class}: #{err.message}" }
+      @service_secret = ENV["LYN_SERVICE_SECRET"]
+      @require_service_signature = false
+    end
+
+    # Whether error details may be shown to the client (hot-reload / development only).
+    def debug?
+      !!@hot_reload
     end
 
     def self.load_file(path)

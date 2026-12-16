@@ -2,18 +2,21 @@
 
 require "json"
 require_relative "../errors"
+require_relative "../auth"
 
 module Lyn
   module Runtime
     # Manages registered Ruby server functions callable via POST /_lyn/rpc (zero async/await).
     class ServerRegistry
       MAX_BATCH = 100
+      MAX_BUCKETS = 10_000
 
       Entry = Struct.new(:name, :mod, :fn_def, keyword_init: true)
 
       def initialize
         @entries = {}
         @rate_buckets = {}
+        @bucket_windows = {}
         @mutex = Mutex.new
         @guard = nil
         @auth_resolver = nil
@@ -54,32 +57,28 @@ module Lyn
 
         current_user = user
         current_user = @auth_resolver.call(request) if current_user.nil? && @auth_resolver
+        current_user = request.user if current_user.nil? && request.respond_to?(:user)
 
         # Global RPC guard
         if @guard && !@guard.call(fn_name, args, request, current_user)
           raise AuthError.new("Forbidden", 403)
         end
 
-        # Method-level `auth` annotation
-        if (auth = entry.fn_def.auth)
-          raise AuthError.new("Authentication required", 401) if current_user.nil?
-          if auth.ability && current_user.respond_to?(:can?) && !current_user.can?(auth.ability)
+        authorize!(entry.fn_def, current_user, request)
+        call_with_params(entry.mod, entry.fn_def, args, request)
+      end
+
+      # `auth` and `rate_limit` above a server function, endpoint or page (fn_def: anything with #name, #auth and
+      # #rate_limit). Raises AuthError (401 signed out, 403 lacking the ability) or RateLimitError.
+      def authorize!(fn_def, user, request)
+        if (auth = fn_def.auth)
+          raise AuthError.new("Authentication required", 401) if user.nil?
+          if auth.ability && !Lyn::Auth.allowed?(user, auth.ability)
             raise AuthError.new("Forbidden (#{auth.ability} required)", 403)
-          elsif auth.ability && current_user.is_a?(Hash)
-            abilities = Array(current_user["abilities"] || current_user[:abilities]).map(&:to_s)
-            role = (current_user["role"] || current_user[:role]).to_s
-            unless abilities.include?(auth.ability.to_s) || role == auth.ability.to_s || role == "admin"
-              raise AuthError.new("Forbidden (#{auth.ability} required)", 403)
-            end
           end
         end
-
-        # Method-level `rate_limit`
-        if (rl = entry.fn_def.rate_limit)
-          enforce_rate_limit!(fn_name, rl, request)
-        end
-
-        call_with_params(entry.mod, entry.fn_def, args, request)
+        enforce_rate_limit!(fn_def.name.to_s, fn_def.rate_limit, request) if fn_def.respond_to?(:rate_limit) && fn_def.rate_limit
+        true
       end
 
       private
@@ -111,12 +110,26 @@ module Lyn
         key = "#{fn_name}:#{ip}"
         now = Time.now.to_f
         @mutex.synchronize do
+          sweep_buckets!(now) if @rate_buckets.size >= MAX_BUCKETS
           bucket = (@rate_buckets[key] ||= [])
           bucket.reject! { |t| now - t > rl.per }
           if bucket.length >= rl.max
             raise RateLimitError.new("Rate limit exceeded for #{fn_name}()", retry_after: rl.per)
           end
           bucket << now
+          @bucket_windows[key] = rl.per.to_f
+        end
+      end
+
+      # Drops buckets whose hits have all expired; if every one is still live, the oldest go (a flood of client
+      # IPs must not grow memory without bound)
+      def sweep_buckets!(now)
+        @rate_buckets.delete_if { |k, hits| hits.empty? || now - hits.last > @bucket_windows.fetch(k, 3600.0) }
+        @bucket_windows.select! { |k, _| @rate_buckets.key?(k) }
+        return if @rate_buckets.size < MAX_BUCKETS
+        @rate_buckets.keys.first(@rate_buckets.size - MAX_BUCKETS / 2).each do |k|
+          @rate_buckets.delete(k)
+          @bucket_windows.delete(k)
         end
       end
     end

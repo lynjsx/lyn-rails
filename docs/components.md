@@ -7,6 +7,12 @@
   - Called only during SSR → stays private on the server, never exposed over HTTP.
   - Pure Ruby called inside reactive markup (`{plural(count, "item")}`) → compiled automatically to tiny browser JS (`__pe.fn.*`).
   - Called inside an event handler (`onClick={-> { save_note(text) }}`) → registered as a CSRF-protected server RPC (`POST /_lyn/rpc`) and awaited automatically — **no `async` or `await`**.
+- **Only props the browser reads are shipped.** An interactive component's props go into the page only when its
+  browser code (event handlers, reactive text, attributes or blocks) reads them. A prop used only while rendering
+  on the server — say a user record with a password hash — never leaves the server.
+- **URLs are filtered.** `href`, `src`, `action`, `formaction`, `poster`, `cite` and `xlink:href` given from an
+  expression keep http(s), mailto, tel, sms, blob, relative URLs and `data:image/…`; anything else (`javascript:`)
+  becomes `about:blank`, on the server and in the browser.
 - **Static components ship 0 bytes of JavaScript.** If a component has no `state()`, `context()`, `live()`, `call()`, reactive `Page.*`, or event handlers, Lyn emits pure HTML only.
 - **Idiomatic Ruby in the browser.** Methods like `.strip`, `.upcase`, `.downcase`, `.empty?`, `.blank?`, `.present?`, `.map`, `.select`, `.reject`, `.count`, `.sum`, `.sort_by`, `.uniq`, `.compact`, `.join`, `.split`, `.gsub`, `format(...)`, and `z_index(...)` compile to tree-shaken helpers from `runtime/dist/rb.json` — pages download ONLY the methods they use.
 

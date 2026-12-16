@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "ipaddr"
 require_relative "version"
 require_relative "http/response"
 require_relative "runtime/live_hub"
@@ -18,7 +19,58 @@ module Lyn
       @profiler = profiler
     end
 
+    LOOPBACK_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
+
     def handle(req)
+      if (refusal = access_refusal(req))
+        return refusal
+      end
+      res = route(req)
+      res["cache-control"] = "no-store"
+      res["x-frame-options"] = "DENY"
+      res
+    end
+
+    private
+
+    # Studio shows the project's paths, routes and ENV, and can publish Live events: it answers only this machine.
+    # - the peer must be loopback, and no forwarded-for hop may say the request came from elsewhere (a proxy on
+    #   this machine passing on someone else's request)
+    # - Host must be a loopback name (or one in config.studio_hosts): a page on a DNS-rebinding domain reaches
+    #   127.0.0.1 with its own name as Host
+    # - anything but GET needs X-Lyn-Studio: 1 (a header no form or no-cors fetch can send) and a same-origin request
+    def access_refusal(req)
+      cfg = @project.config
+      forwarded = req.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
+      local = req.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
+      return studio_forbidden("Lyn Studio is only available from this machine") unless local
+
+      host = req.host_name
+      allowed_hosts = LOOPBACK_HOSTS + Array(cfg.studio_hosts).map { |h| h.to_s.downcase }
+      unless host.empty? || allowed_hosts.include?(host)
+        return studio_forbidden("Lyn Studio does not answer to Host #{host}")
+      end
+
+      unless %w[GET HEAD].include?(req.method)
+        if req.header("x-lyn-studio") != "1" || req.cross_site?
+          return studio_forbidden("Lyn Studio requests must come from Studio itself")
+        end
+      end
+      nil
+    end
+
+    def loopback_ip?(ip)
+      IPAddr.new(ip.delete_prefix("[").delete_suffix("]")).loopback?
+    rescue IPAddr::Error, ArgumentError
+      false
+    end
+
+    def studio_forbidden(message)
+      Http::Response.json({ "ok" => false, "error" => message }, status: 403,
+                                                                headers: { "cache-control" => "no-store" })
+    end
+
+    def route(req)
       base = @project.config.studio_path.chomp("/")
       sub = req.path.delete_prefix(base)
       sub = "/" if sub.empty?
@@ -51,8 +103,6 @@ module Lyn
         Http::Response.json({ "ok" => false, "error" => "Studio endpoint not found" }, status: 404)
       end
     end
-
-    private
 
     def redacted_env
       out = {}

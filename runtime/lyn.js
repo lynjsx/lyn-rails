@@ -20,6 +20,10 @@
     'disabled', 'checked', 'selected', 'readonly', 'required',
     'multiple', 'hidden', 'open', 'autofocus', 'novalidate'
   ]);
+  // As Lyn\Runtime\Html: attributes holding a URL (see safeUrl), and those whose values are "true" and "false"
+  const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'poster', 'cite']);
+  const SAFE_SCHEMES = new Set(['http', 'https', 'mailto', 'tel', 'sms', 'blob']);
+  const STRING_BOOLEANS = new Set(['draggable', 'spellcheck', 'contenteditable']);
 
   const registry = new Map();
   // Modules added with lyn.extend(), by name
@@ -94,14 +98,40 @@
   // ---------------------------------------------------------------------------------------------
   // Attributes
 
+  /**
+   * url, or about:blank when its scheme could run script on the page (javascript:) or open a page of its own
+   * (data:text/html): as Lyn\Runtime\Html::safeUrl(), which says what is kept.
+   */
+  function safeUrl(url) {
+    const bare = url.replace(/^[\x00-\x20]+/, '').replace(/[\t\n\r]/g, '');
+    const m = /^([a-z][a-z0-9+.-]*):/i.exec(bare);
+    if (!m) return url;
+    const scheme = m[1].toLowerCase();
+    return SAFE_SCHEMES.has(scheme) || (scheme === 'data' && /^data:image\//i.test(bare)) ? url : 'about:blank';
+  }
+
+  /** A ; { or } in a style value stays part of it (as Lyn\Runtime\Html::cssEscape()). */
+  function cssEscape(css) {
+    return css.replace(/\\[\s\S]?|[;{}]/g, (m) => (m.length === 2 ? m : '\\' + m));
+  }
+
+  /** class={['a', 'b' => $on]} and any other attribute given an array: the values, and the keys whose value is truthy. */
+  function tokenList(val) {
+    if (Array.isArray(val)) return val.filter((v) => php.bool(v)).map(php.strval).join(' ');
+    return Object.entries(val).filter(([, v]) => php.bool(v)).map(([k, v]) => (/^\d+$/.test(k) ? php.strval(v) : k)).join(' ');
+  }
+
+  // Renders as Lyn\Runtime\Html::attribute() does on the server: what one says about a value, the other does too
   function applyAttr(el, name, val) {
     const attrName = name === 'className' ? 'class' : (name === 'htmlFor' ? 'for' : name);
     const lower = attrName.toLowerCase();
 
-    // html={...}: trusted HTML as the element's content
+    // html={...}: trusted HTML as the element's content. data-pe-html marks it, so that island markers inside it
+    // are never taken for the page's own (see hydrateIsland)
     if (attrName === 'html') {
       const next = val === null || val === undefined || val === false ? '' : php.strval(val);
       if (el.__lynHtml !== next) {
+        el.setAttribute('data-pe-html', '');
         el.innerHTML = next;
         el.__lynHtml = next;
       }
@@ -134,11 +164,16 @@
       return;
     }
 
+    if (typeof val === 'boolean' && (STRING_BOOLEANS.has(lower) || lower.startsWith('aria-'))) {
+      el.setAttribute(attrName, val ? 'true' : 'false');
+      return;
+    }
+
     if (attrName === 'style') {
       if (val && typeof val === 'object') {
         el.setAttribute('style', Object.entries(val)
           .filter(([, v]) => v !== null && v !== undefined && v !== false)
-          .map(([k, v]) => k + ':' + php.strval(v)).join(';'));
+          .map(([k, v]) => cssEscape(k) + ':' + cssEscape(php.strval(v))).join(';'));
       } else if (val === null || val === undefined || val === false) {
         el.removeAttribute('style');
       } else {
@@ -149,10 +184,8 @@
 
     if (attrName === 'class') {
       let cls;
-      if (Array.isArray(val)) {
-        cls = val.filter((v) => php.bool(v)).map(php.strval).join(' ');
-      } else if (val && typeof val === 'object') {
-        cls = Object.entries(val).filter(([k, v]) => php.bool(v)).map(([k, v]) => (/^\d+$/.test(k) ? php.strval(v) : k)).join(' ');
+      if (val && typeof val === 'object') {
+        cls = tokenList(val);
       } else {
         cls = val === null || val === undefined || val === false ? '' : php.strval(val);
       }
@@ -171,7 +204,8 @@
     } else if (val === true) {
       el.setAttribute(attrName, '');
     } else {
-      el.setAttribute(attrName, php.strval(val));
+      const str = isArrayLike(val) ? tokenList(val) : php.strval(val);
+      el.setAttribute(attrName, URL_ATTRS.has(lower) ? safeUrl(str) : str);
     }
   }
 
@@ -265,6 +299,18 @@
   // ---------------------------------------------------------------------------------------------
   // PHP semantics
 
+  // A PHP array is a JS object or array, whose own keys are its keys. Everything else an object answers to is
+  // JavaScript's, not the array's: __proto__, constructor, toString and the rest of Object.prototype. Reading one
+  // of those as a key, and writing into what came back, would change every object on the page (prototype
+  // pollution: $a[$k1][$k2] = $v with $k1 '__proto__' from data), so keys are read and written as own keys only.
+  const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+
+  /** obj[key] = value for a PHP array: '__proto__' is a key like any other, as JSON.parse makes it. */
+  function setKey(obj, key, value) {
+    if (key === '__proto__') Object.defineProperty(obj, key, { value, writable: true, enumerable: true, configurable: true });
+    else obj[key] = value;
+  }
+
   function isPlainObject(v) {
     if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
     if (v.constructor === Object) return true;
@@ -330,7 +376,7 @@
     const isList = entries.every(([k], i) => k === i);
     if (isList) return entries.map(([, v]) => v);
     const out = {};
-    for (const [k, v] of entries) out[k] = v;
+    for (const [k, v] of entries) setKey(out, k, v);
     return out;
   }
 
@@ -432,9 +478,9 @@
     add(a, b) {
       if (typeof a === 'number' && typeof b === 'number') return a + b;
       if (isArrayLike(a) && isArrayLike(b)) {
-        const out = Array.isArray(a) && Array.isArray(b) ? a.slice() : Object.assign({}, a);
+        const out = Array.isArray(a) && Array.isArray(b) ? a.slice() : { ...a };
         for (const [k, v] of entriesOf(b)) {
-          if (!(k in out)) out[k] = v;
+          if (!hasOwn(out, k)) setKey(out, k, v);
         }
         return out;
       }
@@ -513,6 +559,13 @@
       return 0;
     },
     elvis(a, fallback) { return php.bool(a) ? a : fallback(); },
+    // $a[$k] in browser code: the array's own key only (see hasOwn), so $a['__proto__'] or $a['constructor'] is
+    // null as in PHP, not one of JavaScript's objects. opt: inside isset() or ??, where a missing array is null
+    at(o, k, opt) {
+      if (o === null || o === undefined) return opt ? undefined : o[k]; // o[k] throws, as reading into null did
+      if (typeof o !== 'object') return o[k]; // a string's characters
+      return hasOwn(o, k) && !(k === 'length' && Array.isArray(o)) ? o[k] : undefined;
+    },
     // PHP arrays are values: assigning one copies it, so changing the copy leaves the original alone
     copy(v) {
       if (v === null || typeof v !== 'object') return v;
@@ -528,9 +581,9 @@
       }
       if (isPlainObject(v)) {
         const out = {};
-        for (const k in v) {
+        for (const k of Object.keys(v)) {
           const x = v[k];
-          out[k] = x !== null && typeof x === 'object' ? php.copy(x) : x;
+          setKey(out, k, x !== null && typeof x === 'object' ? php.copy(x) : x);
         }
         return out;
       }
@@ -550,7 +603,7 @@
       if (isPlainObject(arr)) {
         const ints = Object.keys(arr).filter((k) => /^(0|-?[1-9]\d*)$/.test(k)).map(Number);
         const next = ints.length ? Math.max(...ints) + 1 : 0;
-        return Object.assign({}, arr, { [next]: value });
+        return { ...arr, [next]: value };
       }
       throw new TypeError('Cannot use [] on a value of type ' + typeName(arr));
     },
@@ -564,7 +617,7 @@
         // PHP's keys: true is 1, false is 0, null is ''
         const key = keys[i] === true ? 1 : keys[i] === false ? 0 : (keys[i] === null || keys[i] === undefined ? '' : keys[i]);
         const last = i === keys.length - 1;
-        const cur = obj[key];
+        const cur = hasOwn(obj, key) ? obj[key] : undefined;
         if (last && onlyIfNull && cur !== null && cur !== undefined) return obj;
         const v = last ? value : set(cur, i + 1);
         if (Array.isArray(obj)) {
@@ -573,11 +626,11 @@
             obj[k] = v;
             return obj;
           }
-          const map = Object.assign({}, obj);
-          map[key] = v;
+          const map = { ...obj };
+          setKey(map, key, v);
           return map;
         }
-        obj[key] = v;
+        setKey(obj, key, v);
         return obj;
       };
       return set(root, 0);
@@ -611,7 +664,7 @@
   // from runtime/php.js, by calling php.extend() before its components (see Lyn\Runtime\BrowserFunctions).
   // Functions already defined are kept, so pages, hot reloads and navigations can bring them again.
   php.extend = (factory) => {
-    const defs = factory({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, toNumber, typeName, utf8Length, valuesOf });
+    const defs = factory({ php, global, entriesOf, fromEntries, isArrayLike, isNumericString, isPlainObject, keysOf, raw, setKey, toNumber, typeName, utf8Length, valuesOf });
     for (const name of Object.keys(defs)) if (!(name in php)) php[name] = defs[name];
   };
 
@@ -664,6 +717,8 @@
       if (proxy) return proxy;
       proxy = new Proxy(obj, {
         get(t, key) {
+          // Only the array's own keys (see hasOwn): never Object.prototype, or a function to reach it through
+          if ((key === '__proto__' || key === 'constructor' || key === 'prototype') && !hasOwn(t, key)) return undefined;
           const value = t[key];
           if (value === null || typeof value !== 'object') return value;
           if (Array.isArray(value) && typeof key === 'string') parents.set(value, { obj: t, key });
@@ -673,8 +728,8 @@
         set(t, key, value) {
           const rawValue = typeof value === 'object' && value !== null ? (raws.get(value) || value) : value;
           if (Array.isArray(t) && typeof key === 'string' && key !== 'length' && !INDEX.test(key)) {
-            const map = Object.assign({}, t);
-            map[key] = rawValue;
+            const map = { ...t };
+            setKey(map, key, rawValue);
             const parent = parents.get(t);
             if (parent) {
               parent.obj[parent.key] = map;
@@ -687,8 +742,8 @@
               return true;
             }
           }
-          if (t[key] === rawValue && key !== 'length') return true;
-          t[key] = rawValue;
+          if (hasOwn(t, key) && t[key] === rawValue && key !== 'length') return true;
+          setKey(t, key, rawValue);
           stamp(t, proxies);
           onChange();
           return true;
@@ -718,6 +773,16 @@
     return v !== null && typeof v === 'object' && isArrayLike(v) ? valuesOf(v).map(textOf).join('') : php.strval(v);
   }
 
+  /**
+   * Whether node is inside html={...} content. Island markers there (data-pe-id, data-pe-e, data-pe-h, comments) came
+   * with that HTML, which sanitizers keep, not from Lyn: taken for real ones, they would hydrate a component or attach
+   * a handler wherever the HTML's author put them.
+   */
+  function inHtml(node) {
+    const parent = node.parentElement;
+    return !!parent && parent.closest('[data-pe-html]') !== null;
+  }
+
   function findStateScript(id) {
     const sel = 'script[type="application/json"][data-pe-state="' + escCss(id) + '"]';
     return document.querySelector(sel);
@@ -741,7 +806,7 @@
       }
     }
 
-    const props = Object.assign({}, initial.props || {});
+    const props = { ...(initial.props || {}) };
     // Results of server functions its markup calls, as the server rendered them (see the server module)
     if (initial.calls) {
       const server = need('server', compName);
@@ -756,7 +821,7 @@
         update();
       });
     };
-    const target = Object.assign({}, initial.state || {});
+    const target = { ...(initial.state || {}) };
     const shared = def.context ? need('context', compName) : null;
     if (shared) shared.bind(target, def.context, rootEl, schedule);
     const state = reactive(target, schedule);
@@ -776,7 +841,7 @@
       elementsById.set(rootEl.getAttribute('data-pe-e'), rootEl);
     }
     rootEl.querySelectorAll('[data-pe-e]').forEach((el) => {
-      if (el.closest('[data-pe-id]') === rootEl) {
+      if (el.closest('[data-pe-id]') === rootEl && !inHtml(el)) {
         elementsById.set(el.getAttribute('data-pe-e'), el);
       }
     });
@@ -795,7 +860,7 @@
     // Handlers this island passed to child components as props: the children mark the elements they
     // attach to with data-pe-h="<island id>:<handler id>:<event>"
     if (def.handlers) {
-      const marked = Array.from(rootEl.querySelectorAll('[data-pe-h]'));
+      const marked = Array.from(rootEl.querySelectorAll('[data-pe-h]')).filter((el) => !inHtml(el));
       if (rootEl.hasAttribute('data-pe-h')) marked.push(rootEl);
       for (const el of marked) {
         for (const token of el.getAttribute('data-pe-h').split(/\s+/)) {
@@ -817,7 +882,7 @@
     let comment;
     while ((comment = walker.nextNode())) {
       const parentEl = comment.parentElement;
-      if (parentEl && parentEl.closest('[data-pe-id]') !== rootEl) {
+      if (parentEl && (parentEl.closest('[data-pe-id]') !== rootEl || inHtml(comment))) {
         continue;
       }
       const text = comment.nodeValue;
@@ -858,19 +923,16 @@
     }
 
     function updateAttrs() {
-      if (!def.attrs) return false;
-      let mayHaveIslands = false;
+      if (!def.attrs) return;
       for (const item of def.attrs) {
         const el = elementsById.get(String(item.el));
         if (!el) continue;
         try {
           applyAttr(el, item.attr, item.fn(state, props));
-          if (item.attr === 'html') mayHaveIslands = true;
         } catch (err) {
           report(err, compName, 'updating attribute ' + item.attr);
         }
       }
-      return mayHaveIslands;
     }
 
     const blocks = def.blocks && Object.keys(def.blocks).length > 0 ? need('blocks', compName) : null;
@@ -928,12 +990,13 @@
     }
 
     function update() {
-      const [htmlChanged, blocksChanged] = rendering(() => {
+      const blocksChanged = rendering(() => {
         updateTexts();
         updatePage();
-        return [updateAttrs(), updateBlocks()];
+        updateAttrs();
+        return updateBlocks();
       });
-      if (htmlChanged || blocksChanged) hydrateAll();
+      if (blocksChanged) hydrateAll();
     }
 
     rootEl.__peUpdate = update;
@@ -966,7 +1029,7 @@
     const roots = document.querySelectorAll('[data-pe-id]');
     roots.forEach((root) => {
       const compName = root.getAttribute('data-pe-comp');
-      if (compName && registry.has(compName)) {
+      if (compName && registry.has(compName) && !inHtml(root)) {
         hydrateIsland(root, registry.get(compName), compName);
       }
     });
@@ -989,6 +1052,19 @@
 
   // ---------------------------------------------------------------------------------------------
   // Server functions: where calls go (the server module makes them; navigation leaves this URL alone)
+
+  /**
+   * href as a URL navigate() may go to, or null (reported): one a link could go to (see safeUrl), or this page's own
+   * scheme on its origin. A javascript: URL would run as script on the page, and a handler that calls
+   * Page::redirect($next) with ?next= from a link someone sent is how one gets there.
+   */
+  function pageUrl(href) {
+    const here = new URL(global.location.href);
+    const url = new URL(href, here.href);
+    if (safeUrl(url.href) === url.href || (url.protocol === here.protocol && url.origin === here.origin)) return url;
+    report(new Error('a ' + url.protocol + ' URL is not a page to go to'), null, 'navigate()');
+    return null;
+  }
 
   function rpcUrl() {
     if (lyn.rpcUrl) return lyn.rpcUrl;
@@ -1019,14 +1095,15 @@
      */
     extend(name, factory) {
       if (modules[name]) return;
-      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, whenReady, mount, unmount }) || {};
+      modules[name] = factory({ global, lyn, php, modules, report, runHandler, applyAttr, isPlainObject, reactive, raw, writes, hydrateAll, rpcUrl, pageUrl, whenReady, mount, unmount }) || {};
     },
     // Shows another page of the app: a normal page load, done in place by the nav module on 'spa' pages.
     // With { shallow: true } on the same origin, updates the URL via the History API without loading.
     navigate(href, options) {
       const opts = options || {};
       const here = new URL(global.location.href);
-      const url = new URL(href, here.href);
+      const url = pageUrl(href);
+      if (!url) return;
       if (opts.shallow && !opts.reload && url.origin === here.origin && global.history) {
         const state = Object.assign({}, global.history.state || {}, { lyn: true, shallow: true });
         if (opts.replace) global.history.replaceState(state, '', url.href);

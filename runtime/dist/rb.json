@@ -3,9 +3,12 @@
  "helpers": {
   "isHash": "function isHash(r){return null!==r&&\"object\"==typeof r&&!Array.isArray(r)}",
   "toStr": "function toStr(n){return null==n?\"\":String(n)}",
-  "isTruthy": "function isTruthy(n){return!1!==n&&null!=n}"
+  "isTruthy": "function isTruthy(n){return!1!==n&&null!=n}",
+  "hasOwn": "function hasOwn(t,n){return Object.prototype.hasOwnProperty.call(t,n)}"
  },
  "functions": {
+  "at": "at(r,n){if(null==r)return null;if(\"string\"==typeof r){const t=Number(n),e=r.charAt(t<0?r.length+t:t);return Number.isInteger(t)&&\"\"!==e?e:null}if(\"object\"!=typeof r)return null;Array.isArray(r)&&\"number\"==typeof n&&n<0&&(n=r.length+n);const t=!hasOwn(r,n)||\"length\"===n&&Array.isArray(r)?void 0:r[n];return void 0===t?null:t}",
+  "aset": "aset(e,r,o){if(null===e||\"object\"!=typeof e)throw new TypeError(\"undefined method '[]=' for \"+(null===e?\"nil\":typeof e));return\"__proto__\"===r?Object.defineProperty(e,r,{value:o,writable:!0,enumerable:!0,configurable:!0}):e[r]=o,o}",
   "truthy": "truthy:l=>!1!==l&&null!=l",
   "str": "str:r=>null==r?\"\":String(r)",
   "upcase": "upcase:a=>toStr(a).toUpperCase()",
@@ -71,9 +74,9 @@
   "concat": "concat:(r,a)=>(Array.isArray(r)?r:[]).concat(Array.isArray(a)?a:[])",
   "keys": "keys:s=>isHash(s)?Object.keys(s):[]",
   "values": "values:a=>isHash(a)?Object.values(a):[]",
-  "merge": "merge:(s,a)=>Object.assign({},isHash(s)?s:{},isHash(a)?a:{})",
+  "merge": "merge:(s,a)=>({...isHash(s)?s:{},...isHash(a)?a:{}})",
   "fetch": "fetch:(t,r,o)=>isHash(t)&&Object.prototype.hasOwnProperty.call(t,String(r))?t[String(r)]:void 0===o?null:o",
-  "dig": "dig(l,...n){let r=l;for(const l of n){if(null==r)return null;r=r[l]}return void 0===r?null:r}",
+  "dig": "dig(l,...r){let n=l;for(const l of r){if(null==n)return null;n=rb.at(n,l)}return void 0===n?null:n}",
   "range": "range(r,e,n){const o=[],t=n?e-1:e;for(let e=r;e<=t;e++)o.push(e);return o}",
   "format": "format(r,...t){let e=0;return toStr(r).replace(/%(\\.(\\d+))?([dfs])/g,(r,n,o,a)=>{const u=t[e++];return\"d\"===a?String(Math.trunc(Number(u)||0)):\"f\"===a?(Number(u)||0).toFixed(o?parseInt(o,10):6):toStr(u)})}",
   "z_index": "z_index:(o,e)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[String(o||\"base\")]??0)+(Number(e)||0))",
@@ -84,6 +87,11 @@
   "isHash": [],
   "toStr": [],
   "isTruthy": [],
+  "hasOwn": [],
+  "at": [
+   "hasOwn"
+  ],
+  "aset": [],
   "truthy": [],
   "str": [],
   "upcase": [
@@ -221,7 +229,9 @@
   "fetch": [
    "isHash"
   ],
-  "dig": [],
+  "dig": [
+   "at"
+  ],
   "range": [],
   "format": [
    "toStr"

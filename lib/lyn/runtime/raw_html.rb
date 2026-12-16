@@ -8,7 +8,29 @@ module Lyn
         disabled checked selected readonly required multiple hidden open autofocus novalidate
       ].freeze
 
+      # Attributes holding a URL, and the schemes they may use (as Lyn PHP's Html::safeUrl and runtime/lyn.js)
+      URL_ATTRS = %w[href xlink:href src action formaction poster cite].freeze
+      SAFE_SCHEMES = %w[http https mailto tel sms blob].freeze
+
       attr_reader :html
+
+      # url, or about:blank when its scheme could run script on the page (javascript:, vbscript:) or open a page
+      # of its own (data:text/html). The scheme is read as a browser reads it: after leading spaces and control
+      # characters, with tabs and newlines inside it ignored. Relative URLs are kept.
+      def self.safe_url(url)
+        str = url.to_s
+        bare = str.sub(/\A[\x00-\x20]+/, "").delete("\t\n\r")
+        m = /\A([a-z][a-z0-9+.\-]*):/i.match(bare)
+        return str unless m
+        scheme = m[1].downcase
+        return str if SAFE_SCHEMES.include?(scheme) || (scheme == "data" && bare.match?(%r{\Adata:image/}i))
+        "about:blank"
+      end
+
+      # A ; { or } in a style value stays part of it ("red;position:fixed" can't add a declaration)
+      def self.css_escape(css)
+        css.to_s.gsub(/\\[\s\S]?|[;{}]/) { |m| m.length == 2 ? m : "\\#{m}" }
+      end
 
       def initialize(html)
         @html = html.to_s
@@ -64,14 +86,16 @@ module Lyn
           css = val.filter_map do |k, v|
             next if v.nil? || v == false
             prop = k.to_s.gsub(/([A-Z])/, '-\1').downcase.tr("_", "-")
-            "#{prop}:#{v}"
+            "#{css_escape(prop)}:#{css_escape(v)}"
           end.join(";")
           return css.empty? ? "" : " style=\"#{escape(css)}\""
         end
 
         return " #{name}" if val == true
 
-        " #{name}=\"#{escape(val.to_s)}\""
+        str = val.to_s
+        str = safe_url(str) if URL_ATTRS.include?(lower)
+        " #{name}=\"#{escape(str)}\""
       end
     end
   end

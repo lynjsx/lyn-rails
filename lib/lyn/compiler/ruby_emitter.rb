@@ -121,7 +121,11 @@ module Lyn
           compiled_lines << "__lyn_props = {}"
           comp.params.each do |p|
             next if p.kind == :rest || p.kind == :keyrest
-            compiled_lines << "__lyn_props[#{p.name.inspect}] = #{p.name} if ::Lyn::Runtime::ComponentContext.json_safe?(#{p.name})"
+            # Only props the browser code reads go to the page (LYN_CLIENT_PROPS, filled in by FileCompiler from
+            # the JS emitter): a prop used only for SSR (a user record with its password hash) stays on the server
+            compiled_lines << "__lyn_props[#{p.name.inspect}] = #{p.name} if " \
+                              "LYN_CLIENT_PROPS.fetch(#{comp.name.inspect}, []).include?(#{p.name.inspect}) && " \
+                              "::Lyn::Runtime::ComponentContext.json_safe?(#{p.name})"
           end
         end
 
@@ -354,6 +358,9 @@ module Lyn
         if el_id
           attr_parts << JSON.generate(" data-pe-e=\"#{el_id}\"")
         end
+        # html={...} content is marked, so the browser runtime never takes island markers inside it (which came
+        # with that HTML, not from Lyn) for real ones
+        attr_parts << JSON.generate(" data-pe-html") if raw_html_expr
 
         open_tag = +"\"<#{tag}\""
         attr_parts.each { |ap| open_tag << " + (#{ap})" }

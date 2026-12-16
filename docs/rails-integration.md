@@ -13,7 +13,7 @@ gem "lyn-rails"
 
 When Rails boots, `Lyn::Rails::Railtie` automatically:
 1. Configures component source paths (`app/views/lyn` and `app/components`, or reads `lyn.json` if present in `Rails.root`).
-2. Enables hot reloading and **Lyn Studio (`/_lyn/studio`)** in `Rails.env.development?`.
+2. Enables hot reloading and **Lyn Studio (`/_lyn/studio`)** in `Rails.env.development?` (answering only requests from this machine, even with `rails s -b 0.0.0.0`).
 3. Inserts `Lyn::Rails::Middleware` to handle `/_lyn/rpc`, `/_lyn/live`, `/_lyn/assets/*`, `/_lyn/hmr`, and `/_lyn/studio` with automatic Warden/Devise `current_user` detection and `<meta name="csrf-token">` verification.
 4. Includes `Lyn::Rails::ViewHelpers` into `ActionView::Base` and `Lyn::Rails::ControllerConcern` into `ActionController::Base`.
 

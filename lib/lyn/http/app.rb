@@ -9,6 +9,7 @@ require_relative "response"
 require_relative "../runtime/live_hub"
 require_relative "../runtime/browser_runtime"
 require_relative "../studio"
+require_relative "../service"
 
 module Lyn
   module Http
@@ -50,9 +51,16 @@ module Lyn
         self
       end
 
+      MAX_LIVE_CHANNELS = 64
+      MAX_SSE_STREAMS = 256
+
       # Rack entry point
       def call(env)
-        req = env.is_a?(Request) ? env : Request.new(env)
+        if !env.is_a?(Request) && (limit = @project.config.max_body_bytes) && env["CONTENT_LENGTH"].to_i > limit
+          return too_large.to_rack
+        end
+        req = env.is_a?(Request) ? env : Request.new(env, max_body_bytes: @project.config.max_body_bytes)
+        return too_large.to_rack if req.body_too_large?
         dispatch_with_middleware(req).to_rack
       end
 
@@ -60,22 +68,72 @@ module Lyn
         dispatch_with_middleware(req)
       end
 
+      @sse_streams = 0
+      @sse_mutex = Mutex.new
+      class << self
+        attr_reader :sse_mutex
+        attr_accessor :sse_streams
+      end
+
       private
+
+      def too_large
+        Response.json({ "ok" => false, "error" => "Request body too large" }, status: 413)
+      end
 
       def dispatch_with_middleware(req)
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        chain = ->(r) { route_request(r) }
+        req.trusted_proxies = @project.config.trusted_proxies
+        chain = ->(r) { safe_route(r) }
         @middlewares.reverse_each do |mw|
           next_fn = chain
           chain = ->(r) { mw.call(r, next_fn) }
         end
         res = chain.call(req)
         cfg = @project.config
+        (cfg.security_headers || {}).each do |k, v|
+          key = k.to_s.downcase
+          res[key] = v unless v.nil? || res.headers.key?(key)
+        end
         if cfg.studio_enabled? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr"
           ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0
           @profiler.record(method: req.method, path: req.path, status: res.status, duration_ms: ms)
         end
         res
+      end
+
+      # route_request, with errors turned into responses that don't reveal internals outside dev mode
+      def safe_route(req)
+        route_request(req)
+      rescue ValidationError => e
+        Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: 422)
+      rescue RpcError => e
+        Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: e.status)
+      rescue StandardError => e
+        internal_error(e, req)
+      end
+
+      def internal_error(err, req)
+        cfg = @project.config
+        begin
+          cfg.error_logger&.call(err, req)
+        rescue StandardError
+          nil
+        end
+        message = cfg.debug? ? err.message : "Internal Server Error"
+        Response.json({ "ok" => false, "error" => message }, status: 500)
+      end
+
+      # The signed-in user: config.auth_resolver's answer, else what a middleware put on req.user
+      def resolve_user(req)
+        user = @project.config.auth_resolver&.call(req)
+        user = req.user if user.nil?
+        req.user = user
+      end
+
+      def cross_site_refusal(req)
+        return nil unless req.cross_site?(@project.config.allowed_origins)
+        Response.json({ "ok" => false, "error" => "Cross-site request refused" }, status: 403)
       end
 
       def route_request(req)
@@ -140,18 +198,20 @@ module Lyn
         end
 
         Response.html("<h1>404 Not Found</h1>", status: 404)
-      rescue ValidationError => e
-        Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: 422)
-      rescue RpcError => e
-        Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: e.status)
-      rescue StandardError => e
-        Response.json({ "ok" => false, "error" => e.message }, status: 500)
       end
 
       def handle_rpc(req)
-        # CSRF / cross-origin protection: require JSON + X-Lyn-Rpc header (or custom CSRF verifier)
-        unless req.content_type.downcase.include?("json")
+        # CSRF / cross-origin protection: a JSON body plus X-Lyn-Rpc (or a custom CSRF verifier). Both need a CORS
+        # preflight this app never grants; a browser that says the request is cross-site is refused outright.
+        media = req.content_type.split(";").first.to_s.strip.downcase
+        unless media == "application/json" || media.end_with?("+json")
           return Response.json({ "ok" => false, "error" => "RPC requires application/json" }, status: 415)
+        end
+        if (refusal = cross_site_refusal(req))
+          return refusal
+        end
+        if (refusal = service_signature_refusal(req))
+          return refusal
         end
         if @project.config.csrf_verifier
           unless @project.config.csrf_verifier.call(req)
@@ -164,17 +224,43 @@ module Lyn
         payload = req.json
         return Response.json({ "ok" => false, "error" => "Invalid JSON payload" }, status: 400) unless payload.is_a?(Hash)
 
-        user = @project.config.auth_resolver&.call(req)
+        user = resolve_user(req)
         result = @project.server_registry.dispatch(payload, request: req, user: user)
         Response.json(result, status: 200)
       end
 
+      # Service-mesh calls (Lyn::Service.call): with config.service_secret, a signature that is present must be
+      # valid and recent; with require_service_signature, it must be present too.
+      def service_signature_refusal(req)
+        cfg = @project.config
+        secret = cfg.service_secret.to_s
+        sig = req.header("x-lyn-service-sig").to_s
+        if cfg.require_service_signature && secret.empty?
+          return Response.json({ "ok" => false, "error" => "Service secret not configured" }, status: 500)
+        end
+        return nil if secret.empty? || (sig.empty? && !cfg.require_service_signature)
+        return nil if Lyn::Service.verify_signature(req.raw_body, sig, secret)
+        Response.json({ "ok" => false, "error" => "Invalid service signature" }, status: 401)
+      end
+
       def handle_live(req)
-        channels = req.query["channels"].to_s.split(",").map(&:strip).reject(&:empty?)
+        channels = req.query["channels"].to_s.split(",").map(&:strip).reject(&:empty?).uniq
+        if channels.length > MAX_LIVE_CHANNELS
+          return Response.json({ "ok" => false, "error" => "Too many channels (max #{MAX_LIVE_CHANNELS})" }, status: 400)
+        end
         since = req.query["since"] || req.header("last-event-id") || 0
-        user = @project.config.auth_resolver&.call(req)
+        user = resolve_user(req)
 
         if req.query["stream"] == "1"
+          admitted = self.class.sse_mutex.synchronize do
+            next false if self.class.sse_streams >= MAX_SSE_STREAMS
+            self.class.sse_streams += 1
+            true
+          end
+          unless admitted
+            return Response.json({ "ok" => false, "error" => "Too many live streams" }, status: 503,
+                                                                                     headers: { "retry-after" => "5" })
+          end
           # Native Server-Sent Events (SSE) stream!
           allowed = channels.select { |c| Runtime::LiveHub.authorized?(c, user: user) }
           allowed_set = allowed.each_with_object({}) { |c, h| h[c] = true }
@@ -184,7 +270,7 @@ module Lyn
             initial["events"].each do |ev|
               yielder << "id: #{ev['id']}\ndata: #{JSON.generate(ev)}\n\n"
             end
-            q = Queue.new
+            q = ::Thread::Queue.new
             Runtime::LiveHub.register_sse_queue(q)
             begin
               deadline = Time.now + 25
@@ -202,6 +288,7 @@ module Lyn
               yielder << ": keepalive\n\n"
             ensure
               Runtime::LiveHub.unregister_sse_queue(q)
+              self.class.sse_mutex.synchronize { self.class.sse_streams -= 1 }
             end
           end
 
@@ -224,10 +311,14 @@ module Lyn
       end
 
       def handle_endpoint(route, path_params, req)
-        user = @project.config.auth_resolver&.call(req)
-        if route.fn_def.auth && user.nil?
-          return Response.json({ "ok" => false, "error" => "Authentication required" }, status: 401)
+        # A form on another site can post here with the visitor's cookies (CSRF): browsers say when it's cross-site
+        unless %w[GET HEAD OPTIONS].include?(req.method)
+          if (refusal = cross_site_refusal(req))
+            return refusal
+          end
         end
+        user = resolve_user(req)
+        @project.server_registry.authorize!(route.fn_def, user, req)
 
         # Build positional/keyword arguments by matching route param names, `request`, `file`, and JSON/form inputs
         all_inputs = req.params.merge(path_params)
@@ -275,7 +366,21 @@ module Lyn
       end
 
       def handle_page(route, path_params, req)
-        csrf = req.cookies["_lyn_csrf"] || SecureRandom.hex(16)
+        if route.comp_def.auth || route.comp_def.rate_limit
+          user = resolve_user(req)
+          begin
+            @project.server_registry.authorize!(route.comp_def, user, req)
+          rescue AuthError => e
+            if e.status == 401 && @project.config.login_path
+              sep = @project.config.login_path.include?("?") ? "&" : "?"
+              return Response.redirect("#{@project.config.login_path}#{sep}next=#{URI.encode_www_form_component(req.path)}")
+            end
+            return Response.html("<h1>#{e.status == 401 ? '401 Unauthorized' : '403 Forbidden'}</h1>", status: e.status)
+          end
+        end
+
+        cookie_csrf = req.cookies["_lyn_csrf"].to_s
+        csrf = cookie_csrf.match?(/\A\h{32}\z/) ? cookie_csrf : SecureRandom.hex(16)
         rendered = @project.render_page_route(
           route,
           params: path_params,
@@ -285,7 +390,9 @@ module Lyn
         return Response.redirect(rendered[:redirect], status: rendered[:status]) if rendered[:redirect]
 
         headers = { "x-content-type-options" => "nosniff" }
-        headers["set-cookie"] = "_lyn_csrf=#{csrf}; Path=/; SameSite=Lax" unless req.cookies["_lyn_csrf"]
+        if csrf != cookie_csrf
+          headers["set-cookie"] = "_lyn_csrf=#{csrf}; Path=/; HttpOnly; SameSite=Lax#{req.https? ? '; Secure' : ''}"
+        end
         Response.html(rendered[:html], status: rendered[:status], headers: headers)
       end
 
@@ -293,18 +400,27 @@ module Lyn
         pub = @project.config.public_path
         return nil unless Dir.exist?(pub)
         clean = path.sub(/\A\/+/, "")
-        return nil if clean.empty? || clean.include?("..")
+        return nil if clean.empty? || clean.include?("..") || clean.include?("\0") || clean.include?("\\")
+        # Dotfiles (.env, .git/config, .htpasswd) are never served; .well-known is the one dot directory meant for it
+        segs = clean.split("/")
+        return nil if segs.each_with_index.any? { |seg, i| seg.start_with?(".") && !(i.zero? && seg == ".well-known") }
 
         full = File.expand_path(clean, pub)
         return nil unless full.start_with?(pub + File::SEPARATOR) && File.file?(full)
+        # ... and a symlink inside public/ must not lead out of it
+        real_pub = File.realpath(pub)
+        real = File.realpath(full)
+        return nil unless real.start_with?(real_pub + File::SEPARATOR)
 
         ext = File.extname(full).downcase
         mime = MIME_TYPES.fetch(ext, "application/octet-stream")
         Response.new(
-          File.binread(full),
+          File.binread(real),
           status: 200,
           headers: { "content-type" => mime, "cache-control" => "public, max-age=300" }
         )
+      rescue SystemCallError
+        nil
       end
     end
   end
