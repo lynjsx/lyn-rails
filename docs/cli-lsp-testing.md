@@ -21,7 +21,7 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | `lynr queue:work [target] [--once]` | Run background jobs: all due ones then exit (`--once`), or loop. See [queue and schedule](queue-and-schedule.md#running-the-worker) |
 | `lynr schedule:run [target]` | Run the scheduled tasks due this minute (call it from cron every minute) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print the `lyn-rails` and Ruby versions, e.g. `lyn-rails 0.2.2 (Ruby 4.0.7)` |
+| `lynr version` | Print the `lyn-rails` and Ruby versions, e.g. `lyn-rails 0.3.0 (Ruby 4.0.7)` |
 
 `lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `bootstrap.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.
