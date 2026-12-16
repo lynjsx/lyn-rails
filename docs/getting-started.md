@@ -19,7 +19,7 @@ gem "lyn-rails", "~> 0.2"
 ```bash
 gem install lyn-rails
 lynr version
-# lyn-rails 0.2.1 (Ruby 3.4.3)
+# lyn-rails 0.2.2 (Ruby 3.4.3)
 ```
 
 ## Scaffold & Run a Standalone App
