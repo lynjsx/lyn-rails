@@ -116,6 +116,9 @@ module Lyn
         fetch alert confirm prompt encodeURIComponent decodeURIComponent parseInt parseFloat
       ].freeze
 
+      RESERVED_LOOP_NAMES = %w[s p e].freeze
+      RESERVED_HANDLER_NAMES = %w[s p].freeze
+
       attr_reader :used_rb, :used_modules, :needs_async, :used_props
 
       def initialize(
@@ -141,6 +144,7 @@ module Lyn
         @browser_fns = browser_fns      # { fn_name => true }
         @component_names = component_names # { CompName => true }
         @locals = locals.dup            # lexical locals inside lambdas/blocks/try
+        @local_aliases = {}             # aliases for loop/handler params colliding with (s, p, e)
         @used_rb = {}
         @used_modules = {}
         @needs_async = false
@@ -313,24 +317,44 @@ module Lyn
         code = case node
                when Prism::LambdaNode
                  params = extract_block_params(node.parameters)
-                 param_list = params.empty? ? default_param : params.join(", ")
                  saved_locals = @locals.dup
-                 params.each { |pn| @locals[pn] = true }
+                 saved_aliases = @local_aliases.dup
+                 js_params = params.map do |pn|
+                   @locals[pn] = true
+                   if RESERVED_HANDLER_NAMES.include?(pn)
+                     @local_aliases[pn] = "__hp_#{pn}"
+                   else
+                     @local_aliases.delete(pn)
+                     pn
+                   end
+                 end
+                 param_list = js_params.empty? ? default_param : js_params.join(", ")
                  body_stmts = node.body.is_a?(Prism::StatementsNode) ? node.body.body : []
                  # Support returning cleanup function in onMount!
                  body_js = emit_statements(body_stmts, return_last: default_param == "el")
                  @locals = saved_locals
+                 @local_aliases = saved_aliases
                  prefix = @needs_async ? "async " : ""
                  "#{prefix}(s, p, #{param_list}) => { #{body_js} }"
                when Prism::CallNode
                  if node.receiver.nil? && node.name == :lambda && node.block
                    params = extract_block_params(node.block.parameters)
-                   param_list = params.empty? ? default_param : params.join(", ")
                    saved_locals = @locals.dup
-                   params.each { |pn| @locals[pn] = true }
+                   saved_aliases = @local_aliases.dup
+                   js_params = params.map do |pn|
+                     @locals[pn] = true
+                     if RESERVED_HANDLER_NAMES.include?(pn)
+                       @local_aliases[pn] = "__hp_#{pn}"
+                     else
+                       @local_aliases.delete(pn)
+                       pn
+                     end
+                   end
+                   param_list = js_params.empty? ? default_param : js_params.join(", ")
                    body_stmts = node.block.body.is_a?(Prism::StatementsNode) ? node.block.body.body : []
                    body_js = emit_statements(body_stmts, return_last: default_param == "el")
                    @locals = saved_locals
+                   @local_aliases = saved_aliases
                    prefix = @needs_async ? "async " : ""
                    "#{prefix}(s, p, #{param_list}) => { #{body_js} }"
                  else
@@ -517,6 +541,7 @@ module Lyn
       end
 
       def emit_var_read(name)
+        return @local_aliases[name] if @local_aliases.key?(name)
         return name if @locals[name]
         return "s.#{name}" if @state_vars[name]
         if @derived_vars.key?(name)
@@ -870,16 +895,27 @@ module Lyn
       def emit_block_as_arrow(block_node)
         params = extract_block_params(block_node.parameters)
         saved = @locals.dup
-        params.each { |pn| @locals[pn] = true }
+        saved_aliases = @local_aliases.dup
+        js_params = params.map do |pn|
+          @locals[pn] = true
+          if RESERVED_LOOP_NAMES.include?(pn)
+            @local_aliases[pn] = "__lv_#{pn}"
+          else
+            @local_aliases.delete(pn)
+            pn
+          end
+        end
         stmts = block_node.body.is_a?(Prism::StatementsNode) ? block_node.body.body : []
         if stmts.length == 1 && !stmts.first.is_a?(Prism::ReturnNode) && !stmts.first.is_a?(Prism::LocalVariableWriteNode)
           expr = emit_expr(stmts.first)
           @locals = saved
-          "(#{params.join(', ')}) => (#{expr})"
+          @local_aliases = saved_aliases
+          "(#{js_params.join(', ')}) => (#{expr})"
         else
           body = emit_statements(stmts, return_last: true)
           @locals = saved
-          "(#{params.join(', ')}) => { #{body} }"
+          @local_aliases = saved_aliases
+          "(#{js_params.join(', ')}) => { #{body} }"
         end
       end
 
