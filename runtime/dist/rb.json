@@ -4,12 +4,18 @@
   "isHash": "function isHash(r){return null!==r&&\"object\"==typeof r&&!Array.isArray(r)}",
   "toStr": "function toStr(n){return null==n?\"\":String(n)}",
   "isTruthy": "function isTruthy(n){return!1!==n&&null!=n}",
+  "codePoints": "function codePoints(t){return/[\\uD800-\\uDFFF]/.test(t)?Array.from(t):t.split(\"\")}",
   "hasOwn": "function hasOwn(t,n){return Object.prototype.hasOwnProperty.call(t,n)}",
+  "hashKeys": "function hashKeys(e){return php&&php.ownKeys?php.ownKeys(e):Object.keys(e)}",
+  "hashSet": "function hashSet(e,p,t){php&&php.setKey?php.setKey(e,p,t):\"__proto__\"===p?Object.defineProperty(e,p,{value:t,writable:!0,enumerable:!0,configurable:!0}):e[p]=t}",
+  "hashDelete": "function hashDelete(e,p){php&&php.delKey?php.delKey(e,p):delete e[p]}",
+  "hashFilter": "function hashFilter(h,s){const t={};for(const n of hashKeys(h))s(n,h[n])&&hashSet(t,n,h[n]);return t}",
+  "rbEqual": "function rbEqual(r,t){if(r===t)return!0;if(Array.isArray(r)){if(!Array.isArray(t)||r.length!==t.length)return!1;for(let e=0;e<r.length;e++)if(!rbEqual(r[e],t[e]))return!1;return!0}if(isHash(r)&&isHash(t)){const e=Object.keys(r);if(e.length!==Object.keys(t).length)return!1;for(const n of e)if(!hasOwn(t,n)||!rbEqual(r[n],t[n]))return!1;return!0}return!1}",
   "lynPermissions": "function lynPermissions(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(global.document&&\"function\"==typeof global.document.querySelector){const r=global.document.querySelector('meta[name=\"lyn-permissions\"]');if(r)try{const e=JSON.parse(r.getAttribute(\"content\")||\"[]\");if(Array.isArray(e))return e}catch(r){}}return[]}"
  },
  "functions": {
   "at": "at(r,n){if(null==r)return null;if(\"string\"==typeof r){const t=Number(n),e=r.charAt(t<0?r.length+t:t);return Number.isInteger(t)&&\"\"!==e?e:null}if(\"object\"!=typeof r)return null;Array.isArray(r)&&\"number\"==typeof n&&n<0&&(n=r.length+n);const t=!hasOwn(r,n)||\"length\"===n&&Array.isArray(r)?void 0:r[n];return void 0===t?null:t}",
-  "aset": "aset(e,r,o){if(null===e||\"object\"!=typeof e)throw new TypeError(\"undefined method '[]=' for \"+(null===e?\"nil\":typeof e));return\"__proto__\"===r?Object.defineProperty(e,r,{value:o,writable:!0,enumerable:!0,configurable:!0}):e[r]=o,o}",
+  "aset": "aset(e,r,t){if(null===e||\"object\"!=typeof e)throw new TypeError(\"undefined method '[]=' for \"+(null===e?\"nil\":typeof e));return Array.isArray(e)&&\"number\"==typeof r&&r<0&&(r=e.length+r),hashSet(e,r,t),t}",
   "truthy": "truthy:l=>!1!==l&&null!=l",
   "str": "str:r=>null==r?\"\":String(r)",
   "upcase": "upcase:a=>toStr(a).toUpperCase()",
@@ -19,28 +25,29 @@
   "lstrip": "lstrip:t=>toStr(t).trimStart()",
   "rstrip": "rstrip:r=>toStr(r).trimEnd()",
   "chomp": "chomp(r,e){const n=toStr(r);return void 0===e?n.replace(/(?:\\r\\n|\\r|\\n)$/,\"\"):\"\"!==e&&n.endsWith(e)?n.slice(0,-e.length):n}",
-  "length": "length:e=>null==e?0:\"string\"==typeof e||Array.isArray(e)?e.length:isHash(e)?Object.keys(e).length:0",
+  "length": "length:e=>null==e?0:\"string\"==typeof e?codePoints(e).length:Array.isArray(e)?e.length:isHash(e)?Object.keys(e).length:0",
   "empty": "empty:e=>0===rb.length(e)",
   "blank": "blank:r=>null==r||!1===r||(\"string\"==typeof r?\"\"===r.trim():Array.isArray(r)?0===r.length:!!isHash(r)&&0===Object.keys(r).length)",
   "present": "present:r=>!rb.blank(r)",
   "nil": "nil:l=>null==l",
-  "include": "include:(r,t)=>\"string\"==typeof r?r.includes(toStr(t)):Array.isArray(r)?r.includes(t):!!isHash(r)&&Object.prototype.hasOwnProperty.call(r,String(t))",
+  "include": "include:(r,t)=>\"string\"==typeof r?r.includes(toStr(t)):Array.isArray(r)?r.some(r=>rbEqual(r,t)):!!isHash(r)&&Object.prototype.hasOwnProperty.call(r,String(t))",
   "start_with": "start_with(t,...r){const o=toStr(t);return r.some(t=>o.startsWith(toStr(t)))}",
   "end_with": "end_with(t,...o){const r=toStr(t);return o.some(t=>r.endsWith(toStr(t)))}",
-  "split": "split(t,i,r){const s=toStr(t);if(null==i){const t=s.trim();return\"\"===t?[]:t.split(/\\s+/)}return void 0===r?s.split(i):s.split(i,r)}",
+  "split": "split(t,i,n){const o=toStr(t);if(null==i||\" \"===i){const t=o.trim();return\"\"===t?[]:t.split(/\\s+/)}if(i instanceof RegExp)return void 0===n?o.split(i):o.split(i,n);if(void 0!==n&&n>0){const t=o.split(i);return t.length<=n?t:t.slice(0,n-1).concat(t.slice(n-1).join(i))}const s=o.split(i);if(void 0===n||0===n)for(;s.length&&\"\"===s[s.length-1];)s.pop();return s}",
   "join": "join:(r,i)=>Array.isArray(r)?r.map(r=>null==r?\"\":String(r)).join(void 0===i?\"\":String(i)):\"\"",
   "gsub": "gsub(t,e,r){const s=toStr(t);if(e instanceof RegExp){const t=e.flags.includes(\"g\")?e.flags:e.flags+\"g\";return s.replace(new RegExp(e.source,t),r)}return s.split(toStr(e)).join(toStr(r))}",
   "sub": "sub:(t,e,o)=>toStr(t).replace(e instanceof RegExp?e:toStr(e),o)",
   "chars": "chars:r=>Array.from(toStr(r))",
   "lines": "lines(t){const n=toStr(t);return\"\"===n?[]:n.split(/(?<=\\n)/)}",
   "reverse": "reverse:r=>\"string\"==typeof r?Array.from(r).reverse().join(\"\"):Array.isArray(r)?r.slice().reverse():r",
-  "slice": "slice(r,i,l){if(\"string\"==typeof r||Array.isArray(r)){const n=r.length,t=i<0?Math.max(0,n+i):i;return void 0===l?void 0===r[t]?null:r[t]:r.slice(t,t+l)}return null}",
-  "index": "index(r,n){if(\"string\"==typeof r||Array.isArray(r)){const e=r.indexOf(n);return-1===e?null:e}return null}",
+  "slice": "slice(r,t,n){if(\"string\"==typeof r||Array.isArray(r)){const i=\"string\"==typeof r?codePoints(r):r,o=i.length,e=t<0?Math.max(0,o+t):t;if(void 0===n)return void 0===i[e]?null:i[e];const s=i.slice(e,e+n);return\"string\"==typeof r?s.join(\"\"):s}return null}",
+  "index": "index(n,r){if(\"string\"==typeof n){const t=n.indexOf(toStr(r));return-1===t?null:codePoints(n.slice(0,t)).length}if(Array.isArray(n)){const t=n.findIndex(n=>rbEqual(n,r));return-1===t?null:t}return null}",
   "to_i": "to_i(r){const t=parseInt(r,10);return Number.isNaN(t)?0:t}",
   "to_f": "to_f(r){const a=parseFloat(r);return Number.isNaN(a)?0:a}",
   "to_s": "to_s:o=>toStr(o)",
   "abs": "abs:a=>Math.abs(Number(a)||0)",
-  "round": "round(r,n){const o=Number(r)||0;if(!n)return Math.round(o);const t=Math.pow(10,n);return Math.round(o*t)/t}",
+  "round": "round(t,r){const n=Number(t)||0,o=t=>t<0?-Math.round(-t):Math.round(t);if(!r)return o(n);if(r<0){const t=Math.pow(10,-r);return o(Math.trunc(n)/t)*t}const u=Math.pow(10,r);let a=o(n*u);return n>0&&(a+.5)/u<=n&&(a+=1),n<0&&(a-.5)/u>=n&&(a-=1),a/u}",
+  "mod": "mod(r,t){if(\"string\"==typeof r)return rb.format(r,...Array.isArray(t)?t:[t]);const o=r%t;return 0!==o&&o<0!=t<0?o+t:o}",
   "floor": "floor:o=>Math.floor(Number(o)||0)",
   "ceil": "ceil:e=>Math.ceil(Number(e)||0)",
   "clamp": "clamp(l,n,r){const u=Number(l)||0;return null!=n&&u<n?n:null!=r&&u>r?r:u}",
@@ -50,36 +57,39 @@
   "zero": "zero:r=>0===Number(r)",
   "positive": "positive:e=>Number(e)>0",
   "negative": "negative:e=>Number(e)<0",
-  "map": "map:(a,r)=>Array.isArray(a)?a.map((a,s)=>r(a,s)):isHash(a)?Object.entries(a).map(([a,s])=>r(a,s)):[]",
+  "map": "map:(a,r)=>Array.isArray(a)?a.map((a,s)=>r(a,s)):isHash(a)?hashKeys(a).map(s=>r(s,a[s])):[]",
   "each_with_index": "each_with_index:(a,r)=>Array.isArray(a)?a.map((a,i)=>r(a,i)):[]",
-  "select": "select(r,t){if(Array.isArray(r))return r.filter((r,e)=>isTruthy(t(r,e)));if(isHash(r)){const e={};for(const[s,i]of Object.entries(r))isTruthy(t(s,i))&&(e[s]=i);return e}return[]}",
-  "reject": "reject(r,t){if(Array.isArray(r))return r.filter((r,e)=>!isTruthy(t(r,e)));if(isHash(r)){const e={};for(const[i,s]of Object.entries(r))isTruthy(t(i,s))||(e[i]=s);return e}return[]}",
+  "select": "select:(r,s)=>Array.isArray(r)?r.filter((r,i)=>isTruthy(s(r,i))):isHash(r)?hashFilter(r,(r,i)=>isTruthy(s(r,i))):[]",
+  "reject": "reject:(r,i)=>Array.isArray(r)?r.filter((r,s)=>!isTruthy(i(r,s))):isHash(r)?hashFilter(r,(r,s)=>!isTruthy(i(r,s))):[]",
   "find": "find(r,n){if(!Array.isArray(r))return null;const i=r.find((r,i)=>isTruthy(n(r,i)));return void 0===i?null:i}",
   "any": "any:(r,s)=>!!Array.isArray(r)&&(s?r.some((r,y)=>isTruthy(s(r,y))):r.some(isTruthy))",
   "all": "all:(r,y)=>!Array.isArray(r)||(y?r.every((r,a)=>isTruthy(y(r,a))):r.every(isTruthy))",
   "none": "none:(n,a)=>!rb.any(n,a)",
-  "count": "count:(t,e)=>\"string\"==typeof t?t.length:isHash(t)?Object.keys(t).length:Array.isArray(t)?\"function\"==typeof e?t.filter((t,n)=>isTruthy(e(t,n))).length:void 0!==e?t.filter(t=>t===e).length:t.length:0",
+  "count": "count:(t,e)=>\"string\"==typeof t?t.length:isHash(t)?Object.keys(t).length:Array.isArray(t)?\"function\"==typeof e?t.filter((t,r)=>isTruthy(e(t,r))).length:void 0!==e?t.filter(t=>rbEqual(t,e)).length:t.length:0",
   "sum": "sum(r,e){if(!Array.isArray(r))return 0;let t=0;for(let u=0;u<r.length;u++)t+=Number(e?e(r[u],u):r[u])||0;return t}",
   "min": "min:r=>Array.isArray(r)&&0!==r.length?r.reduce((r,a)=>a<r?a:r):null",
   "max": "max:r=>Array.isArray(r)&&0!==r.length?r.reduce((r,a)=>a>r?a:r):null",
   "uniq": "uniq(r,n){if(!Array.isArray(r))return[];const t=new Set,e=[];for(let a=0;a<r.length;a++){const s=n?n(r[a],a):r[a];t.has(s)||(t.add(s),e.push(r[a]))}return e}",
-  "compact": "compact(r){if(Array.isArray(r))return r.filter(r=>null!=r);if(isHash(r)){const t={};for(const[n,e]of Object.entries(r))null!=e&&(t[n]=e);return t}return r}",
+  "compact": "compact:r=>Array.isArray(r)?r.filter(r=>null!=r):isHash(r)?hashFilter(r,(r,a)=>null!=a):r",
   "flatten": "flatten:(a,r)=>Array.isArray(a)?a.flat(void 0===r?1/0:r):[]",
   "sort": "sort:r=>Array.isArray(r)?r.slice().sort((r,s)=>r<s?-1:r>s?1:0):[]",
   "sort_by": "sort_by:(r,s)=>Array.isArray(r)?r.slice().sort((r,o)=>{const t=s(r),a=s(o);return t<a?-1:t>a?1:0}):[]",
-  "group_by": "group_by(r,t){const n={};if(!Array.isArray(r))return n;for(let o=0;o<r.length;o++){const e=String(t(r[o],o));(n[e]||(n[e]=[])).push(r[o])}return n}",
+  "group_by": "group_by(r,t){const n={};if(!Array.isArray(r))return n;for(let s=0;s<r.length;s++){const a=String(t(r[s],s));hasOwn(n,a)?n[a].push(r[s]):hashSet(n,a,[r[s]])}return n}",
   "first": "first:(l,r)=>Array.isArray(l)?void 0!==r?l.slice(0,r):l.length>0?l[0]:null:null",
   "last": "last:(l,r)=>Array.isArray(l)?void 0!==r?l.slice(-r):l.length>0?l[l.length-1]:null:null",
   "take": "take:(r,a)=>Array.isArray(r)?r.slice(0,a):[]",
   "drop": "drop:(r,a)=>Array.isArray(r)?r.slice(a):[]",
   "concat": "concat:(r,a)=>(Array.isArray(r)?r:[]).concat(Array.isArray(a)?a:[])",
-  "keys": "keys:s=>isHash(s)?Object.keys(s):[]",
-  "values": "values:a=>isHash(a)?Object.values(a):[]",
-  "merge": "merge:(s,a)=>({...isHash(s)?s:{},...isHash(a)?a:{}})",
+  "keys": "keys:s=>isHash(s)?hashKeys(s):[]",
+  "values": "values:a=>isHash(a)?hashKeys(a).map(s=>a[s]):[]",
+  "merge": "merge:(s,a)=>rb.hash(isHash(s)?s:{},isHash(a)?a:{})",
+  "hash": "hash(...s){const o={};for(const r of s)if(Array.isArray(r))for(const[s,h]of r)hashSet(o,s,h);else if(isHash(r))for(const s of hashKeys(r))hashSet(o,s,r[s]);return o}",
+  "delete": "delete(e,r){if(Array.isArray(e)){let l=null;for(let t=e.length-1;t>=0;t--)rbEqual(e[t],r)&&(l=e[t],e.splice(t,1));return l}if(isHash(e)&&hasOwn(e,r)){const l=e[r];return hashDelete(e,r),l}return null}",
+  "eq": "eq:(a,q)=>rbEqual(a,q)",
   "fetch": "fetch:(t,r,o)=>isHash(t)&&Object.prototype.hasOwnProperty.call(t,String(r))?t[String(r)]:void 0===o?null:o",
   "dig": "dig(l,...r){let n=l;for(const l of r){if(null==n)return null;n=rb.at(n,l)}return void 0===n?null:n}",
   "range": "range(r,e,n){const o=[],t=n?e-1:e;for(let e=r;e<=t;e++)o.push(e);return o}",
-  "format": "format(r,...t){let e=0;return toStr(r).replace(/%(\\.(\\d+))?([dfs])/g,(r,n,o,a)=>{const u=t[e++];return\"d\"===a?String(Math.trunc(Number(u)||0)):\"f\"===a?(Number(u)||0).toFixed(o?parseInt(o,10):6):toStr(u)})}",
+  "format": "format(r,...t){let e=0;return toStr(r).replace(/%%|%(\\.(\\d+))?([dfs])/g,(r,n,o,u)=>{if(\"%%\"===r)return\"%\";const a=t[e++];return\"d\"===u?String(Math.trunc(Number(a)||0)):\"f\"===u?(Number(a)||0).toFixed(o?parseInt(o,10):6):toStr(a)})}",
   "z_index": "z_index:(o,e)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[String(o||\"base\")]??0)+(Number(e)||0))",
   "z_index_next": "z_index_next(n){const l=global.__lynZ||(global.__lynZ={}),_=String(n||\"modal\"),o=(void 0!==l[_]?l[_]:rb.z_index(_,0))+1;return l[_]=o,o}",
   "z_index_release": "z_index_release(l,n){const a=global.__lynZ||(global.__lynZ={}),_=String(l||\"modal\");return a[_]===n&&(a[_]=Math.max(rb.z_index(_,0),n-1)),null}",
@@ -89,12 +99,26 @@
   "isHash": [],
   "toStr": [],
   "isTruthy": [],
+  "codePoints": [],
   "hasOwn": [],
+  "hashKeys": [],
+  "hashSet": [],
+  "hashDelete": [],
+  "hashFilter": [
+   "hashKeys",
+   "hashSet"
+  ],
+  "rbEqual": [
+   "isHash",
+   "hasOwn"
+  ],
   "lynPermissions": [],
   "at": [
    "hasOwn"
   ],
-  "aset": [],
+  "aset": [
+   "hashSet"
+  ],
   "truthy": [],
   "str": [],
   "upcase": [
@@ -119,7 +143,8 @@
    "toStr"
   ],
   "length": [
-   "isHash"
+   "isHash",
+   "codePoints"
   ],
   "empty": [
    "length"
@@ -133,7 +158,8 @@
   "nil": [],
   "include": [
    "isHash",
-   "toStr"
+   "toStr",
+   "rbEqual"
   ],
   "start_with": [
    "toStr"
@@ -158,8 +184,14 @@
    "toStr"
   ],
   "reverse": [],
-  "slice": [],
-  "index": [],
+  "slice": [
+   "codePoints"
+  ],
+  "index": [
+   "toStr",
+   "codePoints",
+   "rbEqual"
+  ],
   "to_i": [],
   "to_f": [],
   "to_s": [
@@ -167,6 +199,9 @@
   ],
   "abs": [],
   "round": [],
+  "mod": [
+   "format"
+  ],
   "floor": [],
   "ceil": [],
   "clamp": [],
@@ -177,16 +212,19 @@
   "positive": [],
   "negative": [],
   "map": [
-   "isHash"
+   "isHash",
+   "hashKeys"
   ],
   "each_with_index": [],
   "select": [
    "isHash",
-   "isTruthy"
+   "isTruthy",
+   "hashFilter"
   ],
   "reject": [
    "isHash",
-   "isTruthy"
+   "isTruthy",
+   "hashFilter"
   ],
   "find": [
    "isTruthy"
@@ -202,32 +240,54 @@
   ],
   "count": [
    "isHash",
-   "isTruthy"
+   "isTruthy",
+   "rbEqual"
   ],
   "sum": [],
   "min": [],
   "max": [],
   "uniq": [],
   "compact": [
-   "isHash"
+   "isHash",
+   "hashFilter"
   ],
   "flatten": [],
   "sort": [],
   "sort_by": [],
-  "group_by": [],
+  "group_by": [
+   "hasOwn",
+   "hashSet"
+  ],
   "first": [],
   "last": [],
   "take": [],
   "drop": [],
   "concat": [],
   "keys": [
-   "isHash"
+   "isHash",
+   "hashKeys"
   ],
   "values": [
-   "isHash"
+   "isHash",
+   "hashKeys"
   ],
   "merge": [
+   "hash",
    "isHash"
+  ],
+  "hash": [
+   "isHash",
+   "hashKeys",
+   "hashSet"
+  ],
+  "delete": [
+   "isHash",
+   "hasOwn",
+   "hashDelete",
+   "rbEqual"
+  ],
+  "eq": [
+   "rbEqual"
   ],
   "fetch": [
    "isHash"

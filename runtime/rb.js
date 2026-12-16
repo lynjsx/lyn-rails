@@ -12,12 +12,58 @@
   function isTruthy(v) {
     return v !== false && v !== null && v !== undefined;
   }
+  // A string's characters as Ruby counts them: an emoji (two UTF-16 units) is one
+  function codePoints(s) {
+    return /[\uD800-\uDFFF]/.test(s) ? Array.from(s) : s.split('');
+  }
 
   // A Ruby hash is a JS object whose own keys are its keys. Anything else an object answers to (__proto__,
   // constructor, toString) is JavaScript's: reading it as a key and writing into what came back would change
   // every object on the page (prototype pollution: h[k1][k2] = v with k1 = "__proto__" from data).
   function hasOwn(o, k) {
     return Object.prototype.hasOwnProperty.call(o, k);
+  }
+
+  // Key order. A Ruby hash keeps its keys in the order they were added, but a JS object lists its integer-like keys
+  // ('10', '2') first, in ascending order: {"b" => 1, "10" => 2, "2" => 3} would loop as 2, 10, b. lyn.js keeps each
+  // map's real order (php.ownKeys, php.setKey, php.delKey; see ORDER there), and these helpers read, write and build
+  // hashes through it, never with Object.keys/entries/values, a {...spread} or Object.assign.
+  function hashKeys(h) {
+    return php && php.ownKeys ? php.ownKeys(h) : Object.keys(h);
+  }
+  // h[k] = v, the key going last when it is new; '__proto__' is a key like any other, as JSON.parse makes it
+  function hashSet(h, k, v) {
+    if (php && php.setKey) php.setKey(h, k, v);
+    else if (k === '__proto__') Object.defineProperty(h, k, { value: v, writable: true, enumerable: true, configurable: true });
+    else h[k] = v;
+  }
+  function hashDelete(h, k) {
+    if (php && php.delKey) php.delKey(h, k);
+    else delete h[k];
+  }
+  // A new hash with h's pairs that keep(key, value) accepts, in h's order
+  function hashFilter(h, keep) {
+    const out = {};
+    for (const k of hashKeys(h)) {
+      if (keep(k, h[k])) hashSet(out, k, h[k]);
+    }
+    return out;
+  }
+  // Ruby's ==: arrays and hashes by their contents (a hash's order doesn't count), anything else as ===
+  function rbEqual(a, b) {
+    if (a === b) return true;
+    if (Array.isArray(a)) {
+      if (!Array.isArray(b) || a.length !== b.length) return false;
+      for (let i = 0; i < a.length; i++) if (!rbEqual(a[i], b[i])) return false;
+      return true;
+    }
+    if (isHash(a) && isHash(b)) {
+      const ka = Object.keys(a);
+      if (ka.length !== Object.keys(b).length) return false;
+      for (const k of ka) if (!hasOwn(b, k) || !rbEqual(a[k], b[k])) return false;
+      return true;
+    }
+    return false;
   }
   function lynPermissions() {
     if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
@@ -50,8 +96,8 @@
     // h[k] = v in browser code: '__proto__' is a key like any other, as JSON.parse makes it
     aset(o, k, v) {
       if (o === null || typeof o !== 'object') throw new TypeError("undefined method '[]=' for " + (o === null ? 'nil' : typeof o));
-      if (k === '__proto__') Object.defineProperty(o, k, { value: v, writable: true, enumerable: true, configurable: true });
-      else o[k] = v;
+      if (Array.isArray(o) && typeof k === 'number' && k < 0) k = o.length + k;
+      hashSet(o, k, v);
       return v;
     },
     truthy(v) {
@@ -86,7 +132,8 @@
     },
     length(v) {
       if (v === null || v === undefined) return 0;
-      if (typeof v === 'string' || Array.isArray(v)) return v.length;
+      if (typeof v === 'string') return codePoints(v).length; // Ruby counts characters: an emoji is 1, not 2
+      if (Array.isArray(v)) return v.length;
       if (isHash(v)) return Object.keys(v).length;
       return 0;
     },
@@ -108,7 +155,7 @@
     },
     include(target, item) {
       if (typeof target === 'string') return target.includes(toStr(item));
-      if (Array.isArray(target)) return target.includes(item);
+      if (Array.isArray(target)) return target.some((x) => rbEqual(x, item));
       if (isHash(target)) return Object.prototype.hasOwnProperty.call(target, String(item));
       return false;
     },
@@ -122,11 +169,21 @@
     },
     split(s, sep, limit) {
       const t = toStr(s);
-      if (sep === undefined || sep === null) {
+      if (sep === undefined || sep === null || sep === ' ') { // split(" ") splits on runs of whitespace too
         const trimmed = t.trim();
         return trimmed === '' ? [] : trimmed.split(/\s+/);
       }
-      return limit === undefined ? t.split(sep) : t.split(sep, limit);
+      if (sep instanceof RegExp) return limit === undefined ? t.split(sep) : t.split(sep, limit);
+      if (limit !== undefined && limit > 0) {
+        // Ruby's limit: at most that many fields, the last one holding the rest
+        const parts = t.split(sep);
+        return parts.length <= limit ? parts : parts.slice(0, limit - 1).concat(parts.slice(limit - 1).join(sep));
+      }
+      const parts = t.split(sep);
+      if (limit === undefined || limit === 0) {
+        while (parts.length && parts[parts.length - 1] === '') parts.pop(); // Ruby drops trailing empty fields
+      }
+      return parts;
     },
     join(arr, sep) {
       return Array.isArray(arr) ? arr.map((x) => (x == null ? '' : String(x))).join(sep === undefined ? '' : String(sep)) : '';
@@ -156,16 +213,22 @@
     },
     slice(v, start, len) {
       if (typeof v === 'string' || Array.isArray(v)) {
-        const n = v.length;
+        const s = typeof v === 'string' ? codePoints(v) : v;
+        const n = s.length;
         const i = start < 0 ? Math.max(0, n + start) : start;
-        if (len === undefined) return v[i] === undefined ? null : v[i];
-        return v.slice(i, i + len);
+        if (len === undefined) return s[i] === undefined ? null : s[i];
+        const out = s.slice(i, i + len);
+        return typeof v === 'string' ? out.join('') : out;
       }
       return null;
     },
     index(v, needle) {
-      if (typeof v === 'string' || Array.isArray(v)) {
-        const idx = v.indexOf(needle);
+      if (typeof v === 'string') {
+        const idx = v.indexOf(toStr(needle));
+        return idx === -1 ? null : codePoints(v.slice(0, idx)).length;
+      }
+      if (Array.isArray(v)) {
+        const idx = v.findIndex((x) => rbEqual(x, needle));
         return idx === -1 ? null : idx;
       }
       return null;
@@ -184,11 +247,27 @@
     abs(n) {
       return Math.abs(Number(n) || 0);
     },
+    // Ruby rounds halves away from zero ((-2.5).round is -3), and with digits as Float#round does: 2.675.round(2)
+    // is 2.68, though 2.675 is a hair under it as a double
     round(n, digits) {
       const v = Number(n) || 0;
-      if (!digits) return Math.round(v);
+      const away = (x) => (x < 0 ? -Math.round(-x) : Math.round(x));
+      if (!digits) return away(v);
+      if (digits < 0) {
+        const p = Math.pow(10, -digits);
+        return away(Math.trunc(v) / p) * p;
+      }
       const p = Math.pow(10, digits);
-      return Math.round(v * p) / p;
+      let f = away(v * p);
+      if (v > 0 && (f + 0.5) / p <= v) f += 1;
+      if (v < 0 && (f - 0.5) / p >= v) f -= 1;
+      return f / p;
+    },
+    // a % b: the result takes the divisor's sign, as in Ruby (-7 % 3 is 2); a string on the left is a format
+    mod(a, b) {
+      if (typeof a === 'string') return rb.format(a, ...(Array.isArray(b) ? b : [b]));
+      const r = a % b;
+      return r !== 0 && r < 0 !== b < 0 ? r + b : r;
     },
     floor(n) {
       return Math.floor(Number(n) || 0);
@@ -222,7 +301,7 @@
     },
     map(col, fn) {
       if (Array.isArray(col)) return col.map((v, i) => fn(v, i));
-      if (isHash(col)) return Object.entries(col).map(([k, v]) => fn(k, v));
+      if (isHash(col)) return hashKeys(col).map((k) => fn(k, col[k]));
       return [];
     },
     each_with_index(col, fn) {
@@ -231,24 +310,12 @@
     },
     select(col, fn) {
       if (Array.isArray(col)) return col.filter((v, i) => isTruthy(fn(v, i)));
-      if (isHash(col)) {
-        const out = {};
-        for (const [k, v] of Object.entries(col)) {
-          if (isTruthy(fn(k, v))) out[k] = v;
-        }
-        return out;
-      }
+      if (isHash(col)) return hashFilter(col, (k, v) => isTruthy(fn(k, v)));
       return [];
     },
     reject(col, fn) {
       if (Array.isArray(col)) return col.filter((v, i) => !isTruthy(fn(v, i)));
-      if (isHash(col)) {
-        const out = {};
-        for (const [k, v] of Object.entries(col)) {
-          if (!isTruthy(fn(k, v))) out[k] = v;
-        }
-        return out;
-      }
+      if (isHash(col)) return hashFilter(col, (k, v) => !isTruthy(fn(k, v)));
       return [];
     },
     find(col, fn) {
@@ -272,7 +339,7 @@
       if (isHash(col)) return Object.keys(col).length;
       if (!Array.isArray(col)) return 0;
       if (typeof fn === 'function') return col.filter((v, i) => isTruthy(fn(v, i))).length;
-      if (fn !== undefined) return col.filter((v) => v === fn).length;
+      if (fn !== undefined) return col.filter((v) => rbEqual(v, fn)).length;
       return col.length;
     },
     sum(col, fn) {
@@ -304,13 +371,7 @@
     },
     compact(col) {
       if (Array.isArray(col)) return col.filter((v) => v !== null && v !== undefined);
-      if (isHash(col)) {
-        const out = {};
-        for (const [k, v] of Object.entries(col)) {
-          if (v !== null && v !== undefined) out[k] = v;
-        }
-        return out;
-      }
+      if (isHash(col)) return hashFilter(col, (k, v) => v !== null && v !== undefined);
       return col;
     },
     flatten(col, depth) {
@@ -333,7 +394,8 @@
       if (!Array.isArray(col)) return out;
       for (let i = 0; i < col.length; i++) {
         const k = String(fn(col[i], i));
-        (out[k] || (out[k] = [])).push(col[i]);
+        if (hasOwn(out, k)) out[k].push(col[i]);
+        else hashSet(out, k, [col[i]]);
       }
       return out;
     },
@@ -357,14 +419,49 @@
       return (Array.isArray(a) ? a : []).concat(Array.isArray(b) ? b : []);
     },
     keys(h) {
-      return isHash(h) ? Object.keys(h) : [];
+      return isHash(h) ? hashKeys(h) : [];
     },
     values(h) {
-      return isHash(h) ? Object.values(h) : [];
+      return isHash(h) ? hashKeys(h).map((k) => h[k]) : [];
     },
+    // a's keys in their order, b's value for those b has too, then b's other keys in theirs
     merge(a, b) {
-      // spread defines own keys: Object.assign would set a '__proto__' key as the result's prototype
-      return { ...(isHash(a) ? a : {}), ...(isHash(b) ? b : {}) };
+      return rb.hash(isHash(a) ? a : {}, isHash(b) ? b : {});
+    },
+    // A hash literal JS would reorder ({"b" => 1, "10" => 2}), or one with computed keys or **splats: each part is
+    // [[key, value], ...] or a hash to splat, in order. A key given again keeps its first place and takes the new value.
+    hash(...parts) {
+      const out = {};
+      for (const part of parts) {
+        if (Array.isArray(part)) {
+          for (const [k, v] of part) hashSet(out, k, v);
+        } else if (isHash(part)) {
+          for (const k of hashKeys(part)) hashSet(out, k, part[k]);
+        }
+      }
+      return out;
+    },
+    // h.delete(key) / list.delete(value): changes it in place, and gives what it removed (nil when nothing)
+    delete(col, key) {
+      if (Array.isArray(col)) {
+        let hit = null;
+        for (let i = col.length - 1; i >= 0; i--) {
+          if (rbEqual(col[i], key)) {
+            hit = col[i];
+            col.splice(i, 1);
+          }
+        }
+        return hit;
+      }
+      if (isHash(col) && hasOwn(col, key)) {
+        const v = col[key];
+        hashDelete(col, key);
+        return v;
+      }
+      return null;
+    },
+    eq(a, b) {
+      return rbEqual(a, b);
     },
     fetch(h, key, fallback) {
       if (isHash(h) && Object.prototype.hasOwnProperty.call(h, String(key))) return h[String(key)];
@@ -386,7 +483,8 @@
     },
     format(fmt, ...args) {
       let idx = 0;
-      return toStr(fmt).replace(/%(\.(\d+))?([dfs])/g, (_, _dot, prec, kind) => {
+      return toStr(fmt).replace(/%%|%(\.(\d+))?([dfs])/g, (m, _dot, prec, kind) => {
+        if (m === '%%') return '%';
         const val = args[idx++];
         if (kind === 'd') return String(Math.trunc(Number(val) || 0));
         if (kind === 'f') return (Number(val) || 0).toFixed(prec ? parseInt(prec, 10) : 6);

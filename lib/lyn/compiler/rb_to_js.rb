@@ -90,7 +90,8 @@ module Lyn
         "values" => "values",
         "merge" => "merge",
         "fetch" => "fetch",
-        "dig" => "dig"
+        "dig" => "dig",
+        "delete" => "delete"
       }.freeze
 
       FREE_RB_FUNCS = {
@@ -116,6 +117,18 @@ module Lyn
         setTimeout clearTimeout setInterval clearInterval requestAnimationFrame
         fetch alert confirm prompt encodeURIComponent decodeURIComponent parseInt parseFloat
       ].freeze
+
+      # Literals that are never an array or a hash: `x == 1` can stay JS's ===, while `a == b` compares contents
+      SCALAR_LITERALS = [
+        Prism::IntegerNode, Prism::FloatNode, Prism::StringNode, Prism::SymbolNode, Prism::InterpolatedStringNode,
+        Prism::NilNode, Prism::TrueNode, Prism::FalseNode
+      ].freeze
+
+      # A key JS files among an object's integer keys, ahead of the others ('0', '10'; not '01' or '-1')
+      JS_INDEX_KEY = /\A(?:0|[1-9]\d*)\z/
+
+      # JSON.<these>(...) in browser code: see emit_json_call
+      JSON_METHODS = %w[generate dump pretty_generate stringify parse].freeze
 
       RESERVED_LOOP_NAMES = %w[s p e].freeze
       RESERVED_HANDLER_NAMES = %w[s p].freeze
@@ -590,7 +603,10 @@ module Lyn
         if op == "+"
           # In Ruby, `count += 1` or `str += "a"` — JS `+=` handles both numbers & strings!
           "(#{ref} += #{val})"
-        elsif %w[- * / %].include?(op)
+        elsif op == "%"
+          use_rb("mod")
+          "(#{ref} = __pe.rb.mod(#{ref}, #{val}))"
+        elsif %w[- * /].include?(op)
           "(#{ref} #{op}= #{val})"
         else
           "(#{ref} = (#{ref} #{op} #{val}))"
@@ -613,21 +629,51 @@ module Lyn
         "(#{parts.join(' + ')})"
       end
 
+      # A hash literal. A Ruby hash keeps its keys in the order written, but a JS object literal lists integer-like
+      # keys first ({ "b" => 1, "10" => 2 } would loop as 10, b), and a {...spread} copies keys in that JS order. So
+      # a literal stays a JS object literal only when its keys are written out and JS keeps their order (most
+      # literals); one with keys out of JS's order, computed keys or **splats is built by __pe.rb.hash in order.
       def emit_hash(node)
-        pairs = node.elements.map do |el|
-          case el
-          when Prism::AssocNode
-            k = case el.key
-                when Prism::SymbolNode then JSON.generate(el.key.unescaped)
-                when Prism::StringNode then JSON.generate(el.key.unescaped)
-                else "[#{emit_expr(el.key)}]"
-                end
-            "#{k}: #{emit_expr(el.value)}"
-          when Prism::AssocSplatNode
-            "...#{emit_expr(el.value)}"
+        keys = node.elements.map { |el| el.is_a?(Prism::AssocNode) ? literal_key(el.key) : nil }
+        if keys.all? && js_keeps_order?(keys)
+          pairs = node.elements.each_with_index.map { |el, i| "#{JSON.generate(keys[i])}: #{emit_expr(el.value)}" }
+          return "({ #{pairs.join(', ')} })"
+        end
+
+        use_rb("hash")
+        parts = []
+        node.elements.each do |el|
+          if el.is_a?(Prism::AssocSplatNode)
+            parts << emit_expr(el.value)
+          else
+            pair = "[#{emit_hash_key(el.key)}, #{emit_expr(el.value)}]"
+            if parts.last.is_a?(Array) then parts.last << pair else parts << [pair] end
           end
-        end.compact
-        "({ #{pairs.join(', ')} })"
+        end
+        "__pe.rb.hash(#{parts.map { |p| p.is_a?(Array) ? "[#{p.join(', ')}]" : p }.join(', ')})"
+      end
+
+      # The key a literal hash key is in the browser (a string, as JSON makes it), or nil for a computed one
+      def literal_key(key)
+        case key
+        when Prism::SymbolNode, Prism::StringNode then key.unescaped
+        when Prism::IntegerNode then key.value.to_s
+        end
+      end
+
+      def emit_hash_key(key)
+        k = literal_key(key)
+        k ? JSON.generate(k) : emit_expr(key)
+      end
+
+      # Whether a JS object literal with these keys lists them as written: its integer-like keys come first in
+      # ascending order, and a key given twice keeps its first place (as in Ruby). '__proto__' would set the
+      # object's prototype in a literal, so it is never written as one.
+      def js_keeps_order?(keys)
+        return false if keys.include?("__proto__")
+        written = keys.uniq
+        index = written.select { |k| k.match?(JS_INDEX_KEY) && k.to_i < 4_294_967_295 }
+        written == index.sort_by(&:to_i) + (written - index)
       end
 
       def emit_if_expr(node)
@@ -760,6 +806,17 @@ module Lyn
             # Handle Ruby array concat `[1] + [2]` or numeric/string `+` cleanly
             return "(Array.isArray(#{l}) && Array.isArray(#{r}) ? (#{l}).concat(#{r}) : ((#{l}) + (#{r})))"
           end
+          # Ruby compares arrays and hashes by their contents ([1] == [1]); against a literal number, string or nil,
+          # JS's === says the same
+          if (m == "==" || m == "!=") && !scalar_literal?(node.receiver) && !scalar_literal?(args.first)
+            use_rb("eq")
+            return m == "==" ? "__pe.rb.eq(#{l}, #{r})" : "(!__pe.rb.eq(#{l}, #{r}))"
+          end
+          # Ruby's % takes the divisor's sign (-7 % 3 is 2), and formats when the left side is a string
+          if m == "%"
+            use_rb("mod")
+            return "__pe.rb.mod(#{l}, #{r})"
+          end
           return "((#{l}) #{BINARY_OPS[m]} (#{r}))"
         end
 
@@ -784,6 +841,12 @@ module Lyn
           use_rb("is_allowed")
           arg_js = args.first ? emit_expr(args.first) : '""'
           return "__pe.rb.is_allowed(#{arg_js})"
+        end
+
+        # 4c. JSON in and out keeps each hash's key order, which JSON.parse and JSON.stringify lose for integer-like
+        # keys ("10", "2"): JSON.generate / JSON.stringify become __pe.php.json and JSON.parse __pe.php.parseJson
+        if json_receiver?(node.receiver) && (json = emit_json_call(m, args))
+          return json
         end
 
         # 5. `navigate(url, shallow: ..., replace: ..., reload: ..., title: ...)`
@@ -959,6 +1022,32 @@ module Lyn
         false
       end
 
+      def scalar_literal?(node)
+        SCALAR_LITERALS.any? { |klass| node.is_a?(klass) }
+      end
+
+      def json_receiver?(node)
+        return true if node.is_a?(Prism::ConstantReadNode) && node.name == :JSON
+        node.is_a?(Prism::ConstantPathNode) && node.parent.nil? &&
+          (node.respond_to?(:name) ? node.name : node.child.name) == :JSON
+      end
+
+      def emit_json_call(m, args)
+        value = args.first ? emit_expr(args.first) : "null"
+        case m
+        when "generate", "dump" then "__pe.php.json(#{value})"
+        when "pretty_generate" then "__pe.php.json(#{value}, 2)"
+        when "stringify"
+          # JSON.stringify(value, replacer, space); __pe.php.json takes (value, space, replacer)
+          return "__pe.php.json(#{value})" if args.length < 2
+          "__pe.php.json(#{value}, #{args[2] ? emit_expr(args[2]) : 'undefined'}, #{emit_expr(args[1])})"
+        when "parse"
+          # JSON.parse(text, symbolize_names: true): a symbol is a string in the browser
+          return nil if args.length > 1 && !args[1].is_a?(Prism::KeywordHashNode)
+          "__pe.php.parseJson(#{value})"
+        end
+      end
+
       def dom_receiver?(node)
         return false unless node
         case node
@@ -968,6 +1057,7 @@ module Lyn
           BROWSER_GLOBALS.include?(node.name.to_s)
         when Prism::CallNode
           return true if node.receiver.nil? && BROWSER_GLOBALS.include?(node.name.to_s)
+          return false if json_receiver?(node.receiver) && JSON_METHODS.include?(node.name.to_s) # data, not the browser's
           dom_receiver?(node.receiver)
         else
           false
