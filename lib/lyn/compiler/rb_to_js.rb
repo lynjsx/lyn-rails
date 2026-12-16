@@ -313,7 +313,7 @@ module Lyn
         code = case node
                when Prism::LambdaNode
                  params = extract_block_params(node.parameters)
-                 p_name = params.first || default_param
+                 param_list = params.empty? ? default_param : params.join(", ")
                  saved_locals = @locals.dup
                  params.each { |pn| @locals[pn] = true }
                  body_stmts = node.body.is_a?(Prism::StatementsNode) ? node.body.body : []
@@ -321,18 +321,18 @@ module Lyn
                  body_js = emit_statements(body_stmts, return_last: default_param == "el")
                  @locals = saved_locals
                  prefix = @needs_async ? "async " : ""
-                 "#{prefix}(s, p, #{p_name}) => { #{body_js} }"
+                 "#{prefix}(s, p, #{param_list}) => { #{body_js} }"
                when Prism::CallNode
                  if node.receiver.nil? && node.name == :lambda && node.block
                    params = extract_block_params(node.block.parameters)
-                   p_name = params.first || default_param
+                   param_list = params.empty? ? default_param : params.join(", ")
                    saved_locals = @locals.dup
                    params.each { |pn| @locals[pn] = true }
                    body_stmts = node.block.body.is_a?(Prism::StatementsNode) ? node.block.body.body : []
                    body_js = emit_statements(body_stmts, return_last: default_param == "el")
                    @locals = saved_locals
                    prefix = @needs_async ? "async " : ""
-                   "#{prefix}(s, p, #{p_name}) => { #{body_js} }"
+                   "#{prefix}(s, p, #{param_list}) => { #{body_js} }"
                  else
                    body_js = emit_statement(node, as_return: default_param == "el")
                    prefix = @needs_async ? "async " : ""
@@ -761,10 +761,12 @@ module Lyn
           end
 
           if @local_handlers.key?(m)
-            # Inline call to another local handler
+            # Inline call to another local handler (preserving all arguments)
             lh = @local_handlers[m]
             res = emit_handler_fn(lh)
-            return res[:async] ? "await (#{res[:code]})(s, p)" : "(#{res[:code]})(s, p)"
+            js_args = args.map { |a| emit_expr(a) }
+            call_args = ["s", "p", *js_args].join(", ")
+            return res[:async] ? "await (#{res[:code]})(#{call_args})" : "(#{res[:code]})(#{call_args})"
           end
 
           if @server_fns[m]
