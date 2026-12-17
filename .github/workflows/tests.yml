@@ -26,15 +26,18 @@ jobs:
         ruby: ['3.3', '3.4', '4.0']
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to a commit: a tag can be moved to other code, a commit can't. Dependabot updates both
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       # No Bundler: the gem has no runtime dependencies, and the suite runs on the Ruby's own Prism, rake and
       # minitest (bundled gems), as `rake test` does locally. Through Bundler, minitest 6 would pull in a newer
       # Prism and hide what Ruby 3.3's Prism 0.19 does
-      - uses: ruby/setup-ruby@v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{ matrix.ruby }}
       # The browser runtime and emitted JS are checked in Node
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
       # Lyn::Db's default driver runs the sqlite3 command-line tool

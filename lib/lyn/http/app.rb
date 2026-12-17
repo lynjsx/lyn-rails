@@ -125,6 +125,25 @@ module Lyn
         dispatch_with_middleware(req).to_rack
       end
 
+      AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request].freeze
+
+      # Runs the block with this thread's signed-in user and Permissions.grant put back as they were afterwards. A web
+      # server's threads serve one visitor after another: without this, a user a middleware or page signed in with
+      # Lyn::Auth.login stayed on the thread, and the next visitor it served was that user.
+      def self.isolate_auth
+        saved = AUTH_STATE.map { |k| Thread.current[k] }
+        # A login or grant made before any request (in bootstrap.rb, for trying things out) stays on that thread. On a
+        # server that answers requests on it, every visitor was that user: not in production.
+        if !Thread.current[:lyn_in_request] && Lyn::Config.production?
+          Thread.current[:lyn_granted_permissions] = nil
+          Thread.current[:lyn_current_user_set] = Thread.current[:lyn_current_user] = nil unless Thread.current[:lyn_user_scoped]
+        end
+        Thread.current[:lyn_in_request] = true
+        yield
+      ensure
+        AUTH_STATE.zip(saved) { |k, v| Thread.current[k] = v } if saved
+      end
+
       # RPC calls and JSON bodies get the smaller config.max_json_bytes; anything else (uploads) max_body_bytes
       def body_limit_for(env)
         cfg = @project.config
@@ -141,15 +160,38 @@ module Lyn
         dispatch_with_middleware(req)
       end
 
+      # Live streams open at once, in all and for one client address
+      MAX_SSE_PER_CLIENT = 64
+
       def hmr_access_refusal(req)
         @studio.access_refusal(req)
       end
 
       @sse_streams = 0
+      @sse_clients = Hash.new(0)
       @sse_mutex = Mutex.new
       class << self
         attr_reader :sse_mutex
         attr_accessor :sse_streams
+
+        # Takes a stream slot for a client; nil when there is none left, else a lambda that gives it back (once)
+        def acquire_sse_slot(client)
+          @sse_mutex.synchronize do
+            return nil if @sse_streams >= MAX_SSE_STREAMS || @sse_clients[client] >= MAX_SSE_PER_CLIENT
+            @sse_streams += 1
+            @sse_clients[client] += 1
+          end
+          held = true
+          lambda do
+            @sse_mutex.synchronize do
+              next unless held
+              held = false
+              @sse_streams -= 1
+              @sse_clients[client] -= 1
+              @sse_clients.delete(client) if @sse_clients[client] <= 0
+            end
+          end
+        end
       end
 
       private
@@ -159,6 +201,10 @@ module Lyn
       end
 
       def dispatch_with_middleware(req)
+        self.class.isolate_auth { run_middleware(req) }
+      end
+
+      def run_middleware(req)
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         req.trusted_proxies = @project.config.trusted_proxies
         chain = ->(r) { safe_route(r) }
@@ -172,11 +218,16 @@ module Lyn
           key = k.to_s.downcase
           res[key] = v unless v.nil? || res.headers.key?(key)
         end
+        # A response for one visitor (signed in, or given a cookie) must not be kept by a shared cache (CDN, proxy)
+        # and served to the next one. An app that says otherwise (its own Cache-Control) is left alone.
+        if !res.headers.key?("cache-control") && (req.user || res.headers.key?("set-cookie"))
+          res["cache-control"] = "private, no-cache"
+        end
         # HSTS only when the app opts in, and only on HTTPS (on plain HTTP browsers ignore it anyway)
         if cfg.hsts && !cfg.hsts.to_s.empty? && req.https? && !res.headers.key?("strict-transport-security")
           res["strict-transport-security"] = cfg.hsts.to_s
         end
-        if cfg.studio_enabled? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr"
+        if cfg.studio_enabled? && req.valid_path? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr"
           ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0
           @profiler.record(method: req.method, path: req.path, status: res.status, duration_ms: ms)
         end
@@ -185,6 +236,7 @@ module Lyn
 
       # route_request, with errors turned into responses that don't reveal internals outside dev mode
       def safe_route(req)
+        return Response.text("Bad Request", status: 400) unless req.valid_path?
         route_request(req)
       rescue ValidationError => e
         Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: 422)
@@ -344,7 +396,9 @@ module Lyn
             r = handle_page(hit[0], hit[1], req)
             return req.method == "HEAD" ? Response.new("", status: r.status, headers: r.headers) : r
           elsif @project.not_found_route
-            res = @project.render_page_route(@project.not_found_route, request_path: path)
+            res = Lyn::Auth.with_user(resolve_user(req)) do
+              @project.render_page_route(@project.not_found_route, request_path: path)
+            end
             return req.method == "HEAD" ? Response.new("", status: 404, headers: { "content-type" => "text/html; charset=utf-8" }) : Response.html(res[:html], status: 404)
           end
         end
@@ -374,14 +428,18 @@ module Lyn
         end
 
         payload = req.json
-        return Response.json({ "ok" => false, "error" => "Invalid JSON payload" }, status: 400) unless payload.is_a?(Hash)
+        unless payload.is_a?(Hash)
+          return Response.json({ "ok" => false, "error" => "Invalid JSON payload" }, status: 400, headers: NO_STORE)
+        end
 
         user = resolve_user(req)
         result = Lyn::Auth.with_user(user) do
           @project.server_registry.dispatch(payload, request: req, user: user)
         end
-        Response.json(result, status: 200)
+        Response.json(result, status: 200, headers: NO_STORE)
       end
+
+      NO_STORE = { "cache-control" => "no-store" }.freeze
 
       # Service-mesh calls (Lyn::Service.call): with config.service_secret, a signature that is present must be
       # valid and recent; with require_service_signature, it must be present too.
@@ -406,12 +464,8 @@ module Lyn
         user = resolve_user(req)
 
         if req.query["stream"] == "1"
-          admitted = self.class.sse_mutex.synchronize do
-            next false if self.class.sse_streams >= MAX_SSE_STREAMS
-            self.class.sse_streams += 1
-            true
-          end
-          unless admitted
+          release = self.class.acquire_sse_slot(req.rate_limit_key)
+          unless release
             return Response.json({ "ok" => false, "error" => "Too many live streams" }, status: 503,
                                                                                      headers: { "retry-after" => "5" })
           end
@@ -431,27 +485,34 @@ module Lyn
               while Time.now < deadline
                 begin
                   ev = q.pop(true)
+                  # Closed by the hub: this client reads slower than events arrive. It reconnects and catches up
+                  break if ev.nil?
                   if allowed_set[ev.channel]
                     data = { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts }
                     yielder << "id: #{ev.id}\ndata: #{JSON.generate(data)}\n\n"
                   end
                 rescue ThreadError
+                  break if q.closed?
                   sleep 0.1
                 end
               end
               yielder << ": keepalive\n\n"
             ensure
               Runtime::LiveHub.unregister_sse_queue(q)
-              self.class.sse_mutex.synchronize { self.class.sse_streams -= 1 }
+              release.call
             end
           end
+          # A client that hangs up before the body is read never runs the block above. Servers call close on every
+          # body (Rack requires it), so the slot comes back then too; it was lost for good before, and 256 such
+          # requests ended live updates for everyone.
+          stream_enum.define_singleton_method(:close) { release.call }
 
           return Response.new(
             stream_enum,
             status: 200,
             headers: {
               "content-type" => "text/event-stream; charset=utf-8",
-              "cache-control" => "no-cache",
+              "cache-control" => "private, no-cache",
               "x-accel-buffering" => "no"
             }
           )
@@ -461,7 +522,7 @@ module Lyn
         if req.header("if-none-match") == "\"#{data['etag']}\"" && data["events"].empty?
           return Response.new("", status: 304, headers: { "etag" => "\"#{data['etag']}\"" })
         end
-        Response.json(data, status: 200, headers: { "etag" => "\"#{data['etag']}\"", "cache-control" => "no-cache" })
+        Response.json(data, status: 200, headers: { "etag" => "\"#{data['etag']}\"", "cache-control" => "private, no-cache" })
       end
 
       def handle_endpoint(route, path_params, req)
@@ -550,6 +611,8 @@ module Lyn
           low = val.strip.downcase
           return false if %w[false 0 no off].include?(low) || low.empty?
           return true if %w[true 1 yes on].include?(low)
+        elsif val.bytesize > Request::MAX_NUMBER_DIGITS
+          return val # no number is this long, and converting one takes time quadratic in its length
         elsif dc.match?(/\A-?\d+\z/) && val.strip.match?(/\A-?\d+\z/)
           return val.strip.to_i
         elsif dc.match?(/\A-?\d+\.\d+\z/) && val.strip.match?(/\A-?\d+(?:\.\d+)?\z/)
@@ -561,9 +624,11 @@ module Lyn
       def handle_page(route, path_params, req)
         user = resolve_user(req)
         Lyn::Auth.with_user(user) do
-          if route.comp_def.auth || route.comp_def.rate_limit
+          # The page's own guards and those of the layouts around it: `auth` above a Layout protects its pages
+          guarded = [*route.layouts.map(&:last), route.comp_def].select { |c| c.auth || c.rate_limit }
+          if guarded.any?
             begin
-              @project.server_registry.authorize!(route.comp_def, user, req)
+              guarded.each { |c| @project.server_registry.authorize!(c, user, req) }
             rescue AuthError => e
               if e.status == 401 && @project.config.login_path
                 sep = @project.config.login_path.include?("?") ? "&" : "?"

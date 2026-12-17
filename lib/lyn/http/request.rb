@@ -102,6 +102,20 @@ module Lyn
         end
       end
 
+      # What per-client limits count by: the IP, but the /64 network of an IPv6 address. One subscriber gets a whole
+      # /64, so counting single addresses would let them start over 2**64 times.
+      def rate_limit_key
+        @rate_limit_key ||= self.class.network_key(remote_ip)
+      end
+
+      def self.network_key(ip)
+        addr = IPAddr.new(ip.to_s.delete_prefix("[").delete_suffix("]").split("%", 2).first.to_s)
+        addr = addr.native if addr.ipv6?
+        addr.ipv6? ? "#{addr.mask(64)}/64" : addr.to_s
+      rescue IPAddr::Error, ArgumentError
+        ip.to_s
+      end
+
       def trusted_proxy?(ip)
         addr = IPAddr.new(ip.to_s.delete_prefix("[").delete_suffix("]"))
         trusted_proxy_ranges.any? { |r| r.include?(addr) }
@@ -161,7 +175,7 @@ module Lyn
           out = {}
           header("cookie").to_s.split(";").each do |pair|
             k, v = pair.strip.split("=", 2)
-            out[k] = URI.decode_www_form_component(v.to_s) if k && !k.empty?
+            out[k] = decode_cookie(v.to_s) if k && !k.empty?
           end
           out
         end
@@ -185,10 +199,17 @@ module Lyn
 
       def json
         return @json if defined?(@json)
-        @json = @raw_body.empty? ? nil : JSON.parse(@raw_body, max_nesting: MAX_JSON_DEPTH)
-      rescue JSON::ParserError, JSON::NestingError
+        @json = parse_json_body
+      rescue JSON::ParserError, JSON::NestingError, EncodingError
         @json = nil
       end
+
+      # A number with more digits than this is refused (the body parses as nil). Turning digits into an Integer
+      # takes time that grows with the square of their count, with Ruby's global lock held: a 1 MB number stopped
+      # the whole process for seconds. The largest Float has 309 digits.
+      MAX_NUMBER_DIGITS = 400
+      # (Tried only where a run of digits starts: trying at every digit of it costs 400 times as much)
+      LONG_NUMBER = /(?<!\d)\d{#{MAX_NUMBER_DIGITS + 1}}/
 
       def multipart?
         content_type.downcase.start_with?("multipart/form-data")
@@ -201,7 +222,11 @@ module Lyn
             parse_multipart!
             base.merge!(@multipart_fields)
           elsif content_type.downcase.include?("application/x-www-form-urlencoded")
-            URI.decode_www_form(@raw_body).each { |k, v| base[k] = v } unless @raw_body.empty?
+            begin
+              URI.decode_www_form(@raw_body).each { |k, v| base[k] = v } unless @raw_body.empty?
+            rescue ArgumentError
+              raise Lyn::RpcError.new("Malformed form body", 400)
+            end
           elsif content_type.downcase.include?("json") && json.is_a?(Hash)
             base.merge!(json)
           end
@@ -220,7 +245,44 @@ module Lyn
         files.values.first
       end
 
+      # Whether the path is one a page or endpoint could have: valid UTF-8 without control characters (they would
+      # raise inside the router, or reach a file name or a log line)
+      def valid_path?
+        @path.dup.force_encoding(Encoding::UTF_8).then { |p| p.valid_encoding? && !p.match?(/[\x00-\x1F\x7F]/) }
+      end
+
       private
+
+      # A cookie the app didn't write (another app on the domain, a subdomain) may not be %-encoded text: it is kept
+      # as it is. Raising would turn every page into a 500 for that visitor until the cookie expires.
+      def decode_cookie(value)
+        URI.decode_www_form_component(value)
+      rescue ArgumentError
+        value
+      end
+
+      def parse_json_body
+        return nil if @raw_body.empty?
+        text = @raw_body.dup.force_encoding(Encoding::UTF_8)
+        return nil unless text.valid_encoding?
+        if text.match?(LONG_NUMBER)
+          # Long digit runs are fine inside strings; outside them they are numbers
+          return nil if text.gsub(/"(?:[^"\\]|\\.)*"/m, '""').match?(LONG_NUMBER)
+        end
+        data = JSON.parse(text, max_nesting: MAX_JSON_DEPTH)
+        # 1e999 is valid JSON but no finite number: as Infinity it passes comparisons and can't be sent back
+        return nil if text.match?(/\d[eE]\+?\d{3}|(?<!\d)\d{200}/) && !finite_numbers?(data)
+        data
+      end
+
+      def finite_numbers?(value)
+        case value
+        when Float then value.finite?
+        when Array then value.all? { |v| finite_numbers?(v) }
+        when Hash then value.each_value.all? { |v| finite_numbers?(v) }
+        else true
+        end
+      end
 
       def trusted_proxy_ranges
         @trusted_proxy_ranges ||= Array(@trusted_proxies || Lyn::Config::DEFAULT_TRUSTED_PROXIES).filter_map do |cidr|
@@ -233,6 +295,8 @@ module Lyn
       def extract_headers(env)
         out = {}
         env.each do |k, v|
+          # Bytes that aren't UTF-8 would raise in whatever reads the header (a cookie: on every page)
+          v = v.scrub("\uFFFD") if v.is_a?(String) && !v.valid_encoding?
           if k.start_with?("HTTP_")
             out[k.delete_prefix("HTTP_").downcase.tr("_", "-")] = v.to_s
           elsif k == "CONTENT_TYPE"

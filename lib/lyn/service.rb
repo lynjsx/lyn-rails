@@ -50,8 +50,19 @@ module Lyn
         return false if (now.to_i - ts).abs > max_skew.to_i
         expected = OpenSSL::HMAC.hexdigest("SHA256", secret.to_s, signing_string(ts, m[2], method, path, body))
         return false unless Lyn::Auth.secure_compare(expected, m[3])
-        remember_nonce(m[2], now.to_i + max_skew.to_i)
+        return false unless remember_nonce(m[2], now.to_i + max_skew.to_i)
+        shared_nonce_unused?(m[2], max_skew.to_i)
       end
+
+      # With a cache store shared between processes, the nonce is single-use across all of them: without this, a
+      # captured call would work once per process. A store that can't be reached refuses the call.
+      def shared_nonce_unused?(nonce, max_skew)
+        return true unless Lyn::Cache.shared? && Lyn::Cache.store.respond_to?(:add)
+        Lyn::Cache.add("lyn:nonce:#{nonce}", 1, ttl: (max_skew * 2) + 1)
+      rescue StandardError
+        false
+      end
+      private :shared_nonce_unused?
 
       def signing_string(ts, nonce, method, path, body)
         "#{ts}.#{nonce}.#{method.to_s.upcase}.#{path}.#{body}"

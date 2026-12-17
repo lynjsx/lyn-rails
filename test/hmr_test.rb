@@ -680,7 +680,7 @@ class HmrTest < Minitest::Test
       let stepIdx = 0;
       const doc = parseHtml(data.steps[0].html);
 
-      globalThis.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8 };
+      globalThis.Node = class { static ELEMENT_NODE = 1; static TEXT_NODE = 3; static COMMENT_NODE = 8; };
       globalThis.NodeFilter = { SHOW_COMMENT: 128 };
       globalThis.CustomEvent = class { constructor(type, opts) { this.type = type; this.detail = opts?.detail; this.defaultPrevented = false; } };
       globalThis.window = globalThis;

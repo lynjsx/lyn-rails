@@ -651,10 +651,18 @@ user from the database signs out a deleted user at once. Rails sets it to Warden
 ### Rules for writing guards
 
 - Guards must sit **directly** above the `def`, in any order with `route` and each other. Comments may sit in
-  between; any other statement cancels them.
-- Use plain numbers in `rate_limit` (`max: 5, per: 60`). Anything else, such as a constant, is ignored and the
-  defaults are used.
-- A server function that has `auth` never runs in the browser; it always goes to the server.
+  between.
+- Write their values out: one ability in quotes or as a symbol (`auth "admin"`), plain numbers in `rate_limit`
+  (`max: 5, per: 60`), `true` or `false` for `enforce:`. A constant or a calculation can't be read.
+- A guard that breaks these rules, or has an unknown option, or is there twice is a **compile error**, so it can't be left out
+  without you knowing.
+- **Guards check calls from outside**: the browser, HTTP and the Admin Console. When your own Ruby calls a guarded function,
+  for example a page while it renders (`{todo_stats()}`, or the first value of `live(todo_stats())`), the guard doesn't run:
+  guard the page too. A guard on a function that is *only* called that way would never run, so it is a compile error.
+- A function with a guard or `admin` is never compiled into the browser's JavaScript.
+- `auth` above a `Layout` guards every page inside it, as if written above each page. Keep your login page outside it.
+- `auth` above a component that is only part of a page hides the component from everyone else, as `permission` does.
+  `rate_limit` there is a compile error: it counts requests, so it belongs above the page.
 
 When used inside Ruby on Rails, `Lyn::Rails::Middleware` automatically resolves Devise / Warden `current_user`.
 
@@ -722,8 +730,9 @@ Lyn::Permissions.inspect_user(2)                       # => { groups:, roles:, e
 ```
 
 Wildcards (`*`, `tasks.*`, `billing:*`) and OR expressions (`tasks.edit|tasks.manage`) are supported everywhere.
-For unit tests or custom identity providers, use `Lyn::Permissions.grant(["tasks.*"])` (pass `nil` to restore) or
-`Lyn::Permissions.resolve_using { |user| ... }`.
+For a custom identity provider, use `Lyn::Permissions.resolve_using { |user| ... }`: it is asked for every user. For unit
+tests and scripts there is `Lyn::Permissions.grant(["tasks.*"])` (pass `nil` to restore). It holds for the current thread
+only and, when called during a request, until that request ends.
 
 Because `Lyn::Auth.can?` and `Lyn::Auth.allowed?` delegate to `Lyn::Permissions.allowed?` whenever no explicit
 `Lyn::Auth.define_gate` callback matches, existing `auth "tasks.delete"` guards and `app.admin(ability: ...)`
@@ -766,9 +775,11 @@ the window length in seconds, and the `Retry-After` header says the same.
 How the counting works, and what that means for you:
 
 - **Per method name and client IP.** Each IP has its own count for each guarded method.
-- **In memory, per process.** Counts reset when the server restarts, and each process or server keeps its own.
-  If you run 4 processes, a client can make up to 4 x `max` calls. For a hard global limit, count in a shared
-  store yourself.
+- **In memory, per process, unless the cache is shared.** With the default memory cache, counts reset when the server
+  restarts, and each process keeps its own: with 4 processes, a client can make up to 4 x `max` calls. With a
+  [`FileStore` or `RedisStore`](cache.md#choosing-a-cache-driver), calls are also counted there, in fixed windows of
+  `per` seconds, and the limit holds across all processes.
+- **IPv6 clients count by network.** A subscriber gets a whole `/64`, so its addresses share one count.
 - **The client IP behind a proxy.** `X-Forwarded-For` is believed only from `config.trusted_proxies` (loopback
   and private networks by default), so a client can't reset its count by sending a fake header. If your load
   balancer connects from a public address, add its range to `trusted_proxies`, or every user will share the load
@@ -1147,7 +1158,7 @@ inside Rails.
 | `hot_reload` | `false` (`lynr serve` turns it on unless `--no-hot`) | Reloads changed files and shows error details to clients. Keep it off in production |
 | `auth_resolver` | `nil` | `->(req) { user }`; its answer is used by `auth` when not `nil`, else `req.user` |
 | `csrf_verifier` | `nil` | `->(req) { true/false }`; replaces the `X-Lyn-Rpc` check on RPC; `false` gives 419 |
-| `rpc_guard` | `nil` | `->(fn_name, args, req, user) { true/false }`; runs before every server function; `false` gives 403. Read on every call |
+| `rpc_guard` | `nil` | `->(fn_name, args, req, user) { true/false }`; runs before every server function, also when the Admin Console calls it; `false` gives 403. Read on every call |
 | `studio_hosts` | `[]` | Extra `Host` names Lyn Studio answers to (it only ever answers loopback clients) |
 | `admin` | `nil` (follows `hot_reload`) | Enable or disable auto-mounting the `/_lyn/admin` console; configure production auth via `app.admin(...)` |
 | `admin_path` | `"/_lyn/admin"` | Mount prefix for the built-in Application Admin Console (see [admin.md](admin.md)) |

@@ -178,7 +178,9 @@ Each retry runs the **whole block again** from the start. Write jobs so that run
 
 ### Dead letters
 
-A job that used all its attempts keeps status `"failed"`, with the last error in `"error"`. List them with
+A job that used all its attempts keeps status `"failed"`, with the last error in `"error"`. In production,
+`job_progress` and live events show browsers only that the job failed; the real error (which may hold paths or SQL) is in
+`Lyn::Queue.failed_jobs`. List them with
 `Lyn::Queue.failed_jobs` (full job records), or open **Lyn Studio → Jobs & Queue → Failed**.
 
 Lyn has no "retry this failed job" command. To try again, dispatch a new job with the same name and payload; the
@@ -362,8 +364,8 @@ still runs, but the page stays at "queued".
 
 ## Running the Worker
 
-A job only runs when a worker picks it up. There are two ways to run one. Pick **one** of them for a given queue
-folder; running both can run the same job twice.
+A job only runs when a worker picks it up. There are two ways to run one. Several workers,
+of either kind, can share a queue folder on one machine: each job is taken by one of them only.
 
 | | Option A: in the web process | Option B: `lynr queue:work . --once` from cron |
 | --- | --- | --- |
@@ -430,13 +432,11 @@ limits:
 - A job waits up to a minute before it runs.
 - The web process doesn't see the worker's progress: live progress bars stay at "queued" and `job_progress(id)`
   in the web process keeps showing the status it knew when it dispatched the job.
-- If one run takes more than a minute, the next one starts while it is still busy, and both may take the same
-  queued job. On Linux, wrap the command in `flock -n /tmp/myapp-queue.lock ...` so a run is skipped while
-  another is busy.
+- If one run takes more than a minute, the next one starts while it is still busy and takes other jobs. To have one
+  run at a time, on Linux, wrap the command in `flock -n /srv/myapp/tmp/queue.lock ...`.
 
-`lynr queue:work .` without `--once` starts a worker that loops forever. Be careful with it: it reads the queue
-folder **only when it starts**, so it never sees jobs that another process (your web server) dispatches after
-that. Use `--once` from cron, or Option A, until this is fixed.
+`lynr queue:work .` without `--once` starts a worker that loops forever, for a process manager such as systemd. It sees
+jobs that other processes (your web server) dispatch while it runs.
 
 ### Watching the queue
 
@@ -499,9 +499,8 @@ Then add both commands to the crontab:
 * * * * * cd /srv/myapp && /usr/local/bin/bundle exec lynr queue:work . --once >> log/queue.log 2>&1
 ```
 
-If your web server runs jobs itself (Option A), keep only the first line, and do the work directly inside the
-scheduled block instead of dispatching a job. A job dispatched by `lynr schedule:run` is written to the queue
-folder, but the web process only reads that folder when it starts, so it would not run until the next restart.
+If your web server runs jobs itself (Option A), keep only the first line: a job dispatched by `lynr schedule:run` is
+written to the queue folder, where the web process finds it.
 
 ### Helpers and cron syntax
 

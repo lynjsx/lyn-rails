@@ -105,11 +105,16 @@ module Lyn
 
       def current_user
         return Thread.current[:lyn_current_user] if Thread.current[:lyn_current_user_set]
+        # While a Rails controller or view renders a component (Lyn::Rails::UserLookup)
+        if (loader = Thread.current[:lyn_user_loader])
+          return loader.call
+        end
         @current_user_resolver ? @current_user_resolver.call : nil
       end
       alias user current_user
 
       def current_user=(user)
+        Thread.current[:lyn_user_scoped] = nil
         Thread.current[:lyn_current_user_set] = !user.nil?
         Thread.current[:lyn_current_user] = user
         clear_cache!
@@ -119,17 +124,29 @@ module Lyn
       def with_user(user)
         prev_set = Thread.current[:lyn_current_user_set]
         prev = Thread.current[:lyn_current_user]
+        prev_scoped = Thread.current[:lyn_user_scoped]
+        Thread.current[:lyn_user_scoped] = true
         Thread.current[:lyn_current_user_set] = true
         Thread.current[:lyn_current_user] = user
         clear_cache!
         yield
       ensure
+        Thread.current[:lyn_user_scoped] = prev_scoped
         Thread.current[:lyn_current_user_set] = prev_set
         Thread.current[:lyn_current_user] = prev
         clear_cache!
       end
 
+      # Whether the signed-in user passes `auth` (no ability) or `auth "ability"`
+      def passes?(ability = nil)
+        user = current_user
+        !user.nil? && allowed?(user, ability)
+      end
+
+      # Signs the user in for the rest of the request. Outside a request (a startup file, a Rack middleware before Lyn)
+      # it has no effect on requests in production: there, use with_user around the call to the app.
       def login(user)
+        Thread.current[:lyn_user_scoped] = nil
         Thread.current[:lyn_current_user_set] = true
         Thread.current[:lyn_current_user] = user
         clear_cache!

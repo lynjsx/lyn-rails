@@ -65,9 +65,14 @@ module Lyn
         # A symlink inside the root (made by someone else, or an old deploy) must not lead out of it: the deepest
         # part of the path that exists has to resolve inside the root too
         existing = full
-        existing = File.dirname(existing) until File.exist?(existing) || existing == @root
+        # (File.exist? says no for a symlink whose target isn't there yet, but writing to it would create the target)
+        existing = File.dirname(existing) until File.exist?(existing) || File.symlink?(existing) || existing == @root
         real_root = File.realpath(@root)
-        real = File.realpath(existing)
+        real = begin
+          File.realpath(existing)
+        rescue SystemCallError
+          raise ArgumentError, "Path escapes storage root through a symlink"
+        end
         unless real == real_root || real.start_with?("#{real_root}/")
           raise ArgumentError, "Path escapes storage root through a symlink"
         end

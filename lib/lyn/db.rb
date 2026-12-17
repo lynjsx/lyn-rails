@@ -32,12 +32,12 @@ module Lyn
         if @native
           return exec_native(sql, params, rows: false)
         end
-        if @tx_buffer
-          @tx_buffer << interpolate(sql, params).sub(/;\s*\z/, "")
+        if tx.buffer
+          tx.buffer << interpolate(sql, params).sub(/;\s*\z/, "")
           return true
         end
         ensure_wal!
-        run_sqlite_cli(interpolate(sql, params), json: false)
+        run_sqlite_cli(interpolate(sql, params), json: false, shown: sql)
         true
       end
 
@@ -45,12 +45,12 @@ module Lyn
         if @native
           return exec_native(sql, params, rows: true)
         end
-        if @tx_buffer
+        if tx.buffer
           raise Error, "Reads inside Db.transaction are not supported by the sqlite3 CLI driver: each query is its " \
                        "own process, so it could not see the transaction's writes. Read before or after the block."
         end
         ensure_wal!
-        raw = run_sqlite_cli(interpolate(sql, params), json: true)
+        raw = run_sqlite_cli(interpolate(sql, params), json: true, shown: sql)
         return [] if raw.strip.empty?
         JSON.parse(raw)
       end
@@ -61,7 +61,7 @@ module Lyn
 
       # How many #transaction blocks are open on this connection: 0 outside one, 2 inside a nested one.
       def transaction_level
-        @tx_depth || 0
+        tx.depth
       end
 
       # Whether a transaction is open: one begun by #transaction, or one begun on the native connection directly
@@ -84,7 +84,7 @@ module Lyn
         flush_deferred
         level = transaction_level
         if level > 0
-          ((@after_commit ||= {})[level] ||= []) << callback
+          (tx.callbacks[level] ||= []) << callback
         elsif native_transaction_open?
           defer_until_native_commit(callback)
         else
@@ -110,7 +110,7 @@ module Lyn
       # outer one rescues it), only that block's writes are dropped, as with a savepoint.
       def transaction(&block)
         depth = transaction_level
-        @tx_depth = depth + 1
+        open_tx.depth = depth + 1
         committed = false
         begin
           result, committed = if @native && @native.respond_to?(:transaction)
@@ -119,14 +119,14 @@ module Lyn
                                 cli_transaction(&block)
                               end
         ensure
-          @tx_depth = depth
-          callbacks = @after_commit&.delete(depth + 1) || []
+          tx.depth = depth
+          callbacks = tx.callbacks.delete(depth + 1) || []
         end
         if !committed
           # Rolled back (ActiveRecord::Rollback, which the adapter swallows): what was to run after it won't
         elsif depth > 0
           # A nested transaction ended: its callbacks now wait for the transaction around it
-          ((@after_commit ||= {})[depth] ||= []).concat(callbacks) unless callbacks.empty?
+          (tx.callbacks[depth] ||= []).concat(callbacks) unless callbacks.empty?
         elsif native_transaction_open?
           # Our outermost block joined a transaction begun on the native connection: there is no COMMIT yet
           callbacks.each { |cb| defer_until_native_commit(cb) }
@@ -135,6 +135,8 @@ module Lyn
           flush_deferred
         end
         result
+      ensure
+        release_tx
       end
 
       def table(name)
@@ -189,6 +191,31 @@ module Lyn
 
       private
 
+      # One thread's open transaction on this connection: how deep it is nested, the writes the sqlite3 CLI driver
+      # has collected (nil outside a transaction) and the after_commit blocks of each level.
+      TxState = Struct.new(:depth, :buffer, :callbacks)
+
+      # Kept per thread. One Connection serves every request thread: were it kept on the connection, a write from
+      # another request during this one's transaction would join it, and be lost if this one rolled back.
+      def tx
+        states = Thread.current[:lyn_db_tx]
+        (states && states[self]) || NO_TX
+      end
+
+      NO_TX = TxState.new(0, nil, {}.freeze).freeze
+
+      def open_tx
+        states = (Thread.current[:lyn_db_tx] ||= {}.compare_by_identity)
+        states[self] ||= TxState.new(0, nil, {})
+      end
+
+      # Forgets the state once no transaction is open, so a thread doesn't keep dropped connections alive
+      def release_tx
+        states = Thread.current[:lyn_db_tx]
+        state = states && states[self]
+        states.delete(self) if state && state.depth.zero? && state.callbacks.empty?
+      end
+
       # [result, committed]. ActiveRecord swallows ActiveRecord::Rollback and returns nil, so "committed" means the
       # block ran to its end; an exception from the block propagates as usual.
       def native_transaction(nested, &block)
@@ -207,28 +234,29 @@ module Lyn
       end
 
       def cli_transaction
-        if @tx_buffer
+        if tx.buffer
           # Nested: part of the outer script. If it raises, its own writes go, like a rolled-back savepoint
-          mark = @tx_buffer.length
+          mark = tx.buffer.length
           begin
             return [yield(self), true]
           rescue Exception # rubocop:disable Lint/RescueException -- re-raised: any exit by exception drops the writes
-            @tx_buffer.slice!(mark..)
+            tx.buffer.slice!(mark..)
             raise
           end
         end
-        @tx_buffer = []
+        tx.buffer = []
         begin
           result = yield self
-          stmts = @tx_buffer
-          @tx_buffer = nil
+          stmts = tx.buffer
+          tx.buffer = nil
           unless stmts.empty?
             ensure_wal!
-            run_sqlite_cli("BEGIN IMMEDIATE;\n#{stmts.map { |st| "#{st};" }.join("\n")}\nCOMMIT;", json: false, bail: true)
+            run_sqlite_cli("BEGIN IMMEDIATE;\n#{stmts.map { |st| "#{st};" }.join("\n")}\nCOMMIT;", json: false, bail: true,
+                           shown: "a transaction of #{stmts.length} statement(s)")
           end
           [result, true]
         ensure
-          @tx_buffer = nil
+          tx.buffer = nil
         end
       end
 
@@ -293,11 +321,17 @@ module Lyn
         end
       end
 
-      def run_sqlite_cli(sql, json:, bail: false)
-        args = ["sqlite3"]
+      # Milliseconds a write waits for another process's write to finish, rather than fail with "database is locked"
+      BUSY_TIMEOUT_MS = 5000
+
+      # shown: the SQL as the error message may show it, with ? for the values. An error ends up in logs, a failed
+      # job's record or an error tracker, where a password hash or a token from the statement has no place.
+      def run_sqlite_cli(sql, json:, bail: false, shown: sql)
+        args = ["sqlite3", "-cmd", ".timeout #{BUSY_TIMEOUT_MS}"]
         args << "-bail" if bail
         args << "-json" if json
-        args << @path
+        # A file name that starts with "-" would be read as an option
+        args << (@path.start_with?("-") ? "./#{@path}" : @path)
         begin
           stdout, stderr, status = Open3.capture3(*args, stdin_data: "#{sql}\n")
         rescue SystemCallError => e
@@ -305,7 +339,8 @@ module Lyn
           raise Error, "Could not start the sqlite3 command-line tool (#{e.message}): install sqlite3, or connect " \
                        "a native adapter (Lyn::Db.connect(native: ActiveRecord::Base.connection))"
         end
-        raise Error, "SQLite error: #{stderr.strip} (SQL: #{sql})" unless status.success?
+        # Only the first line of sqlite3's message: the ones after it quote the statement, values and all
+        raise Error, "SQLite error: #{stderr.strip.lines.first.to_s.strip} (SQL: #{shown})" unless status.success?
         stdout
       end
 

@@ -3,6 +3,7 @@
 require "socket"
 require "openssl"
 require_relative "errors"
+require_relative "config"
 
 module Lyn
   # Zero-dependency Mailer supporting .lynr component HTML emails, ArrayDriver (tests),
@@ -33,7 +34,8 @@ module Lyn
       end
 
       def deliver(msg)
-        @io.puts "[Lyn::Mail] To: #{msg.to} | From: #{msg.from} | Subject: #{msg.subject}"
+        @io.puts "[Lyn::Mail] To: #{Config.log_safe(msg.to)} | From: #{Config.log_safe(msg.from)} | " \
+                 "Subject: #{Config.log_safe(msg.subject)}"
         true
       end
     end
@@ -65,6 +67,7 @@ module Lyn
           raise Lyn::Error, "SMTP AUTH needs tls: :starttls or :ssl (the password would be sent in clear)"
         end
         sock = Socket.tcp(@host, @port, connect_timeout: @timeout)
+        sock.timeout = @timeout # each read and write, also in the middle of a line
         begin
           sock = wrap_tls(sock) if @tls == :ssl
           expect_code(sock, "220")
@@ -119,13 +122,23 @@ module Lyn
         expect_code(sock, expected)
       end
 
+      # RFC 5321 replies have lines of at most 512 bytes; a server that sends more, or never ends its reply, is cut off
+      MAX_REPLY_LINE = 4096
+      MAX_REPLY_LINES = 100
+
       # Reads a (multi-line) reply; returns its lines
       def expect_code(sock, expected)
         lines = []
         loop do
+          raise SmtpError, "SMTP reply too long" if lines.length >= MAX_REPLY_LINES
           raise SmtpError, "SMTP timeout" if sock.respond_to?(:wait_readable) && !sock.wait_readable(@timeout)
-          line = sock.gets
+          line = begin
+            sock.gets("\n", MAX_REPLY_LINE)
+          rescue IO::TimeoutError
+            raise SmtpError, "SMTP timeout"
+          end
           raise SmtpError, "SMTP connection closed" unless line
+          raise SmtpError, "SMTP reply too long" if line.bytesize >= MAX_REPLY_LINE
           raise SmtpError, "SMTP error: #{line.strip}" unless line.start_with?(expected)
           lines << line
           break if line[3] == " "

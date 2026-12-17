@@ -29,7 +29,7 @@ sends it the SQL, and reads the rows back as JSON. Some consequences are worth k
 | Each query starts a new process (a few milliseconds each). | Fine for prototypes, internal tools and small sites. For busy apps, use a [native connection](#using-activerecord-or-another-native-driver). |
 | `":memory:"` (the default path) doesn't keep data between queries. | Each process gets its own empty in-memory database. **Always pass a file path.** |
 | `transaction { }` collects the block's writes and runs them as one `BEGIN IMMEDIATE ... COMMIT`. | All or nothing, but reads inside the block raise. See [Raw SQL and transactions](#raw-sql-and-transactions). |
-| Many writes at the same moment can fail with `database is locked`. | SQLite allows one writer at a time, and this driver doesn't wait for the lock. Fine for low write traffic; otherwise use a native connection. |
+| A write waits up to 5 seconds for another one to finish, then fails with `database is locked`. | SQLite allows one writer at a time. Fine for low write traffic; otherwise use a native connection. |
 
 Rows always come back as Ruby hashes with **string keys**: `post["title"]`, not `post[:title]`.
 
@@ -427,6 +427,9 @@ writes are collected and run at the end as one `BEGIN IMMEDIATE; ...; COMMIT;` s
 error: all of them happen or none do, and if the block raises nothing is written. A read inside the block raises
 `Lyn::Db::Error` (it couldn't see the pending writes), and `insert` returns `true` there instead of the new id.
 Migrations run this way, so one that fails half way is not recorded and leaves no partial changes.
+
+A transaction belongs to the thread that opened it. Writes made by other threads meanwhile (other requests, or a thread
+started inside the block) are not part of it.
 
 Transactions nest. A nested `db.transaction` is a savepoint on native drivers that take `requires_new:`
 (ActiveRecord); on the built-in driver, a nested block that raises drops only its own writes when the outer block

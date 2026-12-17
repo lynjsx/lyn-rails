@@ -84,6 +84,7 @@ What each call does:
 | `Lyn::Cache.get(key)` | Read a value. | The value, or `nil` on a miss |
 | `Lyn::Cache.remember(key, ttl: nil) { ... }` | `get`; on a miss, run the block, `put` its result, return it. This pattern is called *cache-aside*. | The cached or fresh value |
 | `Lyn::Cache.increment(key, by = 1, ttl: nil)` | Add `by` (can be negative) to a number. A missing key counts as `0`. | The new number |
+| `Lyn::Cache.add(key, value, ttl: nil)` | Store `value` only if `key` has none, as one step (across processes too, with a shared store). For locks and "only once" checks. | `true` if stored, `false` if the key was taken |
 | `Lyn::Cache.forget(key)` | Remove one key. | `true` |
 | `Lyn::Cache.flush` | Remove every key in the store (not supported by `RedisStore`, see below). | `true` |
 
@@ -157,8 +158,7 @@ numbers, `true`/`false`/`nil`, arrays, hashes with string keys) and your code be
 store. Database rows from `Lyn::Db` are already plain data.
 
 Every process on the machine reads the same files, so `forget` in one process is seen by all of them.
-Two processes incrementing the same key at the same instant can still lose a count (each reads, adds and
-writes), so use Redis for counters that must be exact under load.
+`increment` and `add` take a lock file, so counts stay exact when several processes use the same key.
 
 ### 3. Pure-Ruby RESP2 Redis Store (Zero Gem Deps)
 
@@ -180,7 +180,7 @@ Lyn::Cache.use(Lyn::Cache::RedisStore.new(
 | `port` | `6379` | Redis port. |
 | `password` | `nil` | Sent with `AUTH` when set. |
 | `prefix` | `"lyn:"` | Put in front of every key, so `"stats:home"` is stored as `"myapp:stats:home"`. Lets several apps share one Redis. |
-| `timeout` | `2.0` | Accepted, but not applied to the connection in the current version. |
+| `timeout` | `2.0` | Seconds to wait for the connection, and for each read and write. |
 
 How it talks to Redis (useful when you look at Redis with `redis-cli MONITOR`):
 
@@ -190,6 +190,7 @@ How it talks to Redis (useful when you look at Redis with `redis-cli MONITOR`):
 | `put(key, value)` (no TTL) | `SET myapp:key <json>` |
 | `get(key)` | `GET myapp:key`, then JSON-parsed |
 | `increment(key, 1, ttl: 3600)` | `INCRBY myapp:key 1`, then `EXPIRE myapp:key 3600` |
+| `add(key, value, ttl: 60)` | `SET myapp:key <json> NX EX 60` |
 | `forget(key)` | `DEL myapp:key` |
 
 Things to know:
@@ -434,7 +435,7 @@ How it works:
 - Why not one key `"rate:contact:IP"` with `ttl: 60`? Because `ttl:` restarts on every `increment`. A
   visitor who keeps sending would keep the counter alive forever and stay blocked.
 - `Lyn::RateLimitError` becomes an HTTP 429 response.
-- With the memory store, each server process counts separately. Use Redis to share counts.
+- With the memory store, each server process counts separately. Use the file store (one machine) or Redis to share counts.
 
 For the common case you don't need to write this yourself: the `rate_limit max: 30, per: 60`
 annotation does it for any endpoint or server function (see [auth & middleware](auth-and-middleware.md)).

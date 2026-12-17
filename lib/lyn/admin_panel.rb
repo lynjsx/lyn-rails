@@ -13,6 +13,8 @@ require_relative "errors"
 require_relative "permissions"
 require_relative "version"
 require_relative "http/response"
+require_relative "http/request"
+require_relative "cache"
 
 module Lyn
   # Built-in Application Admin Console served at `/_lyn/admin`.
@@ -30,6 +32,14 @@ module Lyn
     MAX_LOGIN_ATTEMPTS = 10
     LOGIN_WINDOW_SECS = 60
     MAX_LOGIN_BUCKETS = 4096
+    # Failed logins to one account, from any address: guessing spread over many addresses stops here. Higher than the
+    # per-address limit, so a few mistakes by someone else don't lock the account's owner out.
+    MAX_ACCOUNT_FAILURES = 30
+    ACCOUNT_WINDOW_SECS = 300
+    # Roles that are administrators of the whole console
+    ADMIN_ROLES = %w[admin super superadmin super_admin owner].freeze
+    # The ability that lets someone who isn't one of those manage roles and groups, within their own permissions
+    RBAC_ABILITY = "admin.rbac"
 
     @login_mutex = Mutex.new
     @login_buckets = {}
@@ -54,27 +64,51 @@ module Lyn
         @login_mutex.synchronize { @login_buckets.clear }
       end
 
+      # [allowed, seconds to wait]. Counts the attempt, before the password is checked: requests sent at the same
+      # moment can't all slip past the count.
       def check_login_rate_limit(ip)
-        now = Time.now.to_f
-        key = ip.to_s
+        count_login("ip:#{Http::Request.network_key(ip)}", MAX_LOGIN_ATTEMPTS, LOGIN_WINDOW_SECS)
+      end
+
+      def check_account_rate_limit(identity)
+        count_login(account_bucket(identity), MAX_ACCOUNT_FAILURES, ACCOUNT_WINDOW_SECS)
+      end
+
+      def clear_login_rate_limit(ip, identity = nil)
         @login_mutex.synchronize do
-          if @login_buckets.size >= MAX_LOGIN_BUCKETS
-            @login_buckets.delete_if { |_, hits| hits.empty? || now - hits.last > LOGIN_WINDOW_SECS }
-          end
-          bucket = (@login_buckets[key] ||= [])
-          bucket.reject! { |t| now - t > LOGIN_WINDOW_SECS }
-          if bucket.length >= MAX_LOGIN_ATTEMPTS
-            retry_in = [1, (LOGIN_WINDOW_SECS - (now - bucket.first)).ceil].max
-            return [false, retry_in]
-          end
-          bucket << now
-          [true, 0]
+          @login_buckets.delete("ip:#{Http::Request.network_key(ip)}")
+          @login_buckets.delete(account_bucket(identity)) if identity
         end
       end
 
-      def clear_login_rate_limit(ip)
-        @login_mutex.synchronize { @login_buckets.delete(ip.to_s) }
+      def account_bucket(identity)
+        "account:#{OpenSSL::Digest::SHA256.hexdigest(identity.to_s.strip.downcase)}"
       end
+      private :account_bucket
+
+      def count_login(key, max, window)
+        now = Time.now.to_f
+        @login_mutex.synchronize do
+          if @login_buckets.size >= MAX_LOGIN_BUCKETS
+            @login_buckets.delete_if do |k, hits|
+              hits.empty? || now - hits.last > (k.start_with?("account:") ? ACCOUNT_WINDOW_SECS : LOGIN_WINDOW_SECS)
+            end
+            # Nearly all still live (a flood of addresses or names): those with the fewest attempts go, so memory stays
+            # bounded and the account under attack keeps its count
+            if @login_buckets.size >= MAX_LOGIN_BUCKETS
+              @login_buckets.min_by(MAX_LOGIN_BUCKETS / 2) { |_, hits| hits.length }.each { |k, _| @login_buckets.delete(k) }
+            end
+          end
+          bucket = (@login_buckets[key] ||= [])
+          bucket.reject! { |t| now - t > window }
+          return [false, [1, (window - (now - bucket.first)).ceil].max] if bucket.length >= max
+          bucket << now
+        end
+        # With a shared Lyn::Cache store the limit holds across processes too
+        return [false, window] if Lyn::Cache.within_limit?("login:#{key}", max, window) == false
+        [true, 0]
+      end
+      private :count_login
 
       # Same cost as a real hash, so an unknown account takes as long to refuse as a wrong password
       def dummy_hash
@@ -633,22 +667,89 @@ module Lyn
     # API Dispatch
 
     def handle_api(action, request, active_user)
+      if (action == "rbac" || action.start_with?("rbac/")) && !rbac_manager?(request, active_user)
+        return Http::Response.json(
+          { "ok" => false, "error" => "Managing access control needs an admin role or the '#{RBAC_ABILITY}' permission" }, status: 403
+        )
+      end
+
       case action
       when "schema" then api_schema(request, active_user)
       when "invoke" then api_invoke(request, active_user)
       when "rbac" then api_rbac_state(request)
-      when "rbac/permissions" then api_rbac_permissions(request)
-      when "rbac/roles" then api_rbac_roles(request)
-      when "rbac/groups" then api_rbac_groups(request)
+      when "rbac/permissions" then api_rbac_permissions(request, active_user)
+      when "rbac/roles" then api_rbac_roles(request, active_user)
+      when "rbac/groups" then api_rbac_groups(request, active_user)
       when "rbac/inspect" then api_rbac_inspect(request)
       else
         Http::Response.json({ "ok" => false, "error" => "Unknown admin API endpoint" }, status: 404)
       end
     rescue ArgumentError => e
       Http::Response.json({ "ok" => false, "error" => e.message }, status: 422)
+    rescue AuthError => e
+      Http::Response.json({ "ok" => false, "error" => e.message }, status: e.status)
     rescue StandardError => e
       msg = (@allow_loopback_dev || @project.config.debug?) ? e.message : "Internal Server Error"
       Http::Response.json({ "ok" => false, "error" => msg }, status: 500)
+    end
+
+    # -------------------------------------------------------------------------
+    # Who may change access control
+
+    # An administrator of the whole console: an admin role, the "admin" ability (a gate, abilities, can?) or every
+    # permission ("*"). Signing in to the app is not enough.
+    def console_admin?(user)
+      return false if user.nil?
+      roles = [read_user(user, :role), *Array(read_user(user, :roles))].map { |r| r.to_s.strip.downcase }
+      return true if roles.any? { |r| ADMIN_ROLES.include?(r) }
+      Lyn::Auth.can?("admin", user)
+    end
+
+    def read_user(user, name)
+      if user.is_a?(Hash)
+        user.key?(name.to_s) ? user[name.to_s] : user[name]
+      elsif user.respond_to?(name)
+        user.public_send(name)
+      end
+    end
+
+    # Whether this request may change anything in access control, without limits: a console administrator, someone
+    # the app's own authenticator or guard vouches for as such, or the developer on their own machine
+    def rbac_superuser?(request, user)
+      return true if console_admin?(user) || vouched_session?(request)
+      return true if user.nil? && @guard # access_error has already had its yes
+      @allow_loopback_dev && @guard.nil? && @ability.nil? && !should_require_login? && loopback_request?(request)
+    end
+
+    # A session signed in with LYN_ADMIN_PASSWORD, or through authenticate: with no ability: to narrow it down
+    def vouched_session?(request)
+      sess = admin_session_user(request)
+      return false if sess.nil?
+      sess["id"] == ENV_ADMIN_ID || (!@authenticate.nil? && @ability.nil?)
+    end
+
+    def rbac_manager?(request, user)
+      rbac_superuser?(request, user) || (!user.nil? && Lyn::Auth.can?(RBAC_ABILITY, user))
+    end
+
+    # Someone with RBAC_ABILITY can hand out only what they hold themselves, and can't touch a role or group that
+    # holds more: otherwise "may edit roles" would mean "may become administrator".
+    def require_held!(request, user, *permission_lists)
+      return if rbac_superuser?(request, user)
+      missing = permission_lists.flatten.map(&:to_s).uniq.find do |key|
+        !key.match?(/\A[A-Za-z0-9][A-Za-z0-9._:*-]{0,188}\z/) || !Lyn::Auth.can?(key, user)
+      end
+      raise AuthError.new("You can't manage '#{missing.to_s[0, 100]}': you don't hold it yourself", 403) if missing
+    end
+
+    def role_permissions(role_ids)
+      wanted = Array(role_ids).map(&:to_i)
+      Lyn::Permissions.list_roles.select { |r| wanted.include?(r["id"]) }.flat_map { |r| r["permissions"] }
+    end
+
+    def group_permissions(group_id)
+      group = Lyn::Permissions.get_user_group(group_id)
+      group ? role_permissions(group["roleIds"]) : []
     end
 
     def api_schema(_request, active_user)
@@ -739,6 +840,7 @@ module Lyn
                    invoke_registered_callable(target[:callable], args, request)
                  else
                    fn_def = target[:fn_def]
+                   @project.server_registry.check_guard!(fn_def.name, args, request, active_user) unless target[:endpoint]
                    @project.server_registry.authorize!(fn_def, active_user, request)
                    invoke_fn_def(target[:mod], fn_def, args, request)
                  end
@@ -870,7 +972,7 @@ module Lyn
       })
     end
 
-    def api_rbac_permissions(request)
+    def api_rbac_permissions(request, active_user)
       if request.method == "POST"
         body = request.json
         return Http::Response.json({ "ok" => false, "error" => "JSON payload required" }, status: 400) unless body.is_a?(Hash)
@@ -887,6 +989,7 @@ module Lyn
       if request.method == "DELETE"
         body = request.json
         key = body.is_a?(Hash) ? body["key"].to_s : request.query["key"].to_s
+        require_held!(request, active_user, key) # it is taken out of every role
         deleted = Lyn::Permissions.delete_custom_permission(key)
         return Http::Response.json({ "ok" => true, "deleted" => deleted })
       end
@@ -894,7 +997,7 @@ module Lyn
       Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST, DELETE" })
     end
 
-    def api_rbac_roles(request)
+    def api_rbac_roles(request, active_user)
       if request.method == "POST"
         body = request.json
         return Http::Response.json({ "ok" => false, "error" => "JSON payload required" }, status: 400) unless body.is_a?(Hash)
@@ -905,6 +1008,7 @@ module Lyn
         description = body["description"].to_s
         perms = body["permissions"].is_a?(Array) ? body["permissions"].map(&:to_s) : []
 
+        require_held!(request, active_user, perms, id ? role_permissions([id]) : [])
         role = if id
                  Lyn::Permissions.update_role(id, name: name, description: description, permissions: perms, slug: slug)
                else
@@ -917,6 +1021,7 @@ module Lyn
         body = request.json
         id = body.is_a?(Hash) ? body["id"].to_i : request.query["id"].to_i
         return Http::Response.json({ "ok" => false, "error" => "Role id is required" }, status: 400) if id <= 0
+        require_held!(request, active_user, role_permissions([id]))
 
         return Http::Response.json({ "ok" => true, "deleted" => Lyn::Permissions.delete_role(id) })
       end
@@ -924,7 +1029,7 @@ module Lyn
       Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST, DELETE" })
     end
 
-    def api_rbac_groups(request)
+    def api_rbac_groups(request, active_user)
       if request.method == "POST"
         body = request.json
         return Http::Response.json({ "ok" => false, "error" => "JSON payload required" }, status: 400) unless body.is_a?(Hash)
@@ -936,6 +1041,7 @@ module Lyn
         role_ids = body["roleIds"].is_a?(Array) ? body["roleIds"].map(&:to_i) : []
         member_ids = body["memberIds"].is_a?(Array) ? body["memberIds"].map(&:to_s) : []
 
+        require_held!(request, active_user, role_permissions(role_ids), id ? group_permissions(id) : [])
         group = if id
                   Lyn::Permissions.update_user_group(id, name: name, description: description, role_ids: role_ids, member_ids: member_ids, slug: slug)
                 else
@@ -948,6 +1054,7 @@ module Lyn
         body = request.json
         id = body.is_a?(Hash) ? body["id"].to_i : request.query["id"].to_i
         return Http::Response.json({ "ok" => false, "error" => "User group id is required" }, status: 400) if id <= 0
+        require_held!(request, active_user, group_permissions(id))
 
         return Http::Response.json({ "ok" => true, "deleted" => Lyn::Permissions.delete_user_group(id) })
       end
@@ -1012,6 +1119,15 @@ module Lyn
         return Http::Response.json({ "ok" => false, "error" => "Email/username and password are required." }, status: 422)
       end
 
+      allowed, retry_in = self.class.check_account_rate_limit(identity)
+      unless allowed
+        return Http::Response.json(
+          { "ok" => false, "error" => "Too many login attempts. Try again in #{retry_in}s." },
+          status: 429,
+          headers: { "retry-after" => retry_in.to_s }
+        )
+      end
+
       user = nil
       if @authenticate
         res = @authenticate.call(identity, password, request)
@@ -1034,7 +1150,7 @@ module Lyn
                   else
                     false
                   end
-        user = { "id" => "env-admin", "name" => env_user, "email" => env_user, "role" => "admin" } if user_ok && pass_ok
+        user = { "id" => ENV_ADMIN_ID, "name" => env_user, "email" => env_user, "role" => "admin" } if user_ok && pass_ok
       elsif has_db_users_table?
         user = verify_db_user(identity, password)
       elsif Lyn::Auth.users_provider
@@ -1054,7 +1170,12 @@ module Lyn
         return Http::Response.json({ "ok" => false, "error" => "Account does not have the required '#{@ability}' permission." }, status: 403)
       end
 
-      self.class.clear_login_rate_limit(request.remote_ip)
+      # An account of the app's users table is not an administrator for having a password
+      if @ability.nil? && @guard.nil? && @authenticate.nil? && user["id"] != ENV_ADMIN_ID && !console_admin?(user)
+        return Http::Response.json({ "ok" => false, "error" => "This account is not an administrator." }, status: 403)
+      end
+
+      self.class.clear_login_rate_limit(request.remote_ip, identity)
       cookie = build_session_cookie(user, request)
       Http::Response.json({ "ok" => true, "user" => user }, headers: { "set-cookie" => cookie })
     end
@@ -1152,7 +1273,7 @@ module Lyn
       return false unless @allow_loopback_dev
       return false if Lyn::Auth.production?
 
-      loopback_request?(request)
+      loopback_request?(request) && local_host_name?(request)
     end
 
     def dev_admin_accounts(request)
@@ -1164,13 +1285,15 @@ module Lyn
       end
     end
 
+    ENV_ADMIN_ID = "env-admin"
     SESSION_PURPOSE = "lyn_admin_session"
     SESSION_TTL = 8 * 3600
 
     # A signed token made for the admin session only (an app session or reset token is not one), for 8 hours.
     # Secure on HTTPS and always in production (TLS may end at a proxy this app can't see).
     def build_session_cookie(user, request)
-      token = Lyn::Auth.sign_token(user, purpose: SESSION_PURPOSE, ttl: SESSION_TTL)
+      token = Lyn::Auth.sign_token(user.merge("_pwf" => password_fingerprint(user["id"])),
+                                   purpose: SESSION_PURPOSE, ttl: SESSION_TTL)
       "#{COOKIE_NAME}=#{token}; Path=/; Max-Age=#{SESSION_TTL}; HttpOnly; SameSite=Lax#{secure_flag(request)}"
     end
 
@@ -1197,21 +1320,41 @@ module Lyn
     public :session_user
     alias admin_session_user session_user
 
+    # A changed password ends the sessions made with the old one: someone who had it is signed out.
     def refresh_session_user(data)
-      return data if data["id"] == "env-admin" || @authenticate
-      if has_db_users_table?
-        row = Lyn::Db.table(Lyn::Auth.table_name).where(Lyn::Auth.id_column, data["id"]).first
-        return row ? normalize_user(row) : nil
-      end
-      if Lyn::Auth.users_provider
-        row = Array(Lyn::Auth.users_provider.call(1000)).find do |r|
-          r.is_a?(Hash) && (r["id"] || r[:id]).to_s == data["id"].to_s
-        end
-        return row ? normalize_user(row) : nil
-      end
-      data
+      made_with = data.delete("_pwf").to_s
+      return data if @authenticate && data["id"] != ENV_ADMIN_ID
+      return nil unless Lyn::Auth.secure_compare(made_with, password_fingerprint(data["id"]))
+      return data if data["id"] == ENV_ADMIN_ID
+
+      row = account_row(data["id"])
+      return normalize_user(row) if row
+      has_db_users_table? || Lyn::Auth.users_provider ? nil : data
     rescue StandardError
       nil
+    end
+
+    # The account with this id in the users table, else from users_provider
+    def account_row(id)
+      if has_db_users_table?
+        Lyn::Db.table(Lyn::Auth.table_name).where(Lyn::Auth.id_column, id).first
+      elsif Lyn::Auth.users_provider
+        Array(Lyn::Auth.users_provider.call(1000)).find do |r|
+          r.is_a?(Hash) && (r["id"] || r[:id]).to_s == id.to_s
+        end
+      end
+    end
+
+    # A keyed digest of the account's stored password, for its session token: it changes with the password and tells
+    # a reader of the token nothing. "" for an account without a stored password.
+    def password_fingerprint(id)
+      stored = if id == ENV_ADMIN_ID
+                 self.class.env_str("LYN_ADMIN_PASSWORD_HASH") || self.class.env_str("LYN_ADMIN_PASSWORD")
+               elsif (row = account_row(id)&.transform_keys(&:to_s))
+                 row[Lyn::Auth.password_column] || row["password_hash"] || row["password"]
+               end
+      return "" if stored.to_s.empty?
+      OpenSSL::HMAC.hexdigest("SHA256", Lyn::Auth.secret, "lyn-admin-password:#{stored}")[0, 32]
     end
 
     def resolve_active_user(request)
@@ -1285,11 +1428,17 @@ module Lyn
           end
           return Http::Response.json({ "ok" => false, "error" => "Unauthenticated" }, status: 401)
         end
+        # Nothing says which abilities the console needs, so it needs an administrator: a visitor signed in to the
+        # app itself (config.auth_resolver, a middleware, the users table) is not one
+        unless vouched_session?(request) || console_admin?(active_user)
+          return is_api ? Http::Response.json({ "ok" => false, "error" => "Forbidden" }, status: 403)
+                        : Http::Response.html(render_forbidden_html("Signed-in account is not an administrator."), status: 403)
+        end
         return nil
       end
 
       if @allow_loopback_dev
-        unless loopback_request?(request)
+        unless loopback_request?(request) && local_host_name?(request)
           return Http::Response.json(
             { "ok" => false, "error" => "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" },
             status: 403
@@ -1336,6 +1485,14 @@ module Lyn
     def loopback_request?(request)
       forwarded = request.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
       request.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
+    end
+
+    # Whether Host is a name for this machine (or one the app lists). A page on a domain that resolves to 127.0.0.1
+    # (DNS rebinding) reaches this server from the developer's own browser, with its own name as Host.
+    def local_host_name?(request)
+      return true if request.header("host").to_s.strip.empty?
+      name = request.host_name
+      name == "localhost" || name.end_with?(".localhost") || valid_ip?(name) || allowed_host_names.include?(name)
     end
 
     def loopback_ip?(ip)
@@ -4387,7 +4544,13 @@ function exportCsv(id) {
   const rows = extractRows(stOf(id).result);
   if (!rows || !rows.length || typeof rows[0] !== 'object') return;
   const cols = Object.keys(rows[0]);
-  const escCsv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  // A cell that starts with = + - @ (or a tab or CR) is a formula to Excel and Sheets, run when the file is opened:
+  // a leading ' makes it text. Plain numbers (-5, +3.2e4) stay numbers.
+  const csvCell = v => {
+    const s = String(v ?? '');
+    return /^[\s]*[=+\-@]|^[\t\r]/.test(s) && !/^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?$/.test(s) ? "'" + s : s;
+  };
+  const escCsv = v => '"' + csvCell(v).replace(/"/g, '""') + '"';
   const lines = [cols.map(escCsv).join(','), ...rows.map(r => cols.map(c => escCsv(typeof r[c] === 'object' && r[c] !== null ? JSON.stringify(r[c]) : r[c])).join(','))];
   const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8' });
   const a = document.createElement('a');

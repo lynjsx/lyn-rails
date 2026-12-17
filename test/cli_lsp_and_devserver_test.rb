@@ -202,7 +202,7 @@ class CliLspAndDevServerTest < Minitest::Test
       const span = root.append(new ElMock('span'));
       span.append(new NodeMock(8, 'pe:t:3')); const t3 = span.append(new NodeMock(3, ''));
 
-      globalThis.Node = { ELEMENT_NODE: 1, TEXT_NODE: 3, COMMENT_NODE: 8 };
+      globalThis.Node = class { static ELEMENT_NODE = 1; static TEXT_NODE = 3; static COMMENT_NODE = 8; };
       globalThis.NodeFilter = { SHOW_COMMENT: 128 };
       globalThis.window = globalThis;
       globalThis.document = {

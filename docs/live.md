@@ -503,7 +503,9 @@ data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
   `EventSource` sends when it reconnects), then new ones as they come.
 - Each stream ends after about 25 seconds with a `: keepalive` comment. An `EventSource` reconnects by itself and
   carries on from the last id.
-- At most 256 streams are open at once per process; the next one gets `503` with `Retry-After: 5`.
+- At most 256 streams are open at once per process, and 64 per client address; the next one gets `503` with
+  `Retry-After: 5`.
+- A client that reads more slowly than events arrive is disconnected once 1000 events wait for it.
 - Lyn's own browser runtime uses polling, not this stream. The stream is there for your own JavaScript
   (`new EventSource("/_lyn/live?channels=chat&stream=1")`), scripts and monitoring tools.
 

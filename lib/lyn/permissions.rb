@@ -47,7 +47,6 @@ module Lyn
     @mutex = Mutex.new
     @defined = {}
     @resolver = nil
-    @granted_override = nil
     @cache = {}
     @tables_ensured = false
     @mem = nil
@@ -81,21 +80,21 @@ module Lyn
         end
       end
 
-      # Grants an explicit list of permission keys in memory (useful for unit tests or scripts).
+      # Grants an explicit list of permission keys (useful for unit tests or scripts), to this thread only and, during
+      # a request, until that request ends. It held for the whole process before: granting one visitor something in a
+      # middleware granted it to everyone. For a rule that applies to all requests, use resolve_using.
       # Pass `nil` to restore normal DB / in-memory RBAC / resolver evaluation.
       def grant(permissions)
-        @mutex.synchronize do
-          @granted_override = if permissions.nil?
-                                nil
-                              else
-                                normalize_list(Array(permissions))
-                              end
-          @cache = {}
-        end
+        Thread.current[:lyn_granted_permissions] = permissions.nil? ? nil : normalize_list(Array(permissions)).freeze
+        clear_cache!
+      end
+
+      def granted_override
+        Thread.current[:lyn_granted_permissions]
       end
 
       def granted_override?
-        @mutex.synchronize { !@granted_override.nil? }
+        !granted_override.nil?
       end
 
       # Clears per-request effective permission caches.
@@ -108,7 +107,7 @@ module Lyn
         @mutex.synchronize do
           @defined = {}
           @resolver = nil
-          @granted_override = nil
+          Thread.current[:lyn_granted_permissions] = nil
           @cache = {}
           @tables_ensured = false
           @mem = nil
@@ -140,7 +139,8 @@ module Lyn
 
       # Returns the sorted list of effective permission keys granted to `user` (defaults to `Lyn::Auth.current_user`).
       def effective_permissions(user = :__current__)
-        override, resolver = @mutex.synchronize { [@granted_override, @resolver] }
+        override = granted_override
+        resolver = @mutex.synchronize { @resolver }
         return override.dup if override && (user == :__current__ || user.nil?)
 
         target = user == :__current__ ? Lyn::Auth.current_user : user
@@ -197,7 +197,7 @@ module Lyn
       # True if RBAC tables, in-memory roles/groups, programmatic grants, defines, or resolvers are active.
       def active?
         @mutex.synchronize do
-          return true if @resolver || @granted_override || !@defined.empty?
+          return true if @resolver || granted_override? || !@defined.empty?
           if @mem && (!@mem[:roles].empty? || !@mem[:groups].empty? || !@mem[:permissions].empty?)
             return true
           end
@@ -1236,7 +1236,11 @@ module Lyn
         uid = extract_user_id(user)
         role = read_user_attr(user, :role).to_s
         return nil if uid.nil? || uid.to_s.empty?
-        "u:#{uid}|r:#{role}"
+        # The permissions on the user object are part of the result, so they are part of the key: the same id with other
+        # permissions (two tables' users, a narrowed token) must not get this one's
+        direct = read_user_attr(user, :permissions)
+        direct = direct.is_a?(Array) ? direct.map(&:to_s).sort : []
+        ["u", uid.to_s, role, direct]
       end
 
       def normalize_list(list)

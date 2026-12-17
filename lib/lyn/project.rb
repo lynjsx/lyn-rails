@@ -128,6 +128,10 @@ module Lyn
           replaced_const_names << old_cf.module_name if old_cf
         end
 
+        if (err = new_compiled.values.filter_map { |cf| misplaced_rate_limit(cf) }.first)
+          raise err
+        end
+
         @compiled_files = new_compiled
         @modules = new_modules
         @mtimes = new_mtimes
@@ -142,7 +146,8 @@ module Lyn
       errors = []
       discover_files.each do |file|
         begin
-          Compiler::FileCompiler.compile_file(file)
+          err = misplaced_rate_limit(Compiler::FileCompiler.compile_file(file))
+          errors << err if err
         rescue CompileError => e
           errors << e
         end
@@ -197,7 +202,7 @@ module Lyn
                 end
 
       # Wrap inside nested Layout.lynr components (innermost -> outermost)
-      route.layouts.reverse_each do |layout_mod, layout_name|
+      route.layouts.reverse_each do |layout_mod, layout_name, _def|
         content = layout_mod.public_send(layout_name, children: content)
       end
 
@@ -225,9 +230,8 @@ module Lyn
       clean = normalize_path(path)
       @page_routes.each do |r|
         if (m = r.regex.match(clean))
-          params = {}
-          r.param_names.each_with_index { |name, i| params[name] = URI.decode_www_form_component(m[i + 1]) }
-          return [r, params]
+          params = decode_route_params(r.param_names, m)
+          return [r, params] if params
         end
       end
       nil
@@ -239,13 +243,25 @@ module Lyn
       @endpoint_routes.each do |r|
         next unless r.methods.include?(up_method) || r.methods.include?("ANY")
         if (m = r.regex.match(clean))
-          params = {}
-          r.param_names.each_with_index { |name, i| params[name] = URI.decode_www_form_component(m[i + 1]) }
-          return [r, params]
+          params = decode_route_params(r.param_names, m)
+          return [r, params] if params
         end
       end
       nil
     end
+
+    # The route's parameters, or nil (no match, so a 404) when one isn't %-encoded UTF-8 text ("/user/%zz", "/user/%ff",
+    # "/user/%00"): those raised, so anyone could fill the error log with 500s
+    def decode_route_params(names, match)
+      names.each_with_index.to_h do |name, i|
+        value = URI.decode_www_form_component(match[i + 1])
+        return nil if !value.valid_encoding? || value.include?("\0")
+        [name, value]
+      end
+    rescue ArgumentError
+      nil
+    end
+    private :decode_route_params
 
     def resolve_component(name)
       clean = name.to_s.split("::").last
@@ -339,7 +355,7 @@ module Lyn
         cf.components.each do |comp|
           @components[comp.name] = { mod: mod, name: comp.name, file: file, def: comp }
           if pages_dir && file.start_with?(pages_dir + File::SEPARATOR) && comp.name == "Layout"
-            layouts_by_dir[File.dirname(file)] = [mod, comp.name]
+            layouts_by_dir[File.dirname(file)] = [mod, comp.name, comp]
           end
         end
 
@@ -403,6 +419,20 @@ module Lyn
       # Static routes before parameterized routes
       @page_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
       @endpoint_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
+    end
+
+    # rate_limit counts requests, so it is for pages, endpoints and server functions. Above a component that is only
+    # part of a page it did nothing: a CompileError that says so, or nil.
+    def misplaced_rate_limit(compiled)
+      dir = @config.pages_path
+      in_pages = dir && compiled.file.start_with?(dir + File::SEPARATOR)
+      comp = compiled.components.find do |c|
+        next false if c.rate_limit.nil? || c.route
+        %w[Layout NotFound].include?(c.name) || !in_pages || derive_page_pattern(compiled.file, dir, c).nil?
+      end
+      return nil unless comp
+      CompileError.new("rate_limit above #{comp.name} does nothing, as #{comp.name} is not a page: put it above the page, " \
+                       "endpoint or server function", file: compiled.file, line: comp.line, col: comp.col)
     end
 
     def collect_layouts_for(file, pages_dir, layouts_by_dir)

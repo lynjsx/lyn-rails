@@ -222,7 +222,9 @@ X-Lyn-Service-Sig: t=<unix time>,n=<random nonce>,v1=<hex HMAC-SHA256 of "<t>.<n
 Signatures cover the method, path, body, a nonce and the time they were made. They are valid for 5 minutes (300
 seconds), and each nonce is accepted once, so a captured call can't be sent again, later or right away, nor to
 another endpoint. (Signatures from before v0.3, `t=...,v1=...`, are refused: upgrade both ends together.) Keep the nodes' clocks in sync (NTP); a node whose
-clock is more than 5 minutes off rejects every call.
+clock is more than 5 minutes off rejects every call. A node that runs as several processes needs a
+[shared cache store](cache.md#choosing-a-cache-driver) to accept each nonce once in all of them; with the memory store,
+each process remembers its own.
 
 On the receiving node, set the same secret (`LYN_SERVICE_SECRET`, or `config.service_secret`): RPC then refuses
 any request whose signature is invalid or expired. `lynr serve --split=<role>` (any role but `ui`) with a secret

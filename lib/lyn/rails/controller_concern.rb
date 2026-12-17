@@ -4,9 +4,35 @@ require_relative "../runtime/component_context"
 require_relative "../runtime/page"
 require_relative "../runtime/z_index"
 require_relative "../runtime/context_store"
+require_relative "../http/app"
 
 module Lyn
   module Rails
+    # Who is signed in, for `auth`, permission and is_allowed in components a Rails controller or view renders: asked
+    # only when a component needs it. config.auth_resolver first, then Warden (Devise), then the app's own current_user.
+    # It holds for the block only: left on the thread, it would answer for the next visitor.
+    module UserLookup
+      def self.with(host)
+        return yield if Thread.current[:lyn_current_user_set]
+        previous = Thread.current[:lyn_user_loader]
+        found = nil
+        Thread.current[:lyn_user_loader] = -> { (found ||= [find(host)]).first }
+        begin
+          yield
+        ensure
+          Thread.current[:lyn_user_loader] = previous
+        end
+      end
+
+      def self.find(host)
+        resolver = Lyn.project.config.auth_resolver
+        env = host.respond_to?(:request) && host.request.respond_to?(:env) ? host.request.env : nil
+        # (Without the body, which is Rails' to read)
+        return resolver.call(Lyn::Http::Request.new(env.merge("rack.input" => nil))) if resolver && env
+        env&.[]("warden")&.user || (host.send(:current_user) if host.respond_to?(:current_user, true))
+      end
+    end
+
     # ActionController concern enabling full-page .lynr rendering from Rails controllers:
     #
     #   class OrdersController < ApplicationController
@@ -22,6 +48,12 @@ module Lyn
       end
 
       def render_lyn(component_name, status: 200, **props)
+        UserLookup.with(self) { _render_lyn_page(component_name, status, props) }
+      end
+
+      private
+
+      def _render_lyn_page(component_name, status, props)
         project = Lyn.project
         req_path = respond_to?(:request) && request ? request.path : "/"
         Lyn::Runtime::Page.reset!(path: req_path)
@@ -55,12 +87,11 @@ module Lyn
         end
       end
 
-      private
-
       def _with_lyn_request_context
         Thread.current[:lyn_rails_ctx_initialized] = false
         Lyn::Runtime::ContextStore.reset!
-        yield
+        # A user signed in with Lyn::Auth.login during this request isn't the next one's (the thread serves both)
+        Lyn::Http::App.isolate_auth { yield }
       ensure
         Thread.current[:lyn_rails_ctx_initialized] = false
         Lyn::Runtime::ContextStore.reset!

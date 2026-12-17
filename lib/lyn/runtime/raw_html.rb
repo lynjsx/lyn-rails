@@ -9,7 +9,7 @@ module Lyn
       ].freeze
 
       # Attributes holding a URL, and the schemes they may use (as Lyn PHP's Html::safeUrl and runtime/lyn.js)
-      URL_ATTRS = %w[href xlink:href src action formaction poster cite srcset].freeze
+      URL_ATTRS = %w[href xlink:href src action formaction poster cite srcset data].freeze
       SAFE_SCHEMES = %w[http https mailto tel sms blob].freeze
       # Attributes that load an image, where data:image/... is an image and nothing more. On href, action and the
       # rest a data: URL is a document of its own, so it is refused there.
@@ -21,7 +21,7 @@ module Lyn
       # of its own (data:text/html). The scheme is read as a browser reads it: after leading spaces and control
       # characters, with tabs and newlines inside it ignored. Relative URLs are kept.
       def self.safe_url(url, image: true)
-        str = url.to_s
+        str = valid_text(url)
         bare = str.sub(/\A[\x00-\x20]+/, "").delete("\t\n\r")
         m = /\A([a-z][a-z0-9+.\-]*):/i.match(bare)
         return str unless m
@@ -33,7 +33,7 @@ module Lyn
 
       # srcset is a list of "url [descriptor]" candidates: each URL is checked as an image URL
       def self.safe_srcset(value)
-        value.to_s.split(/,(?=\s)|,\z/).map do |cand|
+        valid_text(value).split(/,(?=\s)|,\z/).map do |cand|
           lead = cand[/\A\s*/]
           url, rest = cand.strip.split(/\s+/, 2)
           next cand if url.nil?
@@ -50,7 +50,7 @@ module Lyn
 
       # A ; { or } in a style value stays part of it ("red;position:fixed" can't add a declaration)
       def self.css_escape(css)
-        css.to_s.gsub(/\\[\s\S]?|[;{}]/) { |m| m.length == 2 ? m : "\\#{m}" }
+        valid_text(css).gsub(/\\[\s\S]?|[;{}]/) { |m| m.length == 2 ? m : "\\#{m}" }
       end
 
       def initialize(html)
@@ -67,6 +67,12 @@ module Lyn
 
       def self.wrap(val)
         val.is_a?(self) ? val : new(render_value(val))
+      end
+
+      # As UTF-8 text; bytes that aren't become U+FFFD (a regular expression raises on them, and the page with it)
+      def self.valid_text(value)
+        str = value.to_s
+        str.valid_encoding? ? str : str.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD")
       end
 
       def self.escape(str)

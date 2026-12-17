@@ -51,34 +51,48 @@ module Lyn
         if payload.is_a?(Hash) && payload["batch"].is_a?(Array)
           batch = payload["batch"]
           raise RpcError.new("Batch exceeds maximum size (#{MAX_BATCH})", 400) if batch.length > MAX_BATCH
-          results = batch.map { |item| invoke_one(item["fn"].to_s, item["args"] || [], request: request, user: user) }
+          # The whole batch is checked before any of it runs
+          calls = batch.map { |item| call_parts(item) }
+          results = calls.map { |fn_name, args| invoke_one(fn_name, args, request: request, user: user) }
           { "ok" => true, "results" => results }
         else
-          fn_name = payload["fn"].to_s
-          args = payload["args"]
-          args = [] unless args.is_a?(Array) || args.is_a?(Hash)
+          fn_name, args = call_parts(payload)
           result = invoke_one(fn_name, args, request: request, user: user)
           { "ok" => true, "result" => result }
         end
       end
 
+      # [function name, arguments] of one call: {"fn": "name", "args": [...] or {...}}; args may be left out
+      def call_parts(call)
+        raise RpcError.new("Each RPC call must be an object with fn and args", 400) unless call.is_a?(Hash)
+        fn_name = call["fn"]
+        args = call["args"]
+        args = [] if args.nil?
+        unless fn_name.is_a?(String) && (args.is_a?(Array) || args.is_a?(Hash))
+          raise RpcError.new("Each RPC call needs fn (a string) and args (an array or an object)", 400)
+        end
+        [fn_name, args]
+      end
+      private :call_parts
+
       def invoke_one(fn_name, args, request: nil, user: nil)
         entry = @entries[fn_name]
-        raise RpcError.new("Unknown server function '#{fn_name}'", 404) unless entry
+        raise RpcError.new("Unknown server function '#{fn_name.to_s[0, 100]}'", 404) unless entry
 
         current_user = user
         resolver = auth_resolver
         current_user = resolver.call(request) if current_user.nil? && resolver
         current_user = request.user if current_user.nil? && !resolver && request.respond_to?(:user)
 
-        # Global RPC guard
-        rpc_guard = guard
-        if rpc_guard && !rpc_guard.call(fn_name, args, request, current_user)
-          raise AuthError.new("Forbidden", 403)
-        end
-
+        check_guard!(fn_name, args, request, current_user)
         authorize!(entry.fn_def, current_user, request)
         call_with_params(entry.mod, entry.fn_def, args, request)
+      end
+
+      # config.rpc_guard, which every server function call has to pass (from the Admin Console too)
+      def check_guard!(fn_name, args, request, user)
+        rpc_guard = guard
+        raise AuthError.new("Forbidden", 403) if rpc_guard && !rpc_guard.call(fn_name, args, request, user)
       end
 
       # `auth`, `permission`, and `rate_limit` above a server function, endpoint or page.
@@ -213,7 +227,7 @@ module Lyn
       end
 
       def enforce_rate_limit!(fn_name, rl, request)
-        ip = request ? request.remote_ip : "local"
+        ip = request ? request.rate_limit_key : "local"
         key = "#{fn_name}:#{ip}"
         now = Time.now.to_f
         @mutex.synchronize do
@@ -226,6 +240,9 @@ module Lyn
           bucket << now
           @bucket_windows[key] = rl.per.to_f
         end
+        # With a shared Lyn::Cache store (FileStore, RedisStore) the limit also holds across processes
+        return unless Lyn::Cache.within_limit?(key, rl.max, rl.per) == false
+        raise RateLimitError.new("Rate limit exceeded for #{fn_name}()", retry_after: rl.per)
       end
 
       # Drops buckets whose hits have all expired; if every one is still live, the oldest go (a flood of client

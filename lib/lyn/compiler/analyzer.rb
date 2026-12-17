@@ -112,9 +112,15 @@ module Lyn
         pending_admin = nil
         first_ann_line = nil
 
+        waiting = {} # directive name => its statement, until the def they belong to
         body.each do |stmt|
           # Check top-level route/auth/rate_limit/permission/admin DSL declarations above `def`
           if (ann = extract_annotation(stmt))
+            if waiting.key?(stmt.name) && %i[auth rate_limit admin].include?(stmt.name)
+              # Only the last one counted: `auth` under `auth "admin"` let every signed-in user in
+              directive_error!(stmt, "a second #{stmt.name} for the same def: keep one of them")
+            end
+            waiting[stmt.name] = stmt
             first_ann_line ||= stmt.location.start_line
             case ann
             when RouteAnnotation then pending_route = ann
@@ -127,6 +133,10 @@ module Lyn
           end
 
           if stmt.is_a?(Prism::DefNode)
+            if name_of_component?(stmt) && waiting.key?(:admin)
+              directive_error!(waiting[:admin], "admin is for functions and does not protect #{stmt.name}: use auth")
+            end
+            waiting = {}
             name = stmt.name.to_s
             params = extract_params(stmt.parameters)
             loc = stmt.location
@@ -155,15 +165,16 @@ module Lyn
             pending_route = pending_auth = pending_rate = pending_admin = first_ann_line = nil
             pending_permissions = []
           else
-            pending_route = pending_auth = pending_rate = pending_admin = first_ann_line = nil
-            pending_permissions = []
+            detached_directive_error!(waiting)
             @top_level_stmts << stmt
           end
         end
+        detached_directive_error!(waiting)
 
         fn_by_name = @functions.each_with_object({}) { |f, h| h[f.name] = f }
         @functions.each do |fn|
-          fn.can_run_in_browser = fn.route.nil? && fn.auth.nil? && fn.admin.nil? &&
+          # With a guard it stays on the server: in the browser the guard doesn't run, and anyone can read the code
+          fn.can_run_in_browser = fn.route.nil? && fn.auth.nil? && fn.admin.nil? && fn.rate_limit.nil? &&
                                   Array(fn.permissions).empty? && pure_browser_function?(fn.prism_node, fn_by_name)
         end
 
@@ -171,6 +182,7 @@ module Lyn
         @components.each do |comp|
           mark_handler_server_calls(comp, fn_by_name)
         end
+        @functions.each { |fn| unreachable_guard_error!(fn) }
 
         FileAnalysis.new(
           file: @file,
@@ -193,6 +205,67 @@ module Lyn
         @ruby_src.byteslice(node.location.start_offset, node.location.length)
       end
 
+      def name_of_component?(def_node)
+        def_node.name.to_s.match?(/\A[A-Z]/)
+      end
+
+      # A directive that can't do what it says is an error. Dropping it, as before, left the function or page it was
+      # meant to protect open to everyone, with nothing to show for it.
+      def directive_error!(stmt, message)
+        raise CompileError.new(message, file: @file, line: stmt.location.start_line, col: stmt.location.start_column + 1)
+      end
+
+      def detached_directive_error!(waiting)
+        return if waiting.empty?
+        name, stmt = waiting.first
+        directive_error!(stmt, "#{name} must stand directly above the def it is for")
+      end
+
+      # Guards check calls from outside: the browser, HTTP, the Admin Console. Above a function only this app's own Ruby
+      # calls (a page while it renders, another function) a guard never ran, and whoever could reach that caller got in.
+      def unreachable_guard_error!(fn)
+        return if fn.route || fn.admin || fn.called_from_handlers
+        guard = if fn.auth then "auth"
+                elsif fn.rate_limit then "rate_limit"
+                elsif Array(fn.permissions).any?(&:enforce) then "permission"
+                end
+        return unless guard
+        directive_error!(fn.prism_node, "#{guard} above #{fn.name} never runs: #{fn.name} is not an endpoint, an admin function or " \
+                                        "called from an event handler, call() or live(). Guard the page or function that calls it")
+      end
+
+      # [positional arguments, { keyword => value node }] of a directive; anything else is an error
+      def directive_args(stmt, keywords)
+        directive_error!(stmt, "#{stmt.name} doesn't take a block") if stmt.block
+        nodes = stmt.arguments&.arguments || []
+        kw_nodes, positional = nodes.partition { |a| a.is_a?(Prism::KeywordHashNode) }
+        kw = {}
+        kw_nodes.flat_map(&:elements).each do |el|
+          name = el.key.unescaped if el.is_a?(Prism::AssocNode) && (el.key.is_a?(Prism::SymbolNode) || el.key.is_a?(Prism::StringNode))
+          unless name && keywords.include?(name)
+            directive_error!(stmt, "#{stmt.name} has no option '#{name || slice_node(el)}' (it has: #{keywords.join(', ')})") unless keywords.empty?
+            directive_error!(stmt, "#{stmt.name} takes no options")
+          end
+          kw[name] = el.value
+        end
+        [positional, kw]
+      end
+
+      # The text of a "string" or :symbol; nil for any other code, or when it is blank
+      def literal_name(node)
+        return nil unless node.is_a?(Prism::StringNode) || node.is_a?(Prism::SymbolNode)
+        text = node.unescaped.to_s.strip
+        text.empty? ? nil : text
+      end
+
+      def literal_flag!(stmt, name, node)
+        return if node.nil? || node.is_a?(Prism::TrueNode) || node.is_a?(Prism::FalseNode)
+        directive_error!(stmt, "#{stmt.name} #{name}: must be true or false, written out")
+      end
+
+      ADMIN_OPTIONS = %w[group type title description icon order group_order groupOrder ability fields columns confirm
+                         danger auto_load autoLoad submit_label submitLabel hidden].freeze
+
       def extract_annotation(stmt)
         return nil unless stmt.is_a?(Prism::CallNode) && stmt.receiver.nil?
 
@@ -214,35 +287,34 @@ module Lyn
           end
           RouteAnnotation.new(path: path_node.unescaped, methods: methods)
         when :auth
-          args = stmt.arguments&.arguments || []
-          ability = nil
-          if args.first.is_a?(Prism::StringNode) || args.first.is_a?(Prism::SymbolNode)
-            ability = args.first.unescaped
+          args, = directive_args(stmt, [])
+          ability = literal_name(args.first)
+          if args.length > 1 || (args.any? && ability.nil?)
+            # (It let any signed-in user in: the ability it couldn't read was left out)
+            directive_error!(stmt, "auth takes nothing, or one ability written out: auth \"admin\"")
           end
           AuthAnnotation.new(ability: ability)
         when :rate_limit
           max = 60
           per = 60
-          args = stmt.arguments&.arguments || []
-          if (kw = args.find { |a| a.is_a?(Prism::KeywordHashNode) })
-            kw.elements.each do |el|
-              next unless el.is_a?(Prism::AssocNode) && el.key.is_a?(Prism::SymbolNode)
-              k = el.key.unescaped
-              v = el.value.is_a?(Prism::IntegerNode) ? el.value.value : nil
-              max = v if k == "max" && v
-              per = v if (k == "per" || k == "decay_seconds") && v
-            end
+          args, kw = directive_args(stmt, %w[max per decay_seconds])
+          values = kw.transform_values { |v| v.is_a?(Prism::IntegerNode) ? v.value : nil }
+          unless args.empty? && values.values.none?(&:nil?) && values.all? { |k, v| v >= (k == "max" ? 0 : 1) }
+            directive_error!(stmt, "rate_limit takes plain numbers: rate_limit max: 5, per: 60")
           end
+          max = values["max"] if values["max"]
+          per = values["per"] || values["decay_seconds"] || per
           RateLimitAnnotation.new(max: max, per: per)
         when :permission
           args = stmt.arguments&.arguments || []
-          return nil if args.empty?
-          key_node = args.first
-          return nil unless key_node.is_a?(Prism::StringNode) || key_node.is_a?(Prism::SymbolNode)
-          key = key_node.unescaped.to_s.strip
-          if key.empty?
-            raise CompileError.new("permission() key cannot be empty", file: @file, line: stmt.location.start_line, col: stmt.location.start_column + 1)
+          names, kw = directive_args(stmt, %w[label group category description fallback enforce])
+          key = literal_name(names.first)
+          directive_error!(stmt, "permission() needs a key") if names.empty?
+          if key.nil? && (names.first.is_a?(Prism::StringNode) || names.first.is_a?(Prism::SymbolNode))
+            directive_error!(stmt, "permission() key cannot be empty")
           end
+          directive_error!(stmt, "permission takes one key written out: permission \"tasks.edit\"") if key.nil? || names.length > 1
+          literal_flag!(stmt, "enforce", kw["enforce"])
           kw_map = extract_keyword_literals(args)
           group_val = kw_map["group"] || kw_map["category"] || ""
           PermissionAnnotation.new(
@@ -256,6 +328,11 @@ module Lyn
           )
         when :admin
           args = stmt.arguments&.arguments || []
+          _, kw = directive_args(stmt, ADMIN_OPTIONS)
+          if kw["ability"] && !kw["ability"].is_a?(Prism::NilNode) && literal_name(kw["ability"]).nil?
+            directive_error!(stmt, "admin ability: must be written out: ability: \"users.manage\"")
+          end
+          literal_flag!(stmt, "hidden", kw["hidden"])
           kw_map = extract_keyword_literals(args)
           pos_group = if args.first.is_a?(Prism::StringNode) || args.first.is_a?(Prism::SymbolNode)
                         args.first.unescaped.to_s

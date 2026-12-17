@@ -359,7 +359,7 @@ end
 - `cfg.auth_resolver`: a lambda that gets Lyn's request and returns the signed-in user (or `nil`). Its answer is
   the `user` in `auth` guards, `rpc_guard` and live channel guards. With Devise you can leave it out; the
   middleware uses Warden's user.
-- `cfg.rpc_guard`: called before every server function call with `(fn_name, args, request, user)`. Return false to
+- `cfg.rpc_guard`: called before every server function call (from the Admin Console too) with `(fn_name, args, request, user)`. Return false to
   refuse the call with 403. The example refuses functions whose names start with `admin_` to non-admins.
 
 You can also open live channels and set up mail, cache or queues in this file. More settings (allowed origins,
@@ -419,6 +419,10 @@ by default, or the `sources` in `lyn.json`), or the `def` name doesn't match.
 
 **`lynr check` says `No problems in 0 files`.** Add the `lyn.json` from section 1 so the CLI looks in the same
 folders as Rails.
+
+**A component with `auth` or `permission` shows nothing.** Both also apply to components rendered with `lyn(...)` and
+`render_lyn`. The signed-in user is the one from `config.auth_resolver`, else Warden's (Devise), else your controller's
+`current_user`. If your app has none of these, set `auth_resolver`.
 
 **`context(:current_user)` is always `nil`.** `lyn_context` was called after `lyn(...)` (for example in the layout,
 which Rails renders after the view). Call it at the top of the view.
