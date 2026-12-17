@@ -141,6 +141,10 @@ function installBrowser(pages, startUrl, origin) {
     if (!windowListeners.has(type)) windowListeners.set(type, []);
     windowListeners.get(type).push(fn);
   };
+  global.removeEventListener = (type, fn) => {
+    const list = windowListeners.get(type) || [];
+    if (list.indexOf(fn) >= 0) list.splice(list.indexOf(fn), 1);
+  };
   global.dispatchEvent = (ev) => { for (const fn of windowListeners.get(ev.type) || []) fn(ev); return true; };
   global.addEventListener('lyn:error', (ev) => errors.push(ev.detail));
 
@@ -208,25 +212,36 @@ function installBrowser(pages, startUrl, origin) {
   const doc = new FakeDocument(first.body);
   global.document = doc;
 
+  const uncaught = [];
   const runComponents = (d) => {
-    // One script, or while debugging, one per component, run in order as a browser does
-    for (const s of d.querySelectorAll('script[data-lyn-components]')) (0, eval)(s.textContent);
+    // Each component script in order, as a browser runs them: each on its own, so one that throws (an uncaught
+    // error, kept in uncaught) doesn't stop the others
+    for (const s of d.querySelectorAll('script[data-lyn-components]')) {
+      try {
+        (0, eval)(s.textContent);
+      } catch (err) {
+        uncaught.push(err);
+      }
+    }
   };
   return {
     document: doc,
     errors,
+    uncaught,
     fullLoads,
     fetches,
     history: global.history,
     $: (sel) => global.document.querySelector(sel),
     $$: (sel) => global.document.querySelectorAll(sel),
-    // Runs the page's runtime scripts (the core, then ?part=nav, ?part=hmr) from the folder runtimePath is in
+    // Runs the page's runtime scripts (the core, then nav and hmr: /_lyn/assets/nav.js, or ?part=nav) from the
+    // folder runtimePath is in
     start(runtimePath) {
       const dir = require('path').dirname(runtimePath);
       const tags = doc.querySelectorAll('script[data-lyn-runtime]');
       if (tags.length === 0) require(runtimePath);
       for (const tag of tags) {
-        const part = /[?&]part=([a-z]+)/.exec(tag.getAttribute('src') || '');
+        const src = tag.getAttribute('src') || '';
+        const part = /[?&]part=([a-z]+)/.exec(src) || /\/([a-z]+)\.js(?:[?#]|$)/.exec(src);
         require(dir + '/' + (part ? part[1] : 'lyn') + '.js');
       }
       global.__lyn.parseHtml = (html) => new FakeDocument(html);

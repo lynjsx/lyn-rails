@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "digest"
 
 module Lyn
   module Runtime
@@ -16,6 +17,19 @@ module Lyn
         def dist_file(name)
           @cache ||= {}
           @cache[name] ||= File.read(File.join(DIST_DIR, name), encoding: "UTF-8")
+        end
+
+        # A fingerprint of the browser runtime a page uses (<meta name="lyn-version">). SPA navigation swaps a page in
+        # place only when the next page has the same one; after a deploy that changes the runtime it loads the page in
+        # full, so the new scripts run.
+        def version
+          @version ||= begin
+            digest = Digest::SHA256.new
+            (%w[lyn.js nav.js hmr.js rb.json] + INLINE_MODULES.map { |m| "#{m}.js" }).sort.each do |name|
+              digest << name << "\0" << dist_file(name) << "\0"
+            end
+            digest.hexdigest[0, 16]
+          end
         end
 
         def rb_catalog

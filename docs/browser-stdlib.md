@@ -126,7 +126,10 @@ An error nothing rescues (in markup, a handler or `call()`) is logged to the con
 `[Lyn] <Component> ... failed:` and sent as a `lyn:error` event on `window` (`e.detail` has `error`, `component` and
 `where`). Only what raised stops: the text, attribute or list that raised keeps what it showed, and the island's other
 markup and the other islands on the page go on working. An island whose markup raises while the page loads (a page
-cached before a change, say) doesn't stop the others from starting.
+cached before a change, say) doesn't stop the others from starting, and neither does a component whose code fails
+while it registers (`where` is `registering`). The same goes for the code of the next page after SPA navigation
+(`navigating`) and for a hot reload in development (`hot reload`): what fails is reported, and the other islands
+still start.
 
 ### Hashes Keep Their Order
 
