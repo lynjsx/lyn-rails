@@ -13,6 +13,10 @@ require_relative "../lib/lyn_rails"
 class HmrTest < Minitest::Test
   ENV_KEYS = %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].freeze
 
+  def runtime_tag(name)
+    %(<script src="/_lyn/assets/#{name}.js?v=#{Lyn::Runtime::BrowserRuntime.version}" data-lyn-runtime></script>)
+  end
+
   def setup
     @saved_env = ENV_KEYS.each_with_object({}) { |k, h| h[k] = ENV[k] }
     ENV_KEYS.each { |k| ENV.delete(k) }
@@ -90,14 +94,14 @@ class HmrTest < Minitest::Test
     html = res.body_string
 
     assert_includes html, '<meta name="lyn-hmr" content="/_lyn/hmr">'
-    assert_includes html, '<script src="/_lyn/assets/lyn.js" data-lyn-runtime></script>'
-    assert_includes html, '<script src="/_lyn/assets/nav.js" data-lyn-runtime></script>'
-    assert_includes html, '<script src="/_lyn/assets/hmr.js" data-lyn-runtime></script>'
+    assert_includes html, runtime_tag("lyn")
+    assert_includes html, runtime_tag("nav")
+    assert_includes html, runtime_tag("hmr")
     assert_includes html, "<script data-lyn-components>"
 
-    lyn_idx = html.index('/_lyn/assets/lyn.js" data-lyn-runtime')
-    nav_idx = html.index('/_lyn/assets/nav.js" data-lyn-runtime')
-    hmr_idx = html.index('/_lyn/assets/hmr.js" data-lyn-runtime')
+    lyn_idx = html.index(runtime_tag("lyn"))
+    nav_idx = html.index(runtime_tag("nav"))
+    hmr_idx = html.index(runtime_tag("hmr"))
     comp_idx = html.index("<script data-lyn-components>")
     assert_operator lyn_idx, :<, nav_idx, "lyn.js must load before nav.js"
     assert_operator nav_idx, :<, hmr_idx, "nav.js must load before hmr.js"
@@ -108,8 +112,8 @@ class HmrTest < Minitest::Test
     assert_equal 200, about.status
     about_html = about.body_string
     assert_includes about_html, '<meta name="lyn-hmr" content="/_lyn/hmr">'
-    assert_includes about_html, '<script src="/_lyn/assets/nav.js" data-lyn-runtime></script>'
-    assert_includes about_html, '<script src="/_lyn/assets/hmr.js" data-lyn-runtime></script>'
+    assert_includes about_html, runtime_tag("nav")
+    assert_includes about_html, runtime_tag("hmr")
     refute_includes about_html, "<script data-lyn-components>"
   end
 
@@ -122,7 +126,7 @@ class HmrTest < Minitest::Test
     refute_includes home_html, 'name="lyn-hmr"'
     refute_includes home_html, "hmr.js"
     refute_includes home_html, "nav.js"
-    assert_includes home_html, '<script src="/_lyn/assets/lyn.js" data-lyn-runtime></script>'
+    assert_includes home_html, runtime_tag("lyn")
     assert_includes home_html, "<script data-lyn-components>"
 
     about_html = app_no_hot.handle(req("GET", "/about")).body_string

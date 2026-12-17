@@ -45,6 +45,14 @@ class RuntimeAndAppTest < Minitest::Test
     assert_includes asset.header("content-type"), "application/javascript"
     asset.assert_see("__lyn")
 
+    # ... which a browser keeps only under the address the page links: after an upgrade, an older one it kept
+    # must not run with a newer page
+    linked = home.body[%r{src="(/_lyn/assets/lyn\.js[^"]*)"}, 1]
+    assert_equal "/_lyn/assets/lyn.js?v=#{Lyn::Runtime::BrowserRuntime.version}", linked
+    assert_equal "public, max-age=31536000, immutable", tester.get(linked).assert_ok.header("cache-control")
+    assert_equal "no-cache", asset.header("cache-control")
+    assert_equal "no-cache", tester.get("/_lyn/assets/lyn.js?v=older").assert_ok.header("cache-control")
+
     # 4. JSON endpoint GET /api/health
     tester.get("/api/health").assert_ok
           .assert_json_path("ok", true)
