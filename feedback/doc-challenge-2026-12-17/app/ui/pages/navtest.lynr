@@ -1,0 +1,14 @@
+def Navtest
+  n = state(0)
+  return (
+    <section>
+      <p id="path">{Page.path}</p>
+      <button id="shallow" onClick={-> { n += 1; navigate("/navtest?tab=#{n}", shallow: true) }}>shallow</button>
+      <button id="nav" onClick={-> { navigate("/about") }}>nav</button>
+      <button id="navjs" onClick={-> { navigate("javascript:alert(1)") }}>navjs</button>
+      <button id="navext" onClick={-> { navigate("https://evil.example/") }}>navext</button>
+      <button id="redir" onClick={-> { Page.redirect("/deep") }}>redir</button>
+      <a id="lnk" href="/about">about</a>
+    </section>
+  )
+end

@@ -1,0 +1,10 @@
+def TableAll
+  rows = Dataset::ROWS
+  return (
+    <table id="all">
+      {rows.map { |row|
+        <tr key={row["id"]}><td>{row["id"]}</td><td>{row["name"]}</td><td>{row["city"]}</td><td>{row["qty"]}</td><td>{format("%.2f", row["price"])}</td><td>{row["active"] ? "yes" : "no"}</td></tr>
+      }}
+    </table>
+  )
+end

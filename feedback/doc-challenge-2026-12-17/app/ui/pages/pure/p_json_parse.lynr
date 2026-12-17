@@ -1,0 +1,8 @@
+def helper_json_parse(x)
+  JSON.parse(x)
+end
+
+def PJsonParse
+  v = state("a")
+  return <p onClick={-> { v = v + "b" }}>{helper_json_parse(v)}</p>
+end

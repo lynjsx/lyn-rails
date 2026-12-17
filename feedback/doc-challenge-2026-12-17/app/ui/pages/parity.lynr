@@ -1,0 +1,66 @@
+def probe(txt, tick)
+  nums = txt.split(",").map { |x| x.strip.to_f }
+  words = txt.split(",")
+  [
+    ["len", txt.length], ["size", txt.size], ["chars", txt.chars.length], ["rev", txt.reverse],
+    ["up", txt.upcase], ["down", txt.downcase], ["cap", txt.capitalize],
+    ["strip", "[" + txt.strip + "]"], ["lstrip", "[" + txt.lstrip + "]"], ["rstrip", "[" + txt.rstrip + "]"],
+    ["chomp", txt.chomp], ["split_comma", words], ["split_space", txt.split(" ")], ["split_none", txt.split],
+    ["split_empty", txt.split("")], ["lines", txt.lines.length], ["index_b", txt.index("b")],
+    ["slice13", txt.slice(1, 3)], ["incl_e", txt.include?("é")], ["sw_a", txt.start_with?("a")], ["ew_z", txt.end_with?("z")],
+    ["gsub_dot", txt.gsub(".", "-")], ["gsub_dollar", txt.gsub("b", "$&")], ["gsub_re", txt.gsub(/[aeiou]/, "*")],
+    ["gsub_backref", txt.gsub(/(\w)(\w)/, "\\2\\1")], ["sub_a", txt.sub("a", "A")], ["gsub_anchor", txt.gsub(/^a/, "X")],
+    ["to_i", txt.to_i], ["to_f", txt.to_f], ["to_f_s", txt.to_f.to_s], ["interp_f", "#{txt.to_f}"],
+    ["fmt2", format("%.2f", txt.to_f)], ["fmt0", format("%.0f", txt.to_f)], ["fmt_d", format("%d", txt.to_i)],
+    ["fmt_s", format("%s|%s", txt, txt.length)], ["pct1", "%.1f" % txt.to_f],
+    ["round", txt.to_f.round], ["round2", txt.to_f.round(2)], ["floor", txt.to_f.floor], ["ceil", txt.to_f.ceil],
+    ["abs", txt.to_f.abs], ["div3", txt.to_f / 3], ["idiv2", txt.to_i / 2], ["mod3", txt.to_i % 3], ["negmod", (0 - txt.to_i) % 3],
+    ["sq", txt.to_i ** 2], ["clamp", txt.to_i.clamp(-5, 5)], ["even", txt.to_i.even?], ["zero", txt.to_f.zero?],
+    ["nums_sum", nums.sum], ["nums_min", nums.min], ["nums_max", nums.max], ["nums_sort", nums.sort], ["nums_uniq", nums.uniq],
+    ["words_sort", words.sort], ["words_sort_by", words.sort_by { |w| w.length }], ["words_group", words.group_by { |w| w.length }],
+    ["words_count_empty", words.count { |w| w.strip.empty? }], ["words_join", words.join("+")],
+    ["words_uniq", words.uniq], ["words_compact", words.map { |w| w.empty? ? nil : w }.compact],
+    ["first2", words.first(2)], ["last2", words.last(2)], ["take_drop", words.drop(1).take(2)],
+    ["blank", txt.strip.empty?], ["truthy_empty", txt == "" ? "empty" : "nonempty"], ["tick", tick * 0]
+  ]
+end
+
+def consts(tick)
+  [
+    ["c_div", 7 / 2], ["c_negmod", -7 % 3], ["c_sum_floats", [0.1, 0.2, 0.3].sum], ["c_2_53", 2**53 + 1], ["c_pow_neg", 2**-1],
+    ["c_1e20", 1e20.to_s], ["c_1e-5", 1e-5.to_s], ["c_negzero", -0.0.to_s], ["c_one_f", 1.0.to_s], ["c_100f", 100.0],
+    ["c_r05", 0.5.round], ["c_r15", 1.5.round], ["c_r25", 2.5.round], ["c_rn25", -2.5.round], ["c_r1005", 1.005.round(2)],
+    ["c_r2675", 2.675.round(2)], ["c_f2675", format("%.2f", 2.675)], ["c_f05", format("%.0f", 0.5)], ["c_f25", format("%.0f", 2.5)],
+    ["c_f025", format("%.1f", 0.25)], ["c_fd_big", format("%d", 2**53 + 1)], ["c_sort_num", [10, 9, 1].sort], ["c_uniq_1", [1, 1.0].uniq],
+    ["c_fetch_nil", { "a" => nil }.fetch("a", "d")], ["c_empty_sum", [].sum], ["c_empty_min", [].min], ["c_nil_s", nil.to_s],
+    ["c_interp_nil", "#{nil}"], ["c_interp_arr", "#{[1, nil, "x"]}"], ["c_interp_hash", "#{{ "a" => 1 }}"],
+    ["c_10_4", 10.0 / 4], ["c_round_neg", 1234.5678.round(-2)], ["c_sort_uni", ["b", "B", "a", "é", "z", "𝒳", "ｚ"].sort],
+    ["c_upcase_ss", "ß".upcase], ["c_cap_ecole", "éCOLE".capitalize], ["c_nbsp_strip", " x ".strip.length],
+    ["c_nul_strip", "\u0000x\u0000".strip.length], ["c_trailing_split", "a,b,,".split(",")], ["c_space_split", " a  b ".split(" ")],
+    ["c_neg_slice", "abc".slice(-2, 2)], ["c_index_uni", "h€llo".index("l")], ["c_0_1x3", 0.1 * 3], ["c_1e16", 1e16.to_s],
+    ["c_pi", 3.141592653589793.to_s], ["c_eq_float", (0.1 + 0.2) == 0.3], ["c_mod_float", 3.75 % 1], ["c_negr", -3.7.round],
+    ["c_emoji_len", "👨‍👩‍👧".length], ["c_emoji_rev", "ab👍".reverse], ["c_surrogate_slice", "𝒳yz".slice(0, 1)],
+    ["c_combining_len", "é".length], ["c_hash_eq", { "a" => 1, "b" => 2 } == { "b" => 2, "a" => 1 }],
+    ["c_arr_cmp", [1, [2, 3]] == [1, [2, 3]]], ["c_int_float_eq", 1 == 1.0], ["c_hash_keys", { "b" => 1, "10" => 2, "2" => 3 }.keys],
+    ["c_dig", { "a" => { "b" => [10, 20] } }.dig("a", "b")], ["c_flatten", [1, [2, [3, [4]]]].flatten], ["c_include_h", { "x" => nil }.include?("x")],
+    ["c_bigint_add", 9007199254740993 + 2], ["c_div_zero_f", (1.0 / 0).to_s], ["c_tick", tick * 0]
+  ]
+end
+
+route "/parity/:hex"
+def Parity(hex:)
+  txt = state([hex].pack("H*").force_encoding("UTF-8"))
+  tick = state(0)
+  rows = probe(txt, tick)
+  crows = consts(tick)
+  return (
+    <section>
+      <button id="go" onClick={-> { tick += 1 }}>recompute</button>
+      <p id="tickv">{tick}</p>
+      <ul id="out">{rows.map { |row| <li key={row[0]} data-k={row[0]}>{JSON.generate(row[1])}</li> }}</ul>
+      <ul id="outs">{rows.map { |row| <li key={row[0]} data-k={row[0]}>{"#{row[1]}"}</li> }}</ul>
+      <ul id="jout"><li data-k="j_float">{JSON.generate([{ "a" => 1.0, "b" => 1e20, "c" => -0.0, "t" => tick * 0 }])}</li><li data-k="j_str">{JSON.generate(["é</script>\u2028", tick * 0])}</li><li data-k="j_parse">{JSON.generate([JSON.parse("[1.0, 9007199254740993, {\"10\":1,\"2\":2}]"), tick * 0])}</li></ul>
+      <ul id="cout">{crows.map { |row| <li key={row[0]} data-k={row[0]}>{JSON.generate(row[1])}</li> }}</ul>
+    </section>
+  )
+end

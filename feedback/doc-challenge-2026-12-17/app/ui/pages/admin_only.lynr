@@ -1,0 +1,4 @@
+auth "admin"
+def AdminOnly
+  return <h1 id="admin">admin area</h1>
+end

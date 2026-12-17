@@ -1,0 +1,21 @@
+def Step2
+  saved, status = call("/api/wizard")
+  plan = state("free")
+  seats = state("1")
+  msg = state("")
+  _res, post_status, post_err, posting, post = call("/api/wizard/2", method: "POST")
+  return (
+    <section>
+      <h1>Step 2</h1>
+      <p id="who">{status == "success" ? "for #{saved["data"]["name"]} <#{saved["data"]["email"]}>" : status}</p>
+      <select id="plan" value={plan} onChange={->(e) { plan = e.target.value }}>
+        <option value="free">free</option><option value="pro">pro</option><option value="team">team</option><option value="evil">evil</option>
+      </select>
+      <input id="seats" value={seats} onInput={->(e) { seats = e.target.value }} />
+      <button id="next" onClick={-> { post.call({ "plan" => plan, "seats" => seats }) }}>Next</button>
+      <p id="pstatus">{post_status}</p>
+      {post_err ? <p id="perr">{post_err}</p> : nil}
+      {post_status == "success" ? <a id="go3" href="/wizard/step3">Continue</a> : nil}
+    </section>
+  )
+end

@@ -1,0 +1,5 @@
+def StatusGone
+  Page.status(410)
+  Page.meta(name: "description", content: "\"><script>alert(1)</script>")
+  return <p id="gone">gone</p>
+end

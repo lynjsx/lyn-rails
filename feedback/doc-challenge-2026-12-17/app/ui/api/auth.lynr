@@ -1,0 +1,23 @@
+rate_limit max: 5, per: 60
+route "/login", methods: ["POST"]
+def login(req)
+  email = req.params["email"].to_s.strip.downcase
+  user = AppSession::USERS.find { |u| u["email"] == email }
+  if user.nil? || !Lyn::Auth.verify_password(req.params["password"].to_s, user["password_hash"])
+    return Lyn::Http::Response.html("<p>Wrong email or password.</p>", status: 401)
+  end
+  target = req.query["next"].to_s
+  target = "/secret" unless target.match?(%r{\A/(?![/\\])})
+  AppSession.sign_in(req, user, to: target)
+end
+
+route "/logout", methods: ["POST"]
+def logout(req)
+  AppSession.sign_out(req)
+end
+
+auth
+route "/api/me", methods: ["GET"]
+def me(req)
+  { "user" => req.user }
+end

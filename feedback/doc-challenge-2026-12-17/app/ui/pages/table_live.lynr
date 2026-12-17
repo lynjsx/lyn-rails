@@ -1,0 +1,47 @@
+def fetch_rows(q, sort, dir, page)
+  clean = validate({ q: q, sort: sort, dir: dir, page: page },
+                   { q: "string|max:100", sort: "required|in:id,name,city,qty,price", dir: "required|in:asc,desc", page: "required|integer|min:1" })
+  Dataset.query(clean["q"], clean["sort"], clean["dir"], clean["page"].to_i)
+end
+
+def TableLive
+  data = state(fetch_rows("", "id", "asc", 1))
+  q = state("")
+  sort = state("id")
+  dir = state("asc")
+  err = state("")
+  busy = state(false)
+
+  load = ->(page) do
+    busy = true
+    err = ""
+    begin
+      data = fetch_rows(q, sort, dir, page)
+    rescue => ex
+      err = ex.status.to_s + " " + ex.message
+    ensure
+      busy = false
+    end
+  end
+
+  return (
+    <section>
+      <input id="tq" value={q} onInput={->(e) { q = e.target.value; load.call(1) }} />
+      <select id="tsort" value={sort} onChange={->(e) { sort = e.target.value; load.call(1) }}>
+        <option value="id">id</option><option value="name">name</option><option value="city">city</option><option value="qty">qty</option><option value="price">price</option><option value="bogus">bogus</option>
+      </select>
+      <button id="tdir" onClick={-> { dir = dir == "asc" ? "desc" : "asc"; load.call(1) }}>{dir}</button>
+      <p id="tsum">{data["total"]} rows; page {data["page"]}/{data["pages"]}; qty {data["sum_qty"]}; price {format("%.2f", data["sum_price"])}{busy ? " (loading)" : ""}</p>
+      {err != "" ? <p id="terr" class="err">{err}</p> : nil}
+      <table><tbody>
+        {data["rows"].map { |row|
+          <tr key={row["id"]}><td>{row["id"]}</td><td>{row["name"]}</td><td>{row["city"]}</td><td>{row["qty"]}</td><td>{format("%.2f", row["price"])}</td></tr>
+        }}
+      </tbody></table>
+      <button id="tprev" disabled={busy || data["page"] <= 1} onClick={-> { load.call(data["page"] - 1) }}>Prev</button>
+      <button id="tnext" disabled={busy || data["page"] >= data["pages"]} onClick={-> { load.call(data["page"] + 1) }}>Next</button>
+      <button id="tlast" onClick={-> { load.call(data["pages"]) }}>Last</button>
+      <button id="tzero" onClick={-> { load.call(0) }}>Page 0</button>
+    </section>
+  )
+end

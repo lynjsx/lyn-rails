@@ -1,0 +1,122 @@
+def money(n)
+  format("%.2f", n).gsub(/(\d)(?=(\d{3})+\.)/, "\\1,")
+end
+
+def line_errors(line, num)
+  cols = line.split(",")
+  if line.strip == ""
+    []
+  elsif cols.length != 3
+    ["line #{num}: expected 3 fields, got #{cols.length}"]
+  elsif cols[1].strip.to_i.to_s != cols[1].strip
+    ["line #{num}: qty #{cols[1].strip} is not an integer"]
+  elsif cols[2].strip.to_f <= 0
+    ["line #{num}: price must be positive"]
+  else
+    []
+  end
+end
+
+def title_error(title, titles)
+  t = title.strip
+  if t.length < 3
+    "too short"
+  elsif t.length > 40
+    "too long"
+  elsif titles.count(t) > 1
+    "duplicate"
+  else
+    nil
+  end
+end
+
+def Client
+  order = state("Mug, 2, 18.5\nStickers, 10, 0.35\nLaptop, 1, 1299.99\nbroken line\nPen, x, 1\nFree, 1, 0")
+  projects = state([
+    { "id" => 1, "name" => "Alpha", "tasks" => [{ "id" => 1, "title" => "Write spec", "done" => false, "tags" => ["doc"] },
+                                               { "id" => 2, "title" => "Review", "done" => true, "tags" => [] }] },
+    { "id" => 2, "name" => "Beta", "tasks" => [] }
+  ])
+  next_id = state(100)
+  draft = state("")
+  target = state(1)
+
+  lines = order.split("\n")
+  good = lines.select { |line| line.split(",").length == 3 && line.split(",")[1].strip.to_i.to_s == line.split(",")[1].strip && line.split(",")[2].strip.to_f > 0 }
+  errors = (0...lines.length).map { |i| line_errors(lines[i], i + 1) }.flatten
+  total = good.sum { |line| line.split(",")[1].strip.to_i * line.split(",")[2].strip.to_f }
+  task_count = projects.sum { |pr| pr["tasks"].length }
+  done_count = projects.sum { |pr| pr["tasks"].count { |t| t["done"] } }
+
+  add_task = ->(ev) do
+    ev.preventDefault()
+    title = draft.strip
+    if title.length >= 3
+      projects = projects.map { |pr| pr["id"] == target ? pr.merge({ "tasks" => pr["tasks"] + [{ "id" => next_id, "title" => title, "done" => false, "tags" => title.split(" ").select { |w| w.start_with?("#") } }] }) : pr }
+      next_id += 1
+      draft = ""
+    end
+  end
+
+  move = ->(pid, idx, delta) do
+    projects = projects.map { |pr|
+      if pr["id"] == pid
+        list = pr["tasks"]
+        j = idx + delta
+        if j < 0 || j >= list.length
+          pr
+        else
+          swapped = list.map { |t| t }
+          swapped[idx] = list[j]
+          swapped[j] = list[idx]
+          pr.merge({ "tasks" => swapped })
+        end
+      else
+        pr
+      end
+    }
+  end
+
+  return (
+    <section>
+      <h1>Client</h1>
+      <textarea id="order" value={order} onInput={->(e) { order = e.target.value }}></textarea>
+      <p id="total">Total: ${money(total)} from {good.length} of {lines.length} lines</p>
+      <ul id="errors">{errors.map { |msg| <li key={msg}>{msg}</li> }}</ul>
+      <p id="counts">{done_count}/{task_count} done</p>
+      <form id="addform" onSubmit={add_task}>
+        <select id="target" onChange={->(e) { raw = e.target.value; target = raw.to_i }}>
+          {projects.map { |pr| <option key={pr["id"]} value={pr["id"]}>{pr["name"]}</option> }}
+        </select>
+        <input id="draft" value={draft} onInput={->(e) { draft = e.target.value }} />
+        <button id="addbtn" type="submit" disabled={draft.strip.length < 3}>Add</button>
+        {draft != "" && draft.strip.length < 3 ? <span id="draft-err">min 3 chars</span> : nil}
+      </form>
+      <button id="addproj" onClick={-> { projects = projects + [{ "id" => next_id, "name" => "P#{next_id}", "tasks" => [] }]; next_id += 1 }}>New project</button>
+      {projects.map { |pr|
+        <div key={pr["id"]} class="proj" data-id={pr["id"]}>
+          <h3>{pr["name"]} ({pr["tasks"].count { |t| t["done"] }}/{pr["tasks"].length})</h3>
+          {pr["tasks"].empty? ? <p class="empty">no tasks</p> : nil}
+          <ol>
+            {pr["tasks"].map { |task|
+              <li key={task["id"]} class={task["done"] ? "task done" : "task"} data-tid={task["id"]}>
+                <input class="chk" type="checkbox" checked={task["done"]} onChange={-> {
+                  projects = projects.map { |px| px["id"] == pr["id"] ? px.merge({ "tasks" => px["tasks"].map { |tx| tx["id"] == task["id"] ? tx.merge({ "done" => !tx["done"] }) : tx } }) : px }
+                }} />
+                <input class="title" value={task["title"]} onInput={->(e) {
+                  raw = e.target.value
+                  projects = projects.map { |px| px["id"] == pr["id"] ? px.merge({ "tasks" => px["tasks"].map { |tx| tx["id"] == task["id"] ? tx.merge({ "title" => raw }) : tx } }) : px }
+                }} />
+                <span class="terr">{title_error(task["title"], pr["tasks"].map { |tx| tx["title"].strip })}</span>
+                <span class="tags">{task["tags"].join(" ")}</span>
+                <button class="up" onClick={-> { move.call(pr["id"], pr["tasks"].index(task), -1) }}>up</button>
+                <button class="down" onClick={-> { move.call(pr["id"], pr["tasks"].index(task), 1) }}>down</button>
+                <button class="del" onClick={-> { projects = projects.map { |px| px["id"] == pr["id"] ? px.merge({ "tasks" => px["tasks"].reject { |tx| tx["id"] == task["id"] } }) : px } }}>x</button>
+              </li>
+            }}
+          </ol>
+        </div>
+      }}
+    </section>
+  )
+end

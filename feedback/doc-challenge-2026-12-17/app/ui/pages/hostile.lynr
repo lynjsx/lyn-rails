@@ -1,0 +1,27 @@
+def echo_back(v)
+  v
+end
+
+route "/hostile/:hex"
+def Hostile(hex:)
+  bad = state([hex].pack("H*").force_encoding("UTF-8"))
+  link = state([hex].pack("H*").force_encoding("UTF-8"))
+  echoed = state("")
+  static_bad = [hex].pack("H*").force_encoding("UTF-8")
+  Page.title(bad)
+  return (
+    <section>
+      <p id="txt">{bad}</p>
+      <p id="static">{static_bad}</p>
+      <p id="attrs" title={bad} class={bad} data-x={bad} style={bad} aria-label={static_bad}>attrs</p>
+      <a id="href" href={link}>link</a>
+      <a id="shref" href={static_bad}>static link</a>
+      <img id="src" src={link} alt={bad} />
+      <input id="inp" value={bad} onInput={->(e) { bad = e.target.value }} />
+      <button id="echo" onClick={-> { echoed = echo_back(bad) }}>echo</button>
+      <p id="echoed" title={echoed}>{echoed}</p>
+      <button id="seturl" onClick={-> { link = bad }}>set link</button>
+      <ul id="list">{[bad, echoed].map { |v| <li key={v} title={v}>{v}</li> }}</ul>
+    </section>
+  )
+end

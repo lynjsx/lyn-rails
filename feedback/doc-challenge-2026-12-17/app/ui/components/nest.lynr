@@ -1,0 +1,49 @@
+def N1(children: nil, tag: "n1")
+  return <div class={tag}>{children}</div>
+end
+def N2(children: nil)
+  return <section class="n2"><N1 tag="n1-in-n2">{children}</N1></section>
+end
+def N3(children: nil)
+  return <div class="n3"><N2>{children}</N2></div>
+end
+def N4(children: nil)
+  return <div class="n4"><N3>{children}</N3></div>
+end
+def N5(children: nil)
+  return <div class="n5"><N4>{children}</N4></div>
+end
+def N6(children: nil)
+  return <div class="n6"><N5>{children}</N5></div>
+end
+def N7(children: nil)
+  return <div class="n7"><N6>{children}</N6></div>
+end
+def N8(children: nil)
+  return <div class="n8"><N7>{children}</N7></div>
+end
+def N9(children: nil)
+  return <div class="n9"><N8>{children}</N8></div>
+end
+def N10(children: nil, label: "")
+  return <article class="n10" data-label={label}><N9>{children}</N9></article>
+end
+
+def DeepCounter(start: 0)
+  count = state(start)
+  return (
+    <span class="deep-counter">
+      <b class="deep-count">{count}</b>
+      <button class="deep-inc" onClick={-> { count += 1 }}>+1</button>
+    </span>
+  )
+end
+
+def TreeNode(node:)
+  return (
+    <li class={"d#{node["depth"]}"}>
+      {node["label"]}
+      {node["children"].empty? ? nil : <ul>{node["children"].map { |child| <TreeNode key={child["id"]} node={child} /> }}</ul>}
+    </li>
+  )
+end

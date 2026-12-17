@@ -1,0 +1,35 @@
+route "/cond/:n"
+def Cond(n:)
+  v = state(n.to_f)
+  s = state(n)
+  items = state([nil, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10])
+  return (
+    <section>
+      <button id="inc" onClick={-> { v += 1 }}>inc</button>
+      <p id="chain">{if v < -100 then "very negative"
+                     elsif v < 0 then "negative"
+                     elsif v == 0 then "zero"
+                     elsif v < 1 then "fraction"
+                     elsif v < 10 then "small"
+                     elsif v < 100 then "medium"
+                     elsif v < 1000 then "large"
+                     elsif v < 1e15 then "huge"
+                     else "astronomic" end}</p>
+      <p id="case">{case v
+                    when 0 then "case-zero"
+                    when 1..5 then "case-1to5"
+                    when 6, 7 then "case-6or7"
+                    else "case-other" end}</p>
+      <p id="casestr">{case s
+                       when "a" then "is-a"
+                       when /^\d+$/ then "digits"
+                       else "other" end}</p>
+      <p id="nested">{v > 0 ? (v > 10 ? (v > 100 ? "gt100" : "gt10") : "gt0") : (v < 0 ? "lt0" : "eq0")}</p>
+      <p id="unless">{unless v > 5 then "small-ish" else "big-ish" end}</p>
+      <p id="andnil">{nil && "x"}|{v > 3 && "gt3"}|{v > 3 || "le3"}|{nil || "fallback"}|{false || nil}</p>
+      <ul id="next">{items.map { |item| next nil if item.nil? || item.odd?; <li key={item}>{item}</li> }}</ul>
+      <ul id="sel">{items.compact.select { |item| item > 2 }.reject { |item| item > 7 }.map { |item| <li key={item}>{item}</li> }}</ul>
+      <ul id="nest3">{[1, 2].map { |aa| <li key={aa}>{[1, 2].map { |bb| <span key={bb}>{[1, 2, 3].select { |cc| cc != bb }.map { |cc| "#{aa}#{bb}#{cc} " }.join}</span> }}</li> }}</ul>
+    </section>
+  )
+end

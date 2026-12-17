@@ -1,0 +1,17 @@
+def initial_rows
+  Dataset::ROWS.map { |r| { "id" => r["id"], "name" => r["name"], "city" => r["city"], "qty" => r["qty"] } }
+end
+
+def ClientBig
+  rows = state(initial_rows)
+  q = state("")
+  needle = q.strip.downcase
+  shown = rows.select { |r| needle == "" || r["name"].downcase.include?(needle) || r["city"].downcase.include?(needle) }
+  return (
+    <section>
+      <input id="cq" value={q} onInput={->(e) { q = e.target.value }} />
+      <p id="ccount">{shown.length} rows, qty {shown.sum { |r| r["qty"] }}</p>
+      <table><tbody>{shown.map { |r| <tr key={r["id"]}><td>{r["id"]}</td><td>{r["name"]}</td><td>{r["city"]}</td><td>{r["qty"]}</td></tr> }}</tbody></table>
+    </section>
+  )
+end

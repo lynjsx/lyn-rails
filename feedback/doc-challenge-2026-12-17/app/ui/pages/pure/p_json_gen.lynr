@@ -1,0 +1,8 @@
+def helper_json_gen(x)
+  JSON.generate([x])
+end
+
+def PJsonGen
+  v = state("a")
+  return <p onClick={-> { v = v + "b" }}>{helper_json_gen(v)}</p>
+end

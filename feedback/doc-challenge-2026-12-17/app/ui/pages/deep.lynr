@@ -1,0 +1,67 @@
+def build_tree(depth, max_depth, fan, counter)
+  counter[0] += 1
+  id = counter[0]
+  kids = []
+  if depth < max_depth
+    kids << build_tree(depth + 1, max_depth, fan, counter)
+    (fan - 1).times { |i| counter[0] += 1; kids << { "id" => counter[0], "label" => "leaf #{depth}.#{i}", "depth" => depth + 1, "children" => [] } }
+  end
+  { "id" => id, "label" => "node #{id} @#{depth}", "depth" => depth, "children" => kids }
+end
+
+def classify(n)
+  if n.nil? then "nil"
+  elsif n == true || n == false then "bool"
+  elsif n.is_a?(String) && n.empty? then "empty-string"
+  elsif n.is_a?(String) then "string"
+  elsif n.is_a?(Array) && n.empty? then "empty-array"
+  elsif n.is_a?(Array) then "array"
+  elsif n.is_a?(Hash) then "hash"
+  elsif n.is_a?(Float) && n.nan? then "nan"
+  elsif n.is_a?(Float) && n.zero? && 1.0 / n < 0 then "negative-zero"
+  elsif n == 0 then "zero"
+  elsif n < 0 then "negative"
+  elsif n > 2**53 then "huge"
+  elsif n.is_a?(Float) then "float"
+  else "positive-int"
+  end
+end
+
+def Deep
+  Page.title("Deep render")
+  tree = build_tree(1, 50, 40, [0])
+  edge = [nil, true, false, "", "<b>x</b>", [], [1], {}, 0, -0.0, -1, 2**53 + 1, 0.1 + 0.2, 1e20, 1e-5, Float::NAN, Float::INFINITY]
+  groups = (1..4).map { |g| { "id" => g, "rows" => (1..5).map { |r| { "id" => r, "cells" => (-3..6).map { |c| c * g * r - 7 } } } } }
+
+  return (
+    <section>
+      <h1>Deep</h1>
+      <N10 label="ten-levels"><N10 label="twenty-levels"><p id="deepest">bottom <DeepCounter start={5} /></p></N10></N10>
+      <h2>Edge values</h2>
+      <table id="edge">
+        {edge.each_with_index.map { |v, i|
+          <tr key={i}><td>{i}</td><td class="raw">{v}</td><td class="insp">{v.inspect}</td><td class="cls">{classify(v)}</td>
+            <td class="tern">{v ? "truthy" : "falsy"}</td><td class="and">{v && "and-yes"}</td></tr>
+        }}
+      </table>
+      <h2>Loops</h2>
+      <div id="loops">
+        {groups.map { |g|
+          next nil if g["id"] == 3
+          <section key={g["id"]} class="grp">
+            {g["rows"].take_while { |r| r["id"] < 4 }.map { |r|
+              <ul key={r["id"]}>
+                {r["cells"].select { |c| c > 0 }.reject(&:even?).first(3).map { |c| <li key={c}>{c}</li> }}
+                {r["cells"].empty? ? <li>none</li> : nil}
+              </ul>
+            }}
+          </section>
+        }}
+        {[].map { |x| <i>{x}</i> }}
+        {[].empty? && <p id="empty-ok">empty list rendered nothing</p>}
+      </div>
+      <h2>Tree</h2>
+      <ul id="tree"><TreeNode node={tree} /></ul>
+    </section>
+  )
+end

@@ -1,0 +1,2 @@
+source "https://rubygems.org"
+gem "lyn-rails", path: "/private/tmp/claude-501/s/977337805110/scratchpad/doc-challenge/lyn-rails-wt"

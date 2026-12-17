@@ -1,0 +1,11 @@
+def Ewi
+  rows = state(["a", "b", "c"])
+  return (
+    <section>
+      <ul id="documented">{rows.each_with_index { |row, idx| <li key={idx}>{idx}:{row}</li> }}</ul>
+      <ul id="chained">{rows.each_with_index.map { |row, idx| <li key={idx}>{idx}:{row}</li> }}</ul>
+      <ul id="mapwi">{rows.map.with_index { |row, idx| <li key={idx}>{idx}:{row}</li> }}</ul>
+      <button id="add" onClick={-> { rows = rows + ["d"] }}>add</button>
+    </section>
+  )
+end

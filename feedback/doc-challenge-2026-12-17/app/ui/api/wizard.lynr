@@ -1,0 +1,33 @@
+def wizard_id(req)
+  tok = req.cookies["wiz"]
+  data = tok ? Lyn::Auth.verify_token(tok, purpose: "wizard") : nil
+  data ? data["wid"] : nil
+end
+
+def wizard_cookie(req, wid)
+  tok = Lyn::Auth.sign_token({ "wid" => wid }, purpose: "wizard", ttl: 3600)
+  "wiz=#{tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=3600"
+end
+
+route "/api/wizard", methods: ["GET"]
+def wizard_get(req)
+  wid = wizard_id(req)
+  { "wid_present" => !wid.nil?, "data" => wid ? WizardStore.get(wid) : {} }
+end
+
+route "/api/wizard/:step", methods: ["POST"]
+def wizard_post(req, step)
+  wid = wizard_id(req) || SecureRandom.hex(12)
+  rules = case step
+          when "1" then { name: "required|string|min:2|max:60", email: "required|email" }
+          when "2" then { plan: "required|in:free,pro,team", seats: "required|integer|min:1|max:500" }
+          when "3" then { agree: "required|in:yes" }
+          else raise Lyn::RpcError.new("Unknown step #{step}", 404)
+          end
+  clean = validate(req.json || req.params, rules)
+  prev = WizardStore.get(wid)
+  raise Lyn::RpcError.new("Finish step 1 first", 409) if step == "2" && !prev["name"]
+  raise Lyn::RpcError.new("Finish step 2 first", 409) if step == "3" && !prev["plan"]
+  WizardStore.merge(wid, clean.merge("step#{step}_at" => Time.now.to_i))
+  Lyn::Http::Response.json({ "ok" => true, "data" => WizardStore.get(wid) }, headers: { "set-cookie" => wizard_cookie(req, wid) })
+end
