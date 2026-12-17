@@ -1,7 +1,9 @@
 # Hardening round 2 (H-36..H-53)
 
 Second security round, after [`hardening-baseline.md`](hardening-baseline.md). Tests are in
-`test/hardening_round2_test.rb`, named after the item. Each was also run against v0.4.1 and fails there.
+`test/hardening_round2_test.rb`, named after the item. Each fix's test was also run on the code before it, and fails there. Four
+tests only keep what already held: `test_h45_documented_guards_still_compile`, `test_h45_console_calls_run_…`,
+`test_h53_console_sessions_follow_…` and `test_h38_one_recipient_…`.
 
 | Item | Finding in v0.4.1 | Fix | Test |
 | --- | --- | --- | --- |
@@ -25,10 +27,15 @@ Second security round, after [`hardening-baseline.md`](hardening-baseline.md). T
 | H-45 Logins | Limits were per address only (each address of an IPv6 network counted apart), and the counters could grow past their cap. | Also per account, IPv6 per `/64`, bounded. | `test_h45_logins_…`, `…_login_counters_…` |
 | H-45 Rebinding | A website whose domain resolves to 127.0.0.1 could use the development quick sign-in from the developer's browser. | `Host` must be a local name. | `test_h45_quick_dev_login_…` |
 | H-45 Cache | Effective permissions were cached by user id and role, without the permissions on the user object: a narrower token of the same user got the wider result. | They are part of the key (`permissions.rb`). | `test_h45_permission_cache_…` |
+| **H-45 Ignored guards** | A guard the compiler couldn't read was dropped without a word. With a statement between `auth "admin"` and its `def`, the function was **public**; so it was with `permission "x", enforce: FLAG`. `auth ADMIN` (a constant), `auth ability: "admin"` or a second `auth` let in any signed-in user. `rate_limit` with a constant fell back to 60 per minute. | Compile errors, also in `lynr check` (`compiler/analyzer.rb`). | `test_h45_guards_that_would_be_ignored_…` |
+| **H-45 Guards without effect** | `auth` above a `Layout`, or above a component that isn't the page itself, did nothing, also in Rails views. A guard on a function only called while rendering never ran. | A layout's `auth` covers its pages; components are hidden, with the user from Rails where Rails renders them. Guards that can't run are compile errors. | `test_h45_auth_above_…` (2), `…_never_run_…`, `…_every_guard_refuses_on_every_target` |
+| **H-45 Grants** | `Permissions.grant` held for the whole process: called for one visitor in a middleware, it granted everyone. | It holds for the request, or the thread (`permissions.rb`). | `test_h45_a_permission_granted_…` |
+| H-45 RPC guard | `config.rpc_guard` didn't see calls made through the Admin Console. | It does (`server_registry.rb`, `admin_panel.rb`). | `test_h45_the_global_rpc_guard_…` |
+| H-45 Startup login | On a server that answers requests on its main thread, `Auth.login` at startup signed in every visitor. | Ignored in production. | `test_h45_a_login_at_startup_…` |
 | H-47 Queue | Several workers on one folder ran the same job (236 runs of 60 jobs in one measurement), and a running worker never saw later jobs. | Jobs are taken under a lock and the folder is re-read (`queue.rb`). | `test_h47_a_job_…`, `…_running_worker_…` |
 | H-47 Transactions | With the built-in driver, a write from another request during a transaction joined it, and was lost if it rolled back. | Transaction state is per thread; a write waits 5 s for a lock (`db.rb`). | `test_h47_a_transaction_…` |
 | H-47 Shared counters | `FileStore#increment` lost counts; rate limits and service nonces held per process only. | Locked, atomic writes, new `Cache.add`; with a shared store both hold across processes (`cache.rb`, `service.rb`, `server_registry.rb`). | `test_h47_file_store_…`, `…_rate_limits_…` |
-| **H-48 Bundle** | Every helper simple enough to run in a browser was sent to it, also those only server code calls, with any key written in them. | Only helpers that browser code reaches are sent (`compiler/js_emitter.rb`). | `test_h48_…` |
+| **H-48 Bundle** | Every helper simple enough to run in a browser was sent to it, also those only server code calls, with any key written in them. So was a function with `rate_limit` used in markup, whose limit then didn't run. | Only helpers that browser code reaches are sent, and none with a guard (`compiler/js_emitter.rb`, `analyzer.rb`). | `test_h48_…` (2) |
 | H-49 RPC | Malformed batch items gave 500, after the items before them had run. `1e999` became `Infinity`. | The whole payload is checked first (400). | `test_h49_…` |
 | H-52 CI and gem | Actions pinned to tags only; dotfiles under `lib/` or `docs/` would be packaged; a file name could add a workflow command to `lynr check --format github`. | Pinned to commits, `persist-credentials: false`, no dotfiles, escaped annotations. | `test_h52_…` |
 | **H-53 Thread** | `Lyn::Auth.login` in a middleware, page or Rails controller left the user on the server thread: **the next visitor on that thread was signed in as them**. | Each request puts the thread's user back (`http/app.rb`, `rails/controller_concern.rb`). | `test_h53_a_login_…` (2) |
@@ -37,6 +44,14 @@ Second security round, after [`hardening-baseline.md`](hardening-baseline.md). T
 Checked and found sound:
 
 - H-36: the multipart, boundary, cookie and email patterns are linear.
+- H-36, measured up to 6 MB: multipart (also with a 1.6 MB boundary), form fields, cookies, `srcset` and the `email` rule grow
+  in line with the input. `validate` has no rule that takes a regular expression.
+- H-38: a mail recipient is one address; `"a@x, b@y"` is refused.
+- H-45: console calls run the function's own `auth`, `permission` and `rate_limit`. There is no impersonation, in Studio or
+  elsewhere; the console's quick sign-in is for development on the same machine.
+- H-53: a console session ends when the account is deleted, and loses access when it is demoted.
+- Webhooks, `traceparent` and functions assigned to a remote service don't exist in this port (`Lyn::Service.call` is an
+  ordinary call your code makes).
 - H-41: no Marshal, YAML or eval on cache, queue, session or request data.
 - H-42: child processes are started without a shell.
 - H-46: no CORS headers are sent at all.
@@ -68,6 +83,19 @@ Checked and found sound:
 - At most 64 live streams per client address. Behind a proxy that isn't in `trusted_proxies`, all visitors count as one.
 - IPv6 clients are rate-limited by `/64` network.
 
+**Guards**
+
+- New compile errors, for guards that did nothing until now. Run `lynr check`, and look at each function and page it names: it was
+  not protected. They are: a guard not directly above its `def`, given twice, with a constant or calculation as value, or with
+  an unknown option; a guard on a function only your own code calls; `rate_limit` above a component that isn't a page; `admin`
+  above a component.
+- `auth` above a `Layout` guards all its pages, a login page inside it included. `auth` above a component inside a page hides it.
+- In Rails, `auth` and `permission` above components also work with `lyn(...)` and `render_lyn`. The user comes from
+  `auth_resolver`, Warden or the controller's `current_user`. Without any of these, such components stay hidden.
+- `Permissions.grant` holds for the current request or thread. For rules that apply to everyone, use `resolve_using`.
+- `config.rpc_guard` also runs for Admin Console calls, with the arguments as a Hash.
+- In production, `Auth.login` outside a request has no effect on requests. A Rack middleware before Lyn can use `Auth.with_user`.
+
 **Data and jobs**
 
 - With `FileStore` or `RedisStore`, `rate_limit`, console logins and service nonces are also counted there. If the store
@@ -84,6 +112,12 @@ Checked and found sound:
 
 ## Left open
 
+- **Guards check calls from outside.** A guarded function that a public page calls while rendering shows its result to everyone, as
+  in the other ports: guard the page too. This is now documented.
+- **An open live stream** keeps its rights until it ends, at most 25 seconds after sign-out or a lost permission.
+- **Markup under `<div permission="…">` that the browser renders** is in the page's JavaScript, where anyone can read it. Load
+  secrets through a guarded function.
+- **`Reply-To` and other address headers** may hold several addresses: validate a visitor's address with the `email` rule.
 - **Expressions inside `<script>`** are HTML-escaped, which is safe against closing the tag but isn't JavaScript
   escaping: don't put visitors' text there.
 - **The per-account login limit** lets someone who knows an admin's login name keep that account from signing in, for as

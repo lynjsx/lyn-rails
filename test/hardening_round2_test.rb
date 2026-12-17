@@ -684,6 +684,290 @@ class HardeningRound2Test < Minitest::Test
     refute_includes body, "hunter2"
   end
 
+  # --- Leads from the other ports --------------------------------------------------------------------------------------------
+
+  COUNTER = "def Index\n  n = state(1)\n  <main><button onClick={-> { n += 1 }}>+</button><b>{%s}</b></main>\nend\n"
+
+  def page(source, file = "index")
+    File.write(File.join(@dir, "ui/pages/#{file}.lynr"), source)
+  end
+
+  def test_h48_guarded_functions_are_not_compiled_into_the_browser
+    source = ->(guard) { "#{guard}\ndef secret_price(n)\n  n * 7331\nend\n\n#{format(COUNTER, 'secret_price(n)')}" }
+    ["rate_limit max: 5, per: 60", "auth", "permission \"a.b\""].each do |guard|
+      page(source.call(guard)) # there is no call from outside that the guard could check
+      assert_match(/never runs/, assert_raises(Lyn::CompileError, guard) { make_app }.message)
+    end
+    { "admin" => true, "permission \"a.b\", enforce: false" => true, "" => false }.each do |directive, hidden|
+      page(source.call(directive))
+      assert_equal hidden, !make_app.handle(req("GET", "/")).body_string.include?("7331)"), directive.inspect
+    end
+  end
+
+  def test_h45_guards_that_would_be_ignored_are_errors
+    call_it = "\ndef hit\n  1\nend\n\ndef Index\n  n = state(0)\n  <button onClick={-> { n = hit() }}>{n}</button>\nend\n"
+    {
+      "auth \"admin\"\nLIMIT = 1" => /directly above/,
+      "auth \"admin\"\nauth" => /second auth/,
+      "ADMIN = \"admin\"\nauth ADMIN" => /written out/,
+      "auth \"member\", \"admin\"" => /written out/,
+      "auth \"\"" => /written out/,
+      "auth ability: \"admin\"" => /no options/,
+      "ON = true\npermission \"a.b\", enforce: ON" => /enforce/,
+      "permission \"a.b\", \"c.d\"" => /one key/,
+      "permission \"a.b\", enforced: true" => /no option 'enforced'/,
+      "MAX = 1\nrate_limit max: MAX, per: 60" => /plain numbers/,
+      "rate_limit 1, 60" => /plain numbers/,
+      "rate_limit limit: 1" => /no option 'limit'/,
+      "rate_limit max: 1, per: 0" => /plain numbers/,
+      "ROLE = \"boss\"\nadmin ability: ROLE" => /written out/,
+      "admin abilty: \"boss\"" => /no option 'abilty'/
+    }.each do |directive, message|
+      page(directive + call_it)
+      err = assert_raises(Lyn::CompileError, directive) { make_app }
+      assert_match message, err.message
+      out, = capture_io { assert_equal 1, Lyn::Cli.run(["check", @dir, "--format", "json"]) }
+      assert_match message, JSON.parse(out)["errors"].first["message"], "lynr check says so too"
+    end
+    page("def Index\n  <p>x</p>\nend\n\nauth \"admin\"\n")
+    assert_match(/directly above/, assert_raises(Lyn::CompileError) { make_app }.message, "at the end of the file")
+    page("admin\ndef Index\n  <p>x</p>\nend\n")
+    assert_match(/use auth/, assert_raises(Lyn::CompileError) { make_app }.message)
+    page("rate_limit max: 1, per: 60\ndef Panel\n  <p>x</p>\nend\n\ndef Index\n  <Panel />\nend\n")
+    assert_match(/not a page/, assert_raises(Lyn::CompileError) { make_app }.message)
+  end
+
+  def test_h45_documented_guards_still_compile
+    page(<<~LYNR)
+      # Comments, blank lines and any order are fine
+      auth :admin
+
+      route "/api/a", method: "POST"
+      # why
+      rate_limit max: 3, decay_seconds: 60
+      permission "a.b", label: "A", group: "G", enforce: false
+      permission "c.d"
+      admin group: "Ops", type: Lyn::Admin::ACTION, ability: "x", hidden: true
+      def a
+        1
+      end
+
+      rate_limit max: 5, per: 60
+      auth
+      def Index
+        <p>x</p>
+      end
+    LYNR
+    fns = make_app.project.compiled_files.values.flat_map(&:functions)
+    a = fns.find { |f| f.name == "a" }
+    assert_equal ["admin", 3, 60, 2], [a.auth.ability, a.rate_limit.max, a.rate_limit.per, a.permissions.length]
+  end
+
+  def test_h45_auth_above_a_layout_or_a_panel_protects_it
+    page("auth \"admin\"\ndef Layout(children:)\n  <div>{children}</div>\nend\n", "layout")
+    page("def Index\n  <p>layout secret</p>\nend\n")
+    user = nil
+    app = make_app { |c| c.auth_resolver = ->(_r) { user } }
+    res = app.handle(req("GET", "/"))
+    assert_equal 401, res.status
+    refute_includes res.body_string, "layout secret"
+    user = { "id" => 1, "role" => "member" }
+    assert_equal 403, app.handle(req("GET", "/")).status
+    user = { "id" => 2, "role" => "admin" }
+    assert_includes app.handle(req("GET", "/")).body_string, "layout secret"
+
+    FileUtils.rm(File.join(@dir, "ui/pages/layout.lynr"))
+    page("auth \"admin\"\ndef Panel\n  <p>panel secret</p>\nend\n\ndef Index\n  <main>hello<Panel /></main>\nend\n")
+    app = make_app { |c| c.auth_resolver = ->(_r) { user } }
+    assert_includes app.handle(req("GET", "/")).body_string, "panel secret"
+    user = { "id" => 1, "role" => "member" }
+    html = app.handle(req("GET", "/")).body_string
+    assert_includes html, "hello"
+    refute_includes html, "panel secret"
+  end
+
+  RailsHost = Struct.new(:request, :current_user) { include Lyn::Rails::ViewHelpers }
+
+  def test_h45_auth_above_a_component_works_in_rails_views
+    page("auth\ndef Panel\n  <p>panel secret</p>\nend\n\ndef Index\n  <p>x</p>\nend\n")
+    Lyn.configure do |c|
+      c.root = @dir
+      c.sources = ["ui"]
+      c.pages_dir = "ui/pages"
+    end
+    request = ->(env) { Struct.new(:env, :path).new({ "PATH_INFO" => "/" }.merge(env), "/") }
+    warden = Struct.new(:user).new({ "id" => 1 })
+    assert_includes RailsHost.new(request.call({}), { "id" => 1 }).lyn("Panel").to_s, "panel secret"
+    refute_includes RailsHost.new(request.call({}), nil).lyn("Panel").to_s, "panel secret", "the next visitor on this thread"
+    assert_includes RailsHost.new(request.call("warden" => warden), nil).lyn("Panel").to_s, "panel secret"
+    assert_nil Lyn::Auth.current_user
+  end
+
+  def test_h45_a_permission_granted_during_a_request_is_not_for_everyone
+    page("def Index\n  <p>{is_allowed(\"reports.view\") ? \"granted\" : \"refused\"}</p>\nend\n")
+    app = make_app
+    app.use(lambda do |r, nxt|
+      Lyn::Permissions.grant(["reports.*"]) if r.header("cookie") == "s=ann"
+      nxt.call(r)
+    end)
+    assert_includes app.handle(req("GET", "/", { "Cookie" => "s=ann" })).body_string, "granted"
+    assert_includes app.handle(req("GET", "/")).body_string, "refused", "the next visitor on this thread"
+    Lyn::Permissions.grant(["reports.*"])
+    assert_includes Thread.new { app.handle(req("GET", "/")).body_string }.value, "refused", "a visitor on another thread"
+  ensure
+    Lyn::Permissions.grant(nil)
+  end
+
+  def test_h45_a_guard_that_can_never_run_is_an_error
+    uses = {
+      "a page that renders it" => "def Index\n  <p>{all_users()}</p>\nend\n",
+      "a function the browser calls" => "def wrap\n  all_users()\nend\n\ndef Index\n  n = state(0)\n  <b onClick={-> { n = wrap() }}>{n}</b>\nend\n"
+    }
+    uses.each do |caller, code|
+      ["auth \"admin\"", "permission \"a.b\"", "rate_limit max: 1, per: 60"].each do |guard|
+        page("#{guard}\ndef all_users\n  \"secret\"\nend\n\n#{code}")
+        err = assert_raises(Lyn::CompileError, "#{guard}, #{caller}") { make_app }
+        assert_match(/above all_users never runs/, err.message)
+      end
+    end
+    page("permission \"a.b\", enforce: false\ndef all_users\n  1\nend\n\n#{uses.values.first}")
+    make_app # only declares the permission
+  end
+
+  def test_h45_the_global_rpc_guard_covers_console_calls
+    page("admin\ndef only_admin\n  1\nend\n\nadmin\ndef both\n  1\nend\n\ndef Index\n  n = state(0)\n  <b onClick={-> { n = both() }}>{n}</b>\nend\n")
+    seen = []
+    app = make_app do |c|
+      c.rpc_guard = lambda do |fn, args, _req, user|
+        seen << [fn, args, user && user["id"]]
+        false
+      end
+      c.auth_resolver = ->(_r) { { "id" => 7, "role" => "admin" } }
+    end
+    app.admin(ability: "admin")
+    assert_equal 403, admin(app, "POST", "/api/invoke", { "id" => "rpc:both", "args" => { "x" => 1 } }).status
+    assert_equal 403, admin(app, "POST", "/api/invoke", { "id" => "admin_rpc:only_admin" }).status
+    assert_equal [["both", { "x" => 1 }, 7], ["only_admin", {}, 7]], seen
+  end
+
+  def test_h45_a_login_at_startup_does_not_sign_in_every_visitor
+    page("def Index\n  <p>{Auth.current_user ? \"signed in\" : \"visitor\"} {is_allowed(\"a.b\") ? \"granted\" : \"refused\"}</p>\nend\n")
+    app = make_app
+    ENV["LYN_ENV"] = "production"
+    Lyn::Auth.login({ "id" => 1 }) # as a line in bootstrap.rb would, on the thread that then serves requests
+    Lyn::Permissions.grant(["*"])
+    html = app.handle(req("GET", "/")).body_string
+    assert_includes html, "visitor"
+    assert_includes html, "refused"
+    scoped = Lyn::Auth.with_user({ "id" => 2 }) { app.handle(req("GET", "/")).body_string }
+    assert_includes scoped, "signed in", "a Rack middleware before Lyn can still say who it is"
+  ensure
+    Lyn::Auth.logout
+    Lyn::Permissions.grant(nil)
+  end
+
+  # Every guard on every kind of target it can stand on: a visitor it should refuse never sees the secret
+  def test_h45_every_guard_refuses_on_every_target
+    button = "\n\ndef Index\n  n = state(0)\n  <b onClick={-> { n = hit() }}>{n}</b>\nend\n"
+    fn = "def hit\n  \"s3cret\"\nend"
+    get = ->(path) { ->(app) { app.handle(req("GET", path, { "Accept" => "text/html" })) } }
+    console = lambda do |id|
+      lambda do |app|
+        app.admin(guard: ->(_r) { true })
+        admin(app, "POST", "/api/invoke", { "id" => id })
+      end
+    end
+    targets = {
+      "page" => [{ "index" => "%s\ndef Index\n  <p>s3cret</p>\nend\n" }, get.call("/")],
+      "component with a route" => [{ "x" => "route \"/r\"\n%s\ndef Other\n  <p>s3cret</p>\nend\n" }, get.call("/r")],
+      "layout" => [{ "layout" => "%s\ndef Layout(children:)\n  <i>{children}</i>\nend\n",
+                     "index" => "def Index\n  <p>s3cret</p>\nend\n" }, get.call("/")],
+      "component in a page" => [{ "index" => "%s\ndef Panel\n  <p>s3cret</p>\nend\n\ndef Index\n  <b><Panel /></b>\nend\n" }, get.call("/")],
+      "not found page" => [{ "not_found" => "%s\ndef NotFound\n  <p>s3cret</p>\nend\n" }, get.call("/nope")],
+      "endpoint" => [{ "x" => "route \"/e\"\n%s\n#{fn}\n" }, get.call("/e")],
+      "server function" => [{ "index" => "%s\n#{fn}#{button}" }, ->(app) { rpc(app, '{"fn":"hit"}') }],
+      "batch item" => [{ "index" => "%s\n#{fn}#{button}" }, ->(app) { rpc(app, '{"batch":[{"fn":"hit"}]}') }],
+      "admin function" => [{ "x" => "admin\n%s\n#{fn}\n" }, console.call("admin_rpc:hit")],
+      "server function in the console" => [{ "index" => "admin\n%s\n#{fn}#{button}" }, console.call("rpc:hit")],
+      "endpoint in the console" => [{ "x" => "admin\nroute \"/e\"\n%s\n#{fn}\n" }, console.call("endpoint:GET:/e")]
+    }
+    visitor = nil
+    member = { "id" => 1, "role" => "member" }
+    targets.each do |target, (files, call)|
+      FileUtils.rm(Dir.glob(File.join(@dir, "ui/**/*.lynr")))
+      [["auth", [nil]], ["auth \"boss\"", [nil, member]], ["permission \"a.b\"", [nil, member]], ["rate_limit max: 1, per: 60", [member]]].each do |guard, refused|
+        files.each { |name, code| page(format(code, guard), name) }
+        if guard.start_with?("rate_limit") && ["layout", "component in a page", "not found page"].include?(target)
+          assert_raises(Lyn::CompileError, target) { make_app }
+          next
+        end
+        app = make_app { |c| c.auth_resolver = ->(_r) { visitor } }
+        refused.each do |who|
+          visitor = who
+          assert_includes call.call(app).body_string, "s3cret" if guard.start_with?("rate_limit") # the first call is fine
+          refute_includes call.call(app).body_string, "s3cret", "#{guard} on #{target}, #{who ? 'member' : 'signed out'}"
+        end
+        visitor = { "id" => 2, "role" => "boss", "permissions" => ["a.b"] }
+        assert_includes call.call(app).body_string, "s3cret", "#{guard} on #{target} lets the right one in" unless guard.start_with?("rate_limit")
+      end
+    end
+  end
+
+  # These held before too: the tests keep it so
+  def test_h45_console_calls_run_the_functions_own_guards
+    page(<<~LYNR)
+      admin
+      auth "boss"
+      def needs_ability
+        1
+      end
+
+      admin
+      permission "p.q"
+      def needs_permission
+        1
+      end
+
+      admin
+      rate_limit max: 1, per: 60
+      def limited_fn
+        1
+      end
+
+      def Index
+        <p>x</p>
+      end
+    LYNR
+    app = make_app { |c| c.auth_resolver = ->(_r) { { "id" => 2, "role" => "member", "permissions" => ["console.in"] } } }
+    call = ->(fn) { admin(app, "POST", "/api/invoke", { "id" => "admin_rpc:#{fn}" }).status }
+    app.admin(ability: "console.in")
+    assert_equal [403, 403, 200, 429], %w[needs_ability needs_permission limited_fn limited_fn].map(&call)
+    app.admin(guard: ->(_r) { true })
+    assert_equal [403, 403, 429], %w[needs_ability needs_permission limited_fn].map(&call)
+  end
+
+  def test_h53_console_sessions_follow_the_account
+    users_db!
+    app = make_app
+    app.admin(ability: "admin", require_login: true)
+    _, cookie = login(app, "ada@x.io", "pw")
+    schema = -> { admin(app, "GET", "/api/schema", cookie: cookie).status }
+    assert_equal 200, schema.call
+    Lyn::Db.connection.execute("UPDATE users SET role = 'member' WHERE id = 1")
+    assert_equal 403, schema.call
+    Lyn::Db.connection.execute("DELETE FROM users WHERE id = 1")
+    assert_equal 401, schema.call
+  end
+
+  def test_h38_one_recipient_field_is_one_recipient
+    Lyn::Mail.use(Lyn::Mail::ArrayDriver.new)
+    ["a@x.io, b@y.io", "a@x.io;b@y.io", "a@x.io b@y.io", "<a@x.io>,b@y.io"].each do |to|
+      assert_raises(ArgumentError, to) { Lyn::Mail.deliver(to: to, subject: "s", text: "t") }
+    end
+  ensure
+    Lyn::Mail.reset!
+  end
+
   private
 
   def in_processes(count)
