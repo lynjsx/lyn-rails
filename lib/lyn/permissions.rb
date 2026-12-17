@@ -1236,7 +1236,11 @@ module Lyn
         uid = extract_user_id(user)
         role = read_user_attr(user, :role).to_s
         return nil if uid.nil? || uid.to_s.empty?
-        "u:#{uid}|r:#{role}"
+        # The permissions on the user object are part of the result, so they are part of the key: the same id with other
+        # permissions (two tables' users, a narrowed token) must not get this one's
+        direct = read_user_attr(user, :permissions)
+        direct = direct.is_a?(Array) ? direct.map(&:to_s).sort : []
+        ["u", uid.to_s, role, direct]
       end
 
       def normalize_list(list)
