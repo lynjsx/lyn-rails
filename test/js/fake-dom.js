@@ -59,6 +59,9 @@ class FakeNode {
   removeChild(node) {
     const idx = this.childNodes.indexOf(node);
     if (idx >= 0) {
+      // As in a browser: taking the focused element (or what holds it) out of the page, even to move it, blurs it
+      const doc = global.document;
+      if (doc && doc.activeElement && doc.activeElement !== doc.body && node.contains(doc.activeElement)) doc.activeElement = doc.body;
       this.childNodes.splice(idx, 1);
       node.parentNode = null;
     }

@@ -13,7 +13,7 @@ module Lyn
         { label: "state", kind: 3, detail: "state(initial)", documentation: "Declare reactive island state variable" },
         { label: "context", kind: 3, detail: "context(:key, default)", documentation: "Share reactive state across islands" },
         { label: "live", kind: 3, detail: "live(channel, initial)", documentation: "Subscribe to realtime LiveHub updates" },
-        { label: "call", kind: 3, detail: "data, status, error, loading, run, progress = call(url)", documentation: "Reactive external HTTP / upload / async wrapper (zero async/await)" },
+        { label: "call", kind: 3, detail: "data, status, error, loading, run, progress, error_data, code = call(url)", documentation: "Reactive external HTTP / upload / async wrapper (zero async/await)" },
         { label: "navigate", kind: 3, detail: "navigate(url, shallow: false)", documentation: "SPA or shallow URL navigation" },
         { label: "Page.title", kind: 2, detail: "Page.title(str)", documentation: "Set SSR + reactive document.title" },
         { label: "Page.head", kind: 2, detail: "Page.head(html)", documentation: "Set SSR + reactive <head> tags" },

@@ -421,7 +421,7 @@ same for the same item, usually its id:
 
 **Why keys matter.** When the list changes, Lyn compares the new list with the old one. With keys, each row keeps
 its own element on the page: a checkbox, the text typed in an input, or keyboard focus stays with the right item
-when items are added, removed or re-ordered. Without keys (or with duplicate keys), rows are matched by position,
+when items are added, removed or re-ordered. A focused input whose row moves keeps the focus and its caret. Without keys (or with duplicate keys), rows are matched by position,
 and typed text can jump to the wrong row. Do not use the array index as a key for lists that change order.
 
 `key` is never written into the HTML.
@@ -830,10 +830,10 @@ What to notice:
 
 `call()` gives you reactive variables for a request: its result, its status, its error and whether it is loading.
 Use it to load data from a URL (your own JSON endpoints or an external API), to call a server function with a
-loading indicator, and to upload files with a progress bar. Destructure it into up to 6 slots:
+loading indicator, and to upload files with a progress bar. Destructure it into up to 8 slots:
 
 ```ruby
-data, status, error, loading, run, progress = call(target, initial: nil, method: "GET", headers: {}, body: nil, lazy: nil)
+data, status, error, loading, run, progress, error_data, code = call(target, initial: nil, method: "GET", headers: {}, body: nil, lazy: nil)
 ```
 
 | Slot | Variable | SSR Initial | Browser Runtime Values |
@@ -844,14 +844,18 @@ data, status, error, loading, run, progress = call(target, initial: nil, method:
 | `3` | `loading` | `false` | `true` while request is in flight |
 | `4` | `run` | no-op | Trigger for handlers (`onClick={run}` or `run.call(payload)`) |
 | `5` | `progress` | `0` | `0`–`100` upload progress via `XMLHttpRequest` for `File`/`Blob`/`FormData` |
+| `6` | `error_data` | `nil` | `nil`, or what a failed response said beyond its message: its `"data"` (a `422`'s `{"errors" => {...}}`), or `{"errors" => ...}` when it has only `"errors"`. `nil` again when the next request starts |
+| `7` | `code` | `0` | The HTTP status of the last response (`200`, `404`, `422`...). `0` before the first answer, while a request is in flight, and after a network error. A lambda that returns anything but a `Response` counts as `200`; a server function that fails gives its status |
 
-You can stop early: `data, status = call(...)` is fine. Name a slot with a leading underscore (`_err`) to skip it.
-`credentials: "include"` is also accepted, for cross-site APIs that need cookies.
+You can stop early: `data, status = call(...)` is fine. Name a slot with a leading underscore (`_err`) to skip it, as
+in `data, status, error, _loading, _run, _progress, error_data = call(...)`. `credentials: "include"` is also
+accepted, for cross-site APIs that need cookies.
 
-`error` holds only the message (`"Validation failed"`). For each field's message (the `data.errors` of a `422`), call
-the server function from an event handler and rescue `Lyn::ValidationError`: `err.data["errors"]` is
-`{"email" => ["is invalid"]}` (see [Errors in the Browser](browser-stdlib.md#errors-in-the-browser)). A URL target
-(`call("/api/...")`) gives no way to reach the body of an error yet.
+`error` holds only the message (`"Validation failed"`). Each field's message (the `data.errors` of a `422`) is in
+`error_data`: `error_data["errors"]` is `{"email" => ["is invalid"]}`, for a URL target as for a server function (see
+[Showing Each Field's Error](#showing-each-fields-error) below). In an event handler you can also call the server
+function yourself and rescue `Lyn::ValidationError` (see
+[Errors in the Browser](browser-stdlib.md#errors-in-the-browser)).
 
 **The target** is either a URL string or a lambda:
 
@@ -921,6 +925,48 @@ The page arrives with only the button (the server does not fetch the quote). Rig
 
 Note `status == "success" ? ... quote["text"] ...`: on the server and before the first answer, `quote` is `nil`, and
 `nil["text"]` would crash the server render. Always check `status` (or `quote`) before reading inside `data`.
+
+### Showing Each Field's Error
+
+An endpoint that checks its input with `validate` answers a `422` with each field's problems
+(`{"ok":false,"error":"Validation failed","data":{"errors":{"email":["must be a valid email"]}}}`, see
+[Endpoints](endpoints.md#built-in-validate)). `error_data` holds its `data`, and `code` the status:
+
+```ruby
+# ui/api/waitlist.lynr
+route "/api/waitlist", methods: ["POST"]
+def join_waitlist(req)
+  clean = validate(req.json || {}, { "email" => "required|email" })
+  { "email" => clean["email"] }
+end
+```
+
+```ruby
+# ui/pages/waitlist.lynr
+def Waitlist
+  email = state("")
+  account, status, error, saving, save, _progress, error_data, code = call("/api/waitlist", method: "POST")
+  field_errors = error_data ? error_data["errors"] : {}
+
+  return (
+    <form onSubmit={->(e) {
+      e.preventDefault()
+      save.call({ "email" => email })
+    }}>
+      <input type="email" value={email} onInput={->(e) { email = e.target.value }} />
+      <p class="field-error">{(field_errors["email"] || []).join(", ")}</p>
+      {status == "error" ? <p class="error">{error} (HTTP {code})</p> : nil}
+      {status == "success" ? <p class="ok">On the list as {account["email"]} (HTTP {code})</p> : nil}
+      <button disabled={saving}>Join</button>
+    </form>
+  )
+end
+```
+
+With `"nope"` the form shows "must be a valid email" under the field and "Validation failed (HTTP 422)"; with a
+valid address, "On the list as ... (HTTP 200)". `error_data` is `nil` again as soon as the next request starts, and
+`code` is `0` until its answer comes. A response that isn't JSON, or whose JSON has neither `"data"` nor `"errors"`,
+leaves `error_data` `nil`; `code` still tells a `404` from a `500` (and is `0` when the network failed).
 
 ### Searching on the Server as You Type
 

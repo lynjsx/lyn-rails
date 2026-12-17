@@ -29,6 +29,13 @@ module Lyn
         :vars, :target_node, :target_code, :options, :is_callback, :line,
         keyword_init: true
       )
+      # The variables `call()` gives, in order (`data, status, error, loading, run, progress, error_data, code = call(...)`)
+      CALL_SLOTS = %i[data status error loading run progress error_data code].freeze
+      # The reactive ones (all but run), with the name call.js gives each (its `vars` keys)
+      CALL_STATE_SLOTS = {
+        data: "data", status: "status", error: "error", loading: "loading", progress: "progress",
+        error_data: "errorData", code: "code"
+      }.freeze
       DerivedVar = Struct.new(:name, :expr_node, :expr_code, :line, keyword_init: true)
       LocalHandler = Struct.new(:name, :lambda_node, :line, keyword_init: true)
       PageBinding = Struct.new(:kind, :expr_node, :expr_code, :line, keyword_init: true)
@@ -491,7 +498,7 @@ module Lyn
         stmts = def_node.body.is_a?(Prism::StatementsNode) ? def_node.body.body : []
 
         stmts.each do |stmt|
-          # 1. `data, status, error, loading, run, progress = call(...)`
+          # 1. `data, status, error, loading, run, progress, error_data, code = call(...)`
           if stmt.is_a?(Prism::MultiWriteNode) && call_invocation?(stmt.value)
             spec = extract_call_spec(stmt)
             call_specs << spec
@@ -614,7 +621,7 @@ module Lyn
       end
 
       def extract_call_spec(multi_write)
-        slots = %i[data status error loading run progress]
+        slots = CALL_SLOTS
         vars = {}
         multi_write.lefts.each_with_index do |target, idx|
           break if idx >= slots.length

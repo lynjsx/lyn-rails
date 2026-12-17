@@ -346,7 +346,9 @@ is shown for unknown URLs. Run `lynr list` to see every route. Details: [Pages, 
   `{done ? ... : nil}`) are computed once more in the browser from the state the server sent, and their text replaces
   the server's where they differ, so a difference between Ruby and the browser (see
   [Where the Browser Differs from Ruby](browser-stdlib.md#where-the-browser-differs-from-ruby)) shows as the page
-  loads. Plain text and attributes keep the server's text until the state changes.
+  loads. A number the server wrote another way (`2.0` for the browser's `2`, or an integer beyond ±(2^53 − 1) that the
+  browser holds rounded) is kept when it is the whole text of its node, until its value changes. Plain text and
+  attributes keep the server's text until the island's state changes.
 
 **Island**
 : An interactive component on a page: one with state, event handlers, `live()`, `call()` and so on. The rest of
