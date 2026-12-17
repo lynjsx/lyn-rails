@@ -968,6 +968,31 @@ class HardeningRound2Test < Minitest::Test
     Lyn::Mail.reset!
   end
 
+  # <object data> is a URL attribute, and a form in html={...} content whose controls are named like DOM properties
+  # doesn't stop the islands of the page. (Pages are always loaded whole here, so nothing is swapped in.)
+  def test_browser_runtime_html_content_leaves_islands_alone
+    assert_equal ' data="about:blank"', Lyn::Runtime::RawHtml.attr("data", "java\tscript:alert(1)")
+    assert_equal ' data="/files/a.pdf"', Lyn::Runtime::RawHtml.attr("data", "/files/a.pdf")
+    skip "node not installed" unless system("node", "-v", out: File::NULL, err: File::NULL)
+
+    File.write(File.join(@dir, "ui/pages/counter.lynr"), <<~'LYNR')
+      def Counter
+        n = state(0)
+        bio = "<form data-pe-id=\"x\" data-pe-comp=\"y\"><input name=\"getAttribute\"><i data-pe-e=\"9\"></i><!--c--></form>" +
+              "<form data-pe-e=\"8\"><input name=\"closest\"></form>"
+        return (<div><section html={bio}></section><button onClick={-> { n += 1 }}>{n}</button></div>)
+      end
+    LYNR
+    res = make_app.handle(req("GET", "/counter"))
+    assert_equal 200, res.status
+    pages = File.join(@dir, "pages.json")
+    File.write(pages, JSON.generate("/counter" => { status: 200, headers: res.headers, body: Array(res.body).join }))
+    out, = Timeout.timeout(30) do
+      Open3.capture2e("node", File.join(__dir__, "js/runtime_hardening.js"), "forms", pages, File.join(__dir__, "../runtime/dist"))
+    end
+    assert_equal "ok", out.strip
+  end
+
   private
 
   def in_processes(count)

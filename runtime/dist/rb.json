@@ -12,6 +12,7 @@
   "hashDelete": "function hashDelete(e,p){php&&php.delKey?php.delKey(e,p):delete e[p]}",
   "hashFilter": "function hashFilter(h,s){const t={};for(const n of hashKeys(h))s(n,h[n])&&hashSet(t,n,h[n]);return t}",
   "rbEqual": "function rbEqual(r,n){if(r===n)return!0;if(Array.isArray(r)){if(!Array.isArray(n)||r.length!==n.length)return!1;for(let t=0;t<r.length;t++)if(!rbEqual(r[t],n[t]))return!1;return!0}if(isPlainHash(r)&&isPlainHash(n)){const t=Object.keys(r);if(t.length!==Object.keys(n).length)return!1;for(const e of t)if(!hasOwn(n,e)||!rbEqual(r[e],n[e]))return!1;return!0}return!1}",
+  "zStore": "function zStore(){const t=global.__lynZ;return t&&Object.getPrototypeOf(t)===Object.prototype||(global.__lynZ={}),global.__lynZ}",
   "lynPermissions": "function lynPermissions(){if(Array.isArray(global.__lyn_permissions))return global.__lyn_permissions;if(global.document&&\"function\"==typeof global.document.querySelector){const r=global.document.querySelector('meta[name=\"lyn-permissions\"]');if(r)try{const e=JSON.parse(r.getAttribute(\"content\")||\"[]\");if(Array.isArray(e))return e}catch(r){}}return[]}"
  },
  "functions": {
@@ -92,8 +93,8 @@
   "range": "range(r,e,n){const o=[],t=n?e-1:e;for(let e=r;e<=t;e++)o.push(e);return o}",
   "format": "format(r,...t){let e=0;return toStr(r).replace(/%%|%(\\.(\\d+))?([dfs])/g,(r,n,o,u)=>{if(\"%%\"===r)return\"%\";const a=t[e++];return\"d\"===u?String(Math.trunc(Number(a)||0)):\"f\"===u?(Number(a)||0).toFixed(o?parseInt(o,10):6):toStr(a)})}",
   "z_index": "z_index:(o,e)=>(({base:0,dropdown:1e3,sticky:1100,overlay:1200,modal:1300,popover:1400,toast:1500,tooltip:1600}[String(o||\"base\")]??0)+(Number(e)||0))",
-  "z_index_next": "z_index_next(n){const l=global.__lynZ||(global.__lynZ={}),_=String(n||\"modal\"),o=(void 0!==l[_]?l[_]:rb.z_index(_,0))+1;return l[_]=o,o}",
-  "z_index_release": "z_index_release(l,n){const a=global.__lynZ||(global.__lynZ={}),_=String(l||\"modal\");return a[_]===n&&(a[_]=Math.max(rb.z_index(_,0),n-1)),null}",
+  "z_index_next": "z_index_next(n){const r=zStore(),e=String(n||\"modal\"),o=(void 0!==r[e]?r[e]:rb.z_index(e,0))+1;return r[e]=o,o}",
+  "z_index_release": "z_index_release(e,r){const n=zStore(),a=String(e||\"modal\");return n[a]===r&&(n[a]=Math.max(rb.z_index(a,0),r-1)),null}",
   "is_allowed": "is_allowed(t){const r=toStr(t).trim().toLowerCase();if(!r)return!1;const e=r.split(/[|,]+/).map(t=>t.trim()).filter(Boolean);if(!e.length)return!1;const i=lynPermissions();for(let t=0;t<e.length;t++){const r=e[t];for(let t=0;t<i.length;t++){const e=toStr(i[t]).trim().toLowerCase();if(e){if(\"*\"===e||e===r)return!0;if(e.endsWith(\".*\")&&r.startsWith(e.slice(0,-1)))return!0;if(e.endsWith(\":*\")&&r.startsWith(e.slice(0,-1)))return!0}}}return!1}"
  },
  "needs": {
@@ -116,6 +117,7 @@
    "isPlainHash",
    "hasOwn"
   ],
+  "zStore": [],
   "lynPermissions": [],
   "at": [
    "hasOwn"
@@ -306,10 +308,12 @@
   ],
   "z_index": [],
   "z_index_next": [
-   "z_index"
+   "z_index",
+   "zStore"
   ],
   "z_index_release": [
-   "z_index"
+   "z_index",
+   "zStore"
   ],
   "is_allowed": [
    "toStr",

@@ -73,6 +73,13 @@
     }
     return false;
   }
+  // Not just any value: an element with id="__lynZ" is window.__lynZ until something is assigned there
+  function zStore() {
+    const z = global.__lynZ;
+    if (!z || Object.getPrototypeOf(z) !== Object.prototype) global.__lynZ = {};
+    return global.__lynZ;
+  }
+
   function lynPermissions() {
     if (Array.isArray(global.__lyn_permissions)) return global.__lyn_permissions;
     if (global.document && typeof global.document.querySelector === 'function') {
@@ -506,7 +513,7 @@
       return b + (Number(offset) || 0);
     },
     z_index_next(layer) {
-      const store = (global.__lynZ || (global.__lynZ = {}));
+      const store = zStore();
       const key = String(layer || 'modal');
       const cur = store[key] !== undefined ? store[key] : rb.z_index(key, 0);
       const next = cur + 1;
@@ -514,7 +521,7 @@
       return next;
     },
     z_index_release(layer, val) {
-      const store = (global.__lynZ || (global.__lynZ = {}));
+      const store = zStore();
       const key = String(layer || 'modal');
       if (store[key] === val) store[key] = Math.max(rb.z_index(key, 0), val - 1);
       return null;

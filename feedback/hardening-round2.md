@@ -40,6 +40,7 @@ tests only keep what already held: `test_h45_documented_guards_still_compile`, `
 | H-52 CI and gem | Actions pinned to tags only; dotfiles under `lib/` or `docs/` would be packaged; a file name could add a workflow command to `lynr check --format github`. | Pinned to commits, `persist-credentials: false`, no dotfiles, escaped annotations. | `test_h52_…` |
 | **H-53 Thread** | `Lyn::Auth.login` in a middleware, page or Rails controller left the user on the server thread: **the next visitor on that thread was signed in as them**. | Each request puts the thread's user back (`http/app.rb`, `rails/controller_concern.rb`). | `test_h53_a_login_…` (2) |
 | H-53 Password change | Console sessions went on for up to 8 hours after a password change. | The session carries a keyed fingerprint of the stored password. | `test_h53_changing_…` |
+| H-48 Browser runtime | A form in `html={...}` content with a control named like a DOM property (`<input name="getAttribute">`) stopped every island of the page. `<object data="javascript:...">` kept its URL. An element with the id `__lynZ` became the store of `z_index`. | Ported from lyn-php (`runtime/*.js`, `raw_html.rb`). Its other fixes there, for pages swapped in while navigating and for clicks inside rows, came along but can't be reached here: pages are always loaded whole, and rows have their own listeners. | `test_browser_runtime_html_content_…` |
 
 Checked and found sound:
 

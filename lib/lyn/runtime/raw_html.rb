@@ -9,7 +9,7 @@ module Lyn
       ].freeze
 
       # Attributes holding a URL, and the schemes they may use (as Lyn PHP's Html::safeUrl and runtime/lyn.js)
-      URL_ATTRS = %w[href xlink:href src action formaction poster cite srcset].freeze
+      URL_ATTRS = %w[href xlink:href src action formaction poster cite srcset data].freeze
       SAFE_SCHEMES = %w[http https mailto tel sms blob].freeze
       # Attributes that load an image, where data:image/... is an image and nothing more. On href, action and the
       # rest a data: URL is a document of its own, so it is refused there.

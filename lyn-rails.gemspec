@@ -19,9 +19,9 @@ Gem::Specification.new do |spec|
   spec.license = "MIT"
   spec.required_ruby_version = ">= 3.3.0"
 
-  spec.metadata["source_code_uri"] = "https://github.com/lyn-framework/lyn-rails"
+  spec.metadata["source_code_uri"] = "https://github.com/lynjsx/lyn-rails"
   spec.metadata["documentation_uri"] = "https://lynjsx.com/rails/docs"
-  spec.metadata["changelog_uri"] = "https://github.com/lyn-framework/lyn-rails/releases"
+  spec.metadata["changelog_uri"] = "https://github.com/lynjsx/lyn-rails/releases"
 
   # No dotfiles: a .env, an editor's swap file or macOS's ._ files next to the sources must not be published
   spec.files = Dir.glob("{exe,lib,runtime/dist,docs}/**/*").select { |f| File.file?(f) } +
