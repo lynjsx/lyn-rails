@@ -2,9 +2,10 @@
 
 // Code that fails, and tag names that would run data as code, on pages Lyn Rails rendered.
 //   node broken_code.js <scenario> <pages.json> <runtime/dist> [eval | element]
-// pages.json: "/" and "/three" (three islands, Alpha, Beta and Gamma, each a counter button), "/three-v2" (the same
-// page after an edit: the islands' buttons say "v2"), "/tags" (an island that uses blocks). Prints "ok", or the failure
-// with exit code 1. Mode "element" runs fetched scripts as a browser does, by adding a <script> (no lyn.evalScript).
+// pages.json: "/app" and "/app/three" (inside the layout ui/pages/app/layout.lynr, which has a Keeper island; the
+// second page has three islands, Alpha, Beta and Gamma, each a counter button), "/app/three-v2" (that page after an
+// edit: the islands' buttons say "v2"), "/tags" (an island that uses blocks). Prints "ok", or the failure with exit
+// code 1. Mode "element" runs fetched scripts as a browser does, by adding a <script> (no lyn.evalScript).
 
 const assert = require('assert');
 const fs = require('fs');
@@ -16,30 +17,25 @@ const [scenario, pagesFile, dist, mode] = process.argv.slice(2);
 const pages = JSON.parse(fs.readFileSync(pagesFile, 'utf8'));
 const runtime = path.join(path.resolve(dist), 'lyn.js');
 
-/**
- * The page with its component script split in three, one per island, as one per component (a debug build): Beta's
- * throws before it registers.
- */
-function splitScripts(page) {
+function componentScript(page) {
   const m = /<script data-lyn-components>([\s\S]*?)<\/script>/.exec(page.body);
   assert.ok(m, 'the page has a component script');
-  const code = m[1];
-  const beta = code.indexOf('__lyn.register("Beta"');
-  const gamma = code.indexOf('__lyn.register("Gamma"');
-  assert.ok(code.indexOf('__lyn.register("Alpha"') >= 0 && beta > 0 && gamma > beta, 'the islands register in order');
-  const scripts = [code.slice(0, beta), 'throw new Error("Beta broke");\n' + code.slice(beta, gamma), code.slice(gamma)]
-    .map((c) => '<script data-lyn-components>' + c + '</script>').join('\n');
-  return { ...page, body: page.body.replace(m[0], () => scripts) };
+  return m;
 }
 
 /**
- * The page with its content in a <lyn-slot>, where navigation swaps pages in. (Lyn Rails doesn't write one yet, so
- * changing page is a full load: see docs/pages.md.)
+ * The page with its component script split in three around Beta's code, as one script per component (a debug
+ * build), and Beta's throwing before its lyn.guard() call.
  */
-function slotted(page) {
-  const body = page.body.replace('<body>\n', '<body>\n<lyn-slot>').replace('\n<script src="/_lyn/assets/lyn.js"', '</lyn-slot>\n<script src="/_lyn/assets/lyn.js"');
-  assert.ok(body.includes('</lyn-slot>'), 'the page has a slot');
-  return { ...page, body };
+function splitScripts(page) {
+  const m = componentScript(page);
+  const code = m[1];
+  const beta = code.indexOf('__lyn.guard("Beta"');
+  const after = code.indexOf('__lyn.guard(', beta + 1);
+  assert.ok(code.indexOf('__lyn.guard("Alpha"') >= 0 && beta > 0 && after > beta, 'each component registers in lyn.guard()');
+  const scripts = [code.slice(0, beta), 'throw new Error("Beta broke");\n' + code.slice(beta, after), code.slice(after)]
+    .map((c) => '<script data-lyn-components>' + c + '</script>').join('\n');
+  return { ...page, body: page.body.replace(m[0], () => scripts) };
 }
 
 /** In "element" mode: an inline script added to the page runs, and an error it throws fires "error" on the window. */
@@ -85,34 +81,56 @@ async function othersWork(b, from, betaHadCode) {
 
 function reported(b, where) {
   const errors = b.errors.filter((e) => e && e.where);
-  assert.deepStrictEqual(errors.map((e) => [e.component, e.where, e.error && e.error.message]), [[null, where, 'Beta broke']], 'reported once');
+  assert.deepStrictEqual(errors.map((e) => [e.component, e.where, e.error && e.error.message]), [['Beta', where, 'Beta broke']], 'reported once');
   assert.deepStrictEqual(b.uncaught, [], 'and not also as uncaught');
 }
 
 const scenarios = {
-  // One component script throws on the page navigated to: the others still run and their islands hydrate
+  // One component script throws on the page navigated to: the others still run and their islands hydrate; the
+  // layout's island keeps its state
   async navigating() {
-    pages['/'] = slotted(pages['/']);
-    pages['/three'] = splitScripts(slotted(pages['/three']));
-    const b = start('/');
-    await window.__lyn.navigate('/three');
+    pages['/app/three'] = splitScripts(pages['/app/three']);
+    const b = start('/app');
+    b.$('button.keeper').click();
+    await settle();
+    await window.__lyn.navigate('/app/three');
     await settle(20);
-    assert.strictEqual(location.pathname, '/three');
+    assert.strictEqual(location.pathname, '/app/three');
     assert.deepStrictEqual(b.fullLoads, [], 'the page is swapped in, not loaded again');
     await othersWork(b, 0);
+    assert.strictEqual(b.$('button.keeper').textContent, '1', "the layout's island kept its state");
+    b.$('button.keeper').click();
+    await settle();
+    assert.strictEqual(b.$('button.keeper').textContent, '2', 'and still works');
     reported(b, 'navigating');
+  },
+
+  // A component whose code throws while it registers, on a first load: only that one is left out, and the report
+  // names it (each component's code runs in lyn.guard())
+  async registering() {
+    const m = componentScript(pages['/app/three']);
+    const broken = m[0].replace('__lyn.register("Beta", ', () => '__lyn.register((() => { throw new Error("Beta broke"); })(), ');
+    assert.notStrictEqual(broken, m[0]);
+    pages['/app/three'] = { ...pages['/app/three'], body: pages['/app/three'].body.replace(m[0], () => broken) };
+    const b = start('/app/three');
+    await settle();
+    await othersWork(b, 0);
+    b.$('button.keeper').click();
+    await settle();
+    assert.strictEqual(b.$('button.keeper').textContent, '1', "the layout's island, after it in the script, works");
+    reported(b, 'registering');
   },
 
   // One component script throws in a hot reload: the others still run, their islands hydrate and keep their state
   async hotReload() {
     pages['/_lyn/hmr'] = [{ code: 'a', css: 'c' }, { code: 'b', css: 'c' }]
       .map((fp) => ({ status: 200, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(fp) }));
-    const b = start('/three');
+    const b = start('/app/three');
     await settle(20); // (its first look at the fingerprint)
     b.$('button.alpha').click();
     await settle();
     assert.strictEqual(b.$('button.alpha').textContent, '1');
-    pages['/three'] = splitScripts(pages['/three-v2']);
+    pages['/app/three'] = splitScripts(pages['/app/three-v2']);
     assert.strictEqual(await window.__lyn.hmrCheck(), 'code');
     await settle(20);
     assert.match(b.$('button.alpha').textContent, /^v2 1$/, 'the new markup, with the state kept');

@@ -249,7 +249,10 @@ module Lyn
         @used_modules["server"] = true if comp.uses_server
         @used_modules["nav"] = true if comp.uses_nav
 
-        "__lyn.register(#{JSON.generate(comp.name)}, { #{def_fields.join(', ')} });"
+        # In lyn.guard(): code that throws while this component registers is reported with its name, and the
+        # components after it in the page's script still register
+        name = JSON.generate(comp.name)
+        "__lyn.guard(#{name}, () => { __lyn.register(#{name}, { #{def_fields.join(', ')} }); });"
       end
 
       def emit_call_spec_js(cs, make_trans)

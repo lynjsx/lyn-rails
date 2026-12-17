@@ -2,8 +2,9 @@
 
 // What navigation swaps in and runs, and what HTML shown with html={...} can reach (hardening round 2).
 //   node runtime_hardening.js <scenario> <pages.json> <runtime/dist>
-// pages.json maps "/counter" (forms), or "/" and "/about" (navigation), to the pages the framework rendered for the
-// app that the calling test describes. Prints "ok", or the failure with exit code 1.
+// pages.json maps "/counter" (forms), or "/" and "/about" (navigation, noLayout), or "/shop", "/shop/item", "/about"
+// and "/shop/item-new" (layouts, version), to the pages the framework rendered for the app that the calling test
+// describes (test/spa_navigation_test.rb). Prints "ok", or the failure with exit code 1.
 
 const assert = require('assert');
 const fs = require('fs');
@@ -69,7 +70,8 @@ const scenarios = {
       .replace('</head>', `<script>${pwn}</script><script src="/plain.js"></script></head>`)
       .replace('</body>', `<script data-lyn-components nonce="guess">${pwn}</script>`
         + '<script data-lyn-components nonce="r4nd0m">global.allowed = true;</script></body>'));
-    pages['/'].body = pages['/'].body.replace('<script data-lyn-runtime', '<script data-lyn-runtime nonce="here"');
+    pages['/'].body = pages['/'].body.replace(/<script ([^>]*)data-lyn-runtime>/, '<script $1data-lyn-runtime nonce="here">');
+    assert.ok(pages['/'].body.includes('nonce="here"'), "this page's runtime has a nonce");
 
     const b = installBrowser(pages, '/');
     b.start(runtime);
@@ -93,6 +95,68 @@ const scenarios = {
     await settle();
     assert.strictEqual(location.pathname, '/about');
     assert.strictEqual(b.fullLoads.length, 0, 'pages without such a policy are swapped in as before');
+  },
+
+  // Between two pages of one layout, only what is inside the layout's slot is swapped in: the layout's island keeps
+  // its element and state. To a page outside it, the whole body's slot is
+  async layouts() {
+    const b = installBrowser(pages, '/shop');
+    b.start(runtime);
+    const cart = b.$('button.cart');
+    cart.click();
+    await settle();
+    await window.__lyn.navigate('/shop/item');
+    await settle(20);
+    assert.strictEqual(location.pathname, '/shop/item');
+    assert.deepStrictEqual(b.fullLoads, [], 'swapped in place, not loaded again');
+    assert.strictEqual(b.$('button.cart'), cart, "the layout's island is the same element");
+    assert.strictEqual(cart.textContent, '1', 'with its state');
+    assert.strictEqual(b.$('h1').textContent, 'Item', 'the new page is shown');
+    b.$('button.counter').click();
+    cart.click();
+    await settle();
+    assert.strictEqual(b.$('button.counter').textContent, '1', "the new page's island works");
+    assert.strictEqual(cart.textContent, '2', "and the layout's");
+    b.$('button.adder').click();
+    await settle();
+
+    await window.__lyn.navigate('/about');
+    await settle(20);
+    assert.strictEqual(location.pathname, '/about');
+    assert.deepStrictEqual(b.fullLoads, [], 'a page outside the layout is swapped in too, as the whole body');
+    assert.strictEqual(b.$('button.cart'), null, 'the layout is gone');
+    assert.strictEqual(b.$('meta[name="lyn-layouts"]').getAttribute('content'), '');
+    b.$('button.counter').click();
+    await settle();
+    assert.strictEqual(b.$('button.counter').textContent, '1', "the page's island works");
+    assert.strictEqual(b.$('p.total').textContent, '1', 'a context() value lives as long as the document');
+    assert.strictEqual(b.errors.length, 0, b.errors.map(String).join());
+  },
+
+  // Pages without a layout: the body's slot is swapped
+  async noLayout() {
+    const b = installBrowser(pages, '/');
+    b.start(runtime);
+    await window.__lyn.navigate('/about');
+    await settle(20);
+    assert.strictEqual(location.pathname, '/about');
+    assert.deepStrictEqual(b.fullLoads, [], 'swapped in place, not loaded again');
+    assert.strictEqual(b.$('h1').textContent, 'About');
+    assert.strictEqual(b.$$('lyn-slot').length, 1);
+    b.$('button.counter').click();
+    await settle();
+    assert.strictEqual(b.$('button.counter').textContent, '1', "the page's island works");
+    assert.strictEqual(b.errors.length, 0, b.errors.map(String).join());
+  },
+
+  // A page with another runtime (a deploy in between) is loaded in full, so its scripts run
+  async version() {
+    pages['/shop/item'] = pages['/shop/item-new'];
+    const b = installBrowser(pages, '/shop');
+    b.start(runtime);
+    await window.__lyn.navigate('/shop/item');
+    await settle(20);
+    assert.deepStrictEqual(b.fullLoads, ['https://app.test/shop/item']);
   },
 };
 

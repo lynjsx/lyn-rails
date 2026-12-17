@@ -201,10 +201,16 @@ module Lyn
                   route.mod.public_send(route.comp_def.name, **kwargs)
                 end
 
-      # Wrap inside nested Layout.lynr components (innermost -> outermost)
-      route.layouts.reverse_each do |layout_mod, layout_name, _def|
-        content = layout_mod.public_send(layout_name, children: content)
+      # Wrap inside nested Layout.lynr components (innermost -> outermost). With SPA navigation, each layout's children
+      # sit in a <lyn-slot> named after that layout, and the whole body in the slot "": nav.js swaps in what is inside
+      # the deepest layout both pages share (or the whole body when they share none), so that layout's islands keep
+      # their state
+      spa = @config.navigation == "spa"
+      keys = route.layouts.map { |_mod, name, comp| layout_key(comp, name) }
+      route.layouts.zip(keys).reverse_each do |(layout_mod, layout_name, _def), key|
+        content = layout_mod.public_send(layout_name, children: spa ? slot(key, content) : content)
       end
+      content = slot("", content) if spa && !document?(content.to_s)
 
       page_snap = Runtime::Page.snapshot
       if page_snap[:redirect]
@@ -220,7 +226,7 @@ module Lyn
         hot: @config.hot_reload && !Lyn::Config.production?
       )
 
-      html = wrap_document(content.to_s, page_snap, scripts, csrf_token: csrf_token)
+      html = wrap_document(content.to_s, page_snap, scripts, csrf_token: csrf_token, layouts: keys)
       { html: html, status: page_snap[:status], islands: islands }
     rescue StandardError => e
       raise SourceMap.remap!(e)
@@ -347,6 +353,7 @@ module Lyn
 
       pages_dir = @config.pages_path
       layouts_by_dir = {}
+      @layout_files = {}.compare_by_identity
 
       # First pass: index components, layouts, endpoints, and server functions
       @compiled_files.each do |file, cf|
@@ -356,6 +363,7 @@ module Lyn
           @components[comp.name] = { mod: mod, name: comp.name, file: file, def: comp }
           if pages_dir && file.start_with?(pages_dir + File::SEPARATOR) && comp.name == "Layout"
             layouts_by_dir[File.dirname(file)] = [mod, comp.name, comp]
+            @layout_files[comp] = file
           end
         end
 
@@ -492,16 +500,42 @@ module Lyn
       kwargs
     end
 
-    def wrap_document(body_html, page_snap, scripts, csrf_token: nil)
+    # A layout's name in <lyn-slot data-pe-slot> and <meta name="lyn-layouts">: its file, relative to the pages
+    # directory and without .lynr, and the component ("layout:Layout", "admin/layout:Layout")
+    def layout_key(comp, name)
+      rel = @layout_files[comp].to_s.delete_prefix(@config.pages_path.to_s + File::SEPARATOR).delete_suffix(".lynr")
+      "#{rel.tr(File::SEPARATOR, '/')}:#{name}"
+    end
+
+    def slot(key, content)
+      Runtime::RawHtml.new(%(<lyn-slot data-pe-slot="#{Runtime::RawHtml.escape(key)}">#{content}</lyn-slot>))
+    end
+
+    def document?(html)
+      html.lstrip.downcase.start_with?("<!doctype", "<html")
+    end
+
+    def wrap_document(body_html, page_snap, scripts, csrf_token: nil, layouts: [])
       # Text with bytes that aren't UTF-8 (a file, a legacy column) is shown with U+FFFD rather than a 500
       body_html = body_html.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD") unless body_html.valid_encoding? && body_html.encoding == Encoding::UTF_8
-      return body_html if body_html.lstrip.downcase.start_with?("<!doctype", "<html")
+      return body_html if document?(body_html)
 
       title = Runtime::RawHtml.escape(page_snap[:title] || "Lyn Rails")
       head_tags = page_snap[:head].join("\n")
       csrf_meta = csrf_token ? %(<meta name="csrf-token" content="#{Runtime::RawHtml.escape(csrf_token)}">) : ""
       rpc_meta = @config.rpc_path != "/_lyn/rpc" ? %(<meta name="lyn-rpc" content="#{Runtime::RawHtml.escape(@config.rpc_path)}">) : ""
-      nav_meta = @config.navigation == "spa" ? '<meta name="lyn-navigation" content="spa">' : ""
+      # SPA navigation swaps the next page in place when it has the same runtime (lyn-version), inside the deepest
+      # layout both pages share (lyn-layouts); a <lyn-slot> takes no box of its own
+      nav_meta = if @config.navigation == "spa"
+                   [
+                     '<meta name="lyn-navigation" content="spa">',
+                     %(<meta name="lyn-layouts" content="#{Runtime::RawHtml.escape(layouts.join(','))}">),
+                     %(<meta name="lyn-version" content="#{Runtime::BrowserRuntime.version}">),
+                     "<style>lyn-slot{display:contents}</style>"
+                   ].join("\n")
+                 else
+                   ""
+                 end
       hmr_meta = (@config.hot_reload && !Lyn::Config.production?) ? '<meta name="lyn-hmr" content="/_lyn/hmr">' : ""
       perms_meta = if defined?(Lyn::Permissions) && Lyn::Permissions.active?
                      perms_json = JSON.generate(Lyn::Permissions.effective_permissions)

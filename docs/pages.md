@@ -528,10 +528,29 @@ browser code.
 - **`"navigation": "mpa"`** (any value other than `"spa"`): links are plain browser links. Static pages with no
   islands ship **0 bytes of JS** (the development server still adds its hot-reload script).
 
-> **In this version, changing page is always a full page load**, in both modes. The SPA runtime is built to swap
-> only the content inside the layout, but the server does not yet mark where that content starts, so the runtime
-> falls back to loading the next page normally. In practice: the whole page re-renders, and the state of every
-> island, including islands in your layout and `context()` values, starts fresh on the next page.
+With `"spa"`, a click on a link to another page fetches that page and swaps in only what is inside the deepest
+layout both pages share: from `/shop` to `/shop/item`, the shop layout stays, and its islands keep their state.
+Between pages that share no layout, the whole body is swapped. `context()` values live as long as the document, so
+they carry over too. The URL, title, scroll position and focus are updated as on a normal load. A page is loaded
+normally instead when it can't be swapped in: another site, a response that isn't a Lyn page, or a page from a server
+running another version of the Lyn runtime (after a deploy), so its new scripts run.
+
+To make this work, each page marks where its parts start:
+
+- the whole body is in `<lyn-slot data-pe-slot="">`, and each layout's `children` in a `<lyn-slot>` named after that
+  layout (`data-pe-slot="shop/layout:Layout"`: its file under `ui/pages`, and the component);
+- `<meta name="lyn-layouts">` lists the page's layouts, outermost first, and `<meta name="lyn-version">` holds a
+  fingerprint of the browser runtime;
+- `<style>lyn-slot{display:contents}</style>` keeps the slots from adding boxes, so the layout looks as before.
+
+With `"mpa"`, none of this is written: the markup is exactly what your components return.
+
+> **Upgrading from v0.4.1 or earlier with `"spa"`:** before, changing page was always a full page load, because
+> pages had no slots. They do now, so CSS selectors and scripts that count on an element being a direct child of
+> `<body>`, or of the element that holds a layout's `children`, no longer match: `body > div` and
+> `document.body.children[0]` now meet the `<lyn-slot>` first, and so does `main > article` when the layout writes
+> `<main>{children}</main>`. Use a class (`.shell`) or a descendant selector (`main article`), or set
+> `"navigation": "mpa"` to keep the old markup and full page loads.
 
 ### Changing page from code: `navigate`
 
@@ -621,8 +640,10 @@ URL and is always `nil`. Route parameters must be required keyword arguments.
 **6. Expecting the server to see the query string.** Page components only get path parameters. Use the path for
 values the server needs.
 
-**7. Expecting state to survive navigation.** Each page change is a full load in this version, so layout islands and
-`context()` reset. Store what must persist on the server (database, session).
+**7. Expecting all state to survive navigation.** With `"spa"`, the islands of a layout both pages share keep their
+state, and `context()` values carry over; the islands of the page itself start again from what the server renders,
+and a full page load (a reload, `data-reload`, a deploy) resets everything. Store what must persist on the server
+(database, session).
 
 **8. Rendering a "not found" message with status 200.** Call `Page.status(404)` when a record is missing, so
 browsers, crawlers and monitoring tools see the right status.

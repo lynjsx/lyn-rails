@@ -164,11 +164,12 @@ end
 Click "Switch to dark mode": both panels turn dark, both say "The current theme is dark.", and the button now says
 "Switch to light mode".
 
-### Context Only Lives on the Current Page
+### Context Lives as Long as the Open Page
 
-In this version, moving to another page is a full page load (see
-[SPA vs MPA Navigation](pages.md#spa-vs-mpa-navigation--shallow-url-updates)), so context values start again from
-their default (or from the server value) on every page. To keep a cart across pages, save it on the server with a
+A context value lives as long as the open document. With `"navigation": "spa"`, moving to another page of your app
+swaps it in place (see [SPA vs MPA Navigation](pages.md#spa-vs-mpa-navigation--shallow-url-updates)), so the values
+carry over to the next page. A full page load (a reload, a link with `data-reload`, `"mpa"`, a deploy) starts them
+again from their default (or from the server value). To keep a cart across those too, save it on the server with a
 server function and set it back with `ContextStore.set` when the next page renders.
 
 ### Keeping a context value on the server
@@ -349,8 +350,8 @@ For a single dialog, see the [modal example](components.md#example-a-modal-dialo
 `context("cart", nil)` in another: whichever island starts first decides the value, and the other renders something
 different on the server. Use one default per key.
 
-**2. Expecting context to survive a page change.** It lives in the open page only. Save it on the server if it must
-persist.
+**2. Expecting context to survive a full page load.** It lives in the open document: SPA navigation keeps it, a
+reload doesn't. Save it on the server if it must persist.
 
 **3. Using context where state is enough.** Context makes every island using that key update on every change. Keep
 values that only one component needs in `state()`.

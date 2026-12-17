@@ -9,8 +9,9 @@ require "timeout"
 require_relative "../lib/lyn_rails"
 
 # The browser runtime on pages Lyn Rails renders, when code fails or data names a tag (test/js/broken_code.js): a
-# component script that throws after navigation or in a hot reload is reported once and the islands of the others
-# still get their code; <script>, <base> and what isn't a tag name are never made from state.
+# component script that throws after navigation or in a hot reload, or a component whose code throws while it
+# registers, is reported once and the islands of the others still get their code; <script>, <base> and what isn't a
+# tag name are never made from state.
 class BrokenCodeTest < Minitest::Test
   ENV_KEYS = %w[LYN_APP_SECRET RACK_ENV RAILS_ENV APP_ENV LYN_ENV].freeze
 
@@ -20,9 +21,19 @@ class BrokenCodeTest < Minitest::Test
     Lyn.reset!
     @dir = Dir.mktmpdir("lyn_broken")
     File.write(File.join(@dir, "lyn.json"), JSON.generate("sources" => ["ui"], "pages" => "ui/pages", "navigation" => "spa"))
-    write("ui/pages/layout.lynr", "def Layout(children:)\n  return (<div><nav>Nav</nav>{children}</div>)\nend\n")
-    write("ui/pages/index.lynr", "def Index\n  return (<main><a href=\"/three\">Three</a></main>)\nend\n")
-    write("ui/pages/three.lynr", "def Three\n  return (<main><Alpha /><Beta /><Gamma /></main>)\nend\n")
+    write("ui/pages/app/layout.lynr", <<~'LYNR')
+      def Layout(children:)
+        return (<div><nav>Nav</nav><Keeper />{children}</div>)
+      end
+    LYNR
+    write("ui/keeper.lynr", <<~'LYNR')
+      def Keeper
+        n = state(0)
+        return (<button class="keeper" onClick={-> { n += 1 }}>{n}</button>)
+      end
+    LYNR
+    write("ui/pages/app/index.lynr", "def Index\n  return (<main><a href=\"/app/three\">Three</a></main>)\nend\n")
+    write("ui/pages/app/three.lynr", "def Three\n  return (<main><Alpha /><Beta /><Gamma /></main>)\nend\n")
     write_islands("")
     write("ui/pages/tags.lynr", <<~'LYNR')
       def Tags
@@ -46,6 +57,10 @@ class BrokenCodeTest < Minitest::Test
     %w[eval element].each { |mode| assert_equal "ok", run_js("hotReload", mode), mode }
   end
 
+  def test_a_component_whose_code_throws_while_it_registers_is_the_only_one_left_out
+    assert_equal "ok", run_js("registering", "eval")
+  end
+
   def test_script_base_and_what_is_not_a_tag_name_are_never_made_from_state
     assert_equal "ok", run_js("tagNames", "eval")
   end
@@ -66,10 +81,10 @@ class BrokenCodeTest < Minitest::Test
   def run_js(scenario, mode)
     skip "node not installed" unless system("node", "-v", out: File::NULL, err: File::NULL)
     app = make_app
-    pages = %w[/ /three /tags].to_h { |path| [path, page(app, path)] }
+    pages = %w[/app /app/three /tags].to_h { |path| [path, page(app, path)] }
     write_islands("v2 ")
-    pages["/three-v2"] = page(app, "/three")
-    assert_includes pages["/three-v2"][:body], ">v2 <", "the edit is rendered"
+    pages["/app/three-v2"] = page(app, "/app/three")
+    assert_includes pages["/app/three-v2"][:body], ">v2 <", "the edit is rendered"
     file = File.join(@dir, "pages.json")
     File.write(file, JSON.generate(pages))
     out, = Timeout.timeout(60) do
