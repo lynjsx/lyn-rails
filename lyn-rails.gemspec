@@ -23,7 +23,8 @@ Gem::Specification.new do |spec|
   spec.metadata["documentation_uri"] = "https://lynjsx.com/rails/docs"
   spec.metadata["changelog_uri"] = "https://github.com/lyn-framework/lyn-rails/releases"
 
-  spec.files = Dir.glob("{exe,lib,runtime/dist,docs}/**/*", File::FNM_DOTMATCH).select { |f| File.file?(f) } +
+  # No dotfiles: a .env, an editor's swap file or macOS's ._ files next to the sources must not be published
+  spec.files = Dir.glob("{exe,lib,runtime/dist,docs}/**/*").select { |f| File.file?(f) } +
                %w[README.md LICENSE lyn-rails.gemspec]
   spec.bindir = "exe"
   spec.executables = ["lynr"]
