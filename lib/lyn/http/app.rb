@@ -367,7 +367,8 @@ module Lyn
             headers: {
               "content-type" => "application/javascript; charset=utf-8",
               "content-length" => content.bytesize.to_s,
-              "cache-control" => "public, max-age=3600"
+              # Kept only under the address of this version: never an older runtime with a newer page
+              "cache-control" => req.query["v"] == Runtime::BrowserRuntime.version ? "public, max-age=31536000, immutable" : "no-cache"
             }
           )
         end

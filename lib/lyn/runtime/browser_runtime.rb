@@ -95,9 +95,11 @@ module Lyn
             end
           end
 
-          parts << %(<script src="#{assets_path}/lyn.js" data-lyn-runtime></script>)
-          parts << %(<script src="#{assets_path}/nav.js" data-lyn-runtime></script>) if spa || used_mods["nav"] || hot
-          parts << %(<script src="#{assets_path}/hmr.js" data-lyn-runtime></script>) if hot
+          # With the version in the address, a browser that kept an older runtime loads this one
+          asset = ->(name) { %(<script src="#{assets_path}/#{name}.js?v=#{version}" data-lyn-runtime></script>) }
+          parts << asset.call("lyn")
+          parts << asset.call("nav") if spa || used_mods["nav"] || hot
+          parts << asset.call("hmr") if hot
 
           inline = []
           INLINE_MODULES.each do |mod|
