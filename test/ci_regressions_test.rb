@@ -353,7 +353,7 @@ class CiRegressionsTest < Minitest::Test
     assert_includes js, "(n += 2)"
     assert_includes js, "} else { 0; }"
     assert_includes js, "if (!__pe.rb.truthy(((n) > (2)))) { 1; } else { 2; }"
-    assert_includes js, 'return ("b");'
+    assert_includes js, 'else { "b"; }'
     perm = Prism.parse("Lyn::Permissions.allowed?('a')").value.statements.body.first
     assert_includes tr.emit_expr(perm), '__pe.rb.is_allowed("a")'
   end

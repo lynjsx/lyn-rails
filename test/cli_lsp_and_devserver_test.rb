@@ -263,9 +263,10 @@ class CliLspAndDevServerTest < Minitest::Test
     rb_js = Lyn::Runtime::BrowserRuntime.rb_bundle_for(cf.used_rb)
 
     # Verify every vnode drag handler takes (s, p, e) so blocks.js call(el, fn, e) passes DragEvent as 3rd arg!
-    assert_includes cf.js_code, '"onDragOver": (s, p, e) =>'
-    assert_includes cf.js_code, '"onDrop": async (s, p, e) =>'
-    assert_includes cf.js_code, '"onDragStart": (s, p, e) =>'
+    # (a Ruby local e is written $e: e alone could be a name the generated code uses)
+    assert_includes cf.js_code, '"onDragOver": (s, p, $e) =>'
+    assert_includes cf.js_code, '"onDrop": async (s, p, $e) =>'
+    assert_includes cf.js_code, '"onDragStart": (s, p, $e) =>'
 
     # Execute actual blocks.js + compiled TaskBoard block["4"] and simulate dragstart -> dragover -> drop!
     script = <<~JS

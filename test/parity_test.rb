@@ -96,7 +96,86 @@ class ParityTest < Minitest::Test
     { code: '[(1..4).map { |i| i * i }, (1...4).map { |i| i }, [1, 2, 3].any? { |x| x > 2 }, [1, 2].all? { |x| x > 1 }, [nil, false].none?]' },
     { code: 'a = [1, 2, 1, 3]; r = a.delete(1); [r, a, a.delete(9)]' },
     { code: 'a = [[1], [2], [1]]; a.delete([1]); a' },
-    { code: 'a = [1, 2, 3]; a[-1] = 9; a' }
+    { code: 'a = [1, 2, 3]; a[-1] = 9; a' },
+    # format rounds as Ruby does (DC-01): half-way cases round to even on the exact binary value
+    { code: '[format("%.2f", 2.675), format("%.0f", 0.5), format("%.1f", 0.25), format("%.0f", 2.5), format("%.0f", 3.5), format("%.2f", -0.0), format("%.2f", 1.005)]' },
+    { code: '[format("%.2f", 1234567.125), format("%.1f", -0.05), format("%.3f", 2.0005), format("%.2f", 0.125), format("%.2f", 0.375), format("%.0f", -0.5), format("%.1f", 0.95)]' },
+    { code: '[format("%05.1f", -2.345), format("%+d", 5), format("% d", 5), format("%x", 255), format("%#o", 8), format("%-5s|", "ab"), format("%5.1s|", "xyz"), format("%08.3f", 3.14159)]' },
+    { code: '[format("%e", 12345.678), format("%.2e", 0.000123456), format("%g", 0.0001234), format("%.3g", 1234567.0), format("%g", 100000.0), format("%g", 1e6), format("%G", 1e-10)]' },
+    { code: '[format("%d", 3.99), format("%d", -3.99), format("%s and %p", "a", nil), format("%<a>s-%<b>05.1f", a: "x", b: 2.25), format("%{a}!", a: 1), format("%c%c", 65, "bc"), format("%b", 10), format("%%")]' },
+    { code: '[format("%x", -255), format("%o", -8), format("%.10f", 0.1), format("%.15g", 0.1), format("%.17g", 0.1), format("%10.4f|", Math::PI)]' },
+    { code: '[1.0 / 3, 2.0 / 3, 1e-5, 123456789.123, 1e15 + 0.5, -1.5e-7].map { |x| format("%.3f|%.6e|%g", x, x, x) }' },
+    { code: '["%.2f" % 2.675, "%05d" % -42, "%-6.2f|" % 3.14159, "%s" % [[1, 2]]]' },
+    { code: 'format("%d %d", 1)' },
+    # each_with_index and with_index (DC-02): with a block it gives the receiver, without one the [x, i] pairs
+    { code: 'r = ["a", "b", "c"]; [r.each_with_index.map { |x, i| "#{i}:#{x}" }, r.map.with_index { |x, i| "#{i}:#{x}" }, r.map.with_index(1) { |x, i| "#{i}.#{x}" }]' },
+    { code: 'r = ["a", "b", "c"]; out = []; back = r.each_with_index { |x, i| out << "#{x}#{i}" }; [back, out]' },
+    { code: 'r = ["a", "b", "c"]; [r.select.with_index { |x, i| i > 0 }, r.reject.with_index { |x, i| i == 1 }, r.each.with_index(1).map { |x, i| x * i }, r.each_with_index.to_a]' },
+    { code: '{ "a" => 1, "b" => 2 }.each_with_index.map { |(k, v), i| "#{k}#{v}#{i}" }' },
+    { code: '[[1, 2], [3, 4]].map { |a, b| a + b }' },
+    { code: '[[1, 2], [3, 4]].map { |pair| pair.length }' },
+    { code: '[[1, [2, 3]]].map { |a, (b, c)| a + b + c }' },
+    { code: '{ "x" => 1, "y" => 2 }.map { |pair| pair.join("=") }' },
+    # gsub and sub replacements (DC-03): \1, \0, \k<name>, a hash, a block
+    { code: '["1234567.5".gsub(/(\d)(?=(\d{3})+\.)/, "\\\\1,"), "abc".gsub(/(\w)(\w)/, "\\\\2\\\\1"), " 42 ".gsub(/(\w)(\w)/, "\\\\2\\\\1")]' },
+    { code: '["john smith".sub(/(?<first>\w+) (?<last>\w+)/, "\\\\k<last> \\\\k<first>"), "cat".sub(/a/, "\\\\0\\\\0"), "cat".gsub(/a/, "[\\\\&]"), "a-b".gsub("-", "\\\\\\\\"), "a.b.c".gsub(".", "-")]' },
+    { code: '["hello".gsub(/l/) { |m| m.upcase }, "hello".gsub(/[el]/, "e" => 3, "l" => "L"), "a1b22".gsub(/\d+/) { |d| (d.to_i * 2).to_s }, "x".sub(/y/, "z"), "aaa".sub("a", "b")]' },
+    { code: '["foo bar".gsub(/o/, "0"), "path/to/file".gsub("/", "::"), "AbC".gsub(/[A-Z]/) { |c| "_" + c.downcase }, "tab\there".gsub(/\s/, "_")]' },
+    # next, break and loops (DC-04)
+    { code: '[1, 2, 3, 4].map { |x| next nil if x.odd?; "<#{x}>" }.join' },
+    { code: '[nil, 0, 1, 2, 3, 4].map { |i| next "skip" if i.nil? || i.odd?; i * 10 }' },
+    { code: '[1, 2, 3, 4, 5].select { |x| next false if x == 3; x.odd? }' },
+    { code: 't = 0; [1, 2, 3, 4, 5].each { |x| next if x == 2; break if x == 4; t += x }; t' },
+    { code: 'i = 0; s = []; while i < 6; i += 1; next if i == 2; break if i == 5; s << i; end; s' },
+    { code: 'n = 10; until n < 3; n -= 4; end; n' },
+    { code: 'out = []; for x in [3, 4] do out << x * 2 end; [out, x]' },
+    { code: 'out = []; 3.times { |i| out << i }; 1.upto(3) { |i| out << i * 10 }; 3.downto(2) { |i| out << -i }; out' },
+    { code: 'h = { "a" => 1, "b" => 2 }; keys = []; h.each { |k, v| keys << "#{k}=#{v}" }; h.each_pair { |k, v| keys << k }; keys' },
+    { code: 'i = 0; loop do i += 1; break if i > 3; end; i' },
+    { code: 'x = 0; x += 1 while x < 5; y = 9; y -= 2 until y < 0; [x, y]' },
+    { code: 'r = []; [1, 2, 3].each_with_index { |v, i| next if i == 1; r << v }; r' },
+    # Multiple assignment, swaps and statement modifiers
+    { code: 'a, b = 1, 2; a, b = b, a; [a, b]' },
+    { code: 'x, *rest = [1, 2, 3]; first, second = "solo"; (p1, p2), c = [1, 2], 3; m, n = nil; [x, rest, first, second, p1, p2, c, m, n]' },
+    { code: 'a = [1, 2, 3]; a[0], a[2] = a[2], a[0]; a' },
+    { code: 'v = 5; label = if v > 3 then "big" else "small" end; other = case v when 1..3 then "low" when 4..6 then "mid" else "high" end; [label, other]' },
+    { code: 'def_val = nil; r = (def_val || "fallback"); s = "x" unless r.empty?; [r, s]' },
+    { code: 'kind = ->(v) { case v when Integer then "int" when Float then "float" when String, Symbol then "str" when Array then "list" when Hash then "hash" when nil then "nil" else "other" end }; [kind.(1), kind.(1.5), kind.("a"), kind.([1]), kind.({ "a" => 1 }), kind.(nil), kind.(true)]' },
+    { code: 'case "hello" when /^h/ then 1 else 2 end' },
+    # Rescue with several clauses, else and ensure
+    { code: 'log = []; r = begin; raise ArgumentError, "bad"; rescue TypeError; "type"; rescue ArgumentError => e; "arg:" + e.message; ensure; log << "done"; end; [r, log]' },
+    { code: 'r = begin; Integer("12x"); rescue ArgumentError; "not a number"; end; [r, Integer("42"), Integer(" 7 "), Float("1.5"), Integer("0x1A"), Integer("1_000")]' },
+    { code: 'r = begin; raise "boom"; rescue => e; e.message; end; r2 = begin; 1; rescue; 2; else; 3; end; [r, r2]' },
+    { code: 'x = (Integer("zz") rescue -1); x' },
+    { code: 'begin; x = nil; x.zork; rescue NoMethodError; "no method"; end' },
+    { code: 'begin; JSON.parse("{bad"); rescue JSON::ParserError; "bad json"; end' },
+    # Locals named like the generated code's own names or JS reserved words
+    { code: 's = 1; p = 2; e = 3; el = 4; new = 5; default = 6; this = 7; var = 8; [s, p, e, el, new, default, this, var].sum' },
+    { code: '[1, 2].map { |s| s * 2 } + [3].map { |p| p + 1 } + [4].map { |function| function }' },
+    # Numbers as Ruby writes them (DC-09)
+    { code: '[1.5.to_s, 0.1 + 0.2, 1e-5.to_s, 1234567.891.to_s, 1234567890123456.7.to_s, 2.5e-5.to_s, -0.0.to_s, 1.0e-100.to_s, (10**20).to_s, (10**25).to_s, -1.5e-300.to_s]' },
+    { code: '["1_000".to_i, " -12".to_i, "1e3".to_i, "0b101".to_i, "ff".to_i(16), "z".to_i(36), "1.e3".to_f, "1_000.5".to_f, "-.5".to_f, "+3".to_i]' },
+    { code: '[[0.1, 0.2, 0.3].sum, [0.1] * 10, ([0.1] * 10).sum, [1e100, 1.0, -1e100].sum, [3, 0.1].sum, [1, 2].sum(0.0)]' },
+    { code: '[[1, 2, 3].inject(:+), [1, 2, 3].reduce(10) { |a, b| a + b }, [2, 3].inject(:*), ["a", "b"].inject(:+), [[1], [2]].sum([])]' },
+    { code: '["#{1.5}", "#{0.1 + 0.2}", "#{1e-7}", "#{-2.5}", "#{12.0 / 5}", "#{[1, "a", nil, 2.5]}", "#{nil}|#{true}"]' },
+    # Strings (DC-10): Ruby's whitespace, code points, sort order
+    { code: '[" x ".strip, "\u0000x\u0000".strip, "\t x \n".strip, " x".lstrip, "x 　".rstrip, "a b".split, "a b\tc\n".split]' },
+    { code: '["\u{1F600}ab".split(""), "héllo".split(""), "a,b".split(/,/), "a1b2c3".split(/\d/), "abc".split("", 2), "a b c".split(" ", -1)]' },
+    { code: '[["b", "a", "é", "B", "\u{1F600}", "～"].sort, ["\u{1F600}", "～"].max, "\u{1F600}" < "～", ["ab", "a", "b"].sort, "abc" <=> "abd", [2, 1] <=> [2, 3]]' },
+    { code: '["\u{1F600}abc"[0], "\u{1F600}abc"[1, 2], "\u{1F600}abc"[-1], "\u{1F600}abc"[1..], "\u{1F600}abc".slice(0, 2), "abc"[5], "\u{1F600}x".index("x"), "\u{1F600}".bytesize]' },
+    { code: '["ab".ljust(5, "*"), "ab".rjust(5), "ab".center(7, "<>"), "\u{1F600}".ljust(3, "."), "x" * 3, [0] * 3, [1, 2] * ","]' },
+    { code: '["a".inspect, "é\n\"\\\\".inspect, nil.inspect, [1, "a", nil].inspect, 1.5.inspect, "\e\u007f".inspect]' },
+    # Interpolating arrays and hashes (DC-11)
+    { code: '["#{[1, [2, nil]]}", "#{[]}", "#{["a"]}", "x#{[1.5]}y"]' },
+    # (Ruby 3.4 writes a hash as {"a" => 1, b: 2}; 3.3 as {"a"=>1, :b=>2}, and the browser as 3.4 does)
+    *(RUBY_VERSION >= "3.4" ? [{ code: '["#{{ "a" => 1, "b" => [nil, "x"] }}", { "k" => { "n" => 1.5 } }.inspect, "#{{}}"]' }] : []),
+    # Lists
+    { code: '[[1, 2, 1].uniq, [[1], [1], [2]].uniq, [1, 2, 3, 4].filter_map { |x| x * 2 if x.even? }, %w[a b a].tally, [3, 1, 2].find_index(1), [1, 2, 3, 1].take_while { |x| x < 3 }, [1, 2, 3, 1].drop_while { |x| x < 3 }]' },
+    { code: '[[1, 2, 3, 4, 5].each_slice(2).to_a, [1, 2, 3].partition(&:odd?), [3, 1, 2].min_by { |x| -x }, [1, 2] <=> [1, 2], [[2, "b"], [1, "a"]].sort, [1, 2, 3].sum { |x| x / 2.0 }]' },
+    { code: 'a = [1, 2]; b = a.dup; b << 3; h = { "k" => 1 }; g = h.dup; g["z"] = 2; [a, b, h, g]' },
+    { code: 'list = []; list << 1 << 2; str = "a".dup; str << "b"; [list, str, list.is_a?(Array), str.is_a?(String), 1.is_a?(Integer), 1.5.is_a?(Integer), nil.is_a?(NilClass)]' },
+    { code: 'x = nil; [x&.length, "ab"&.length, [1, 2].map(&:to_s), [["a", 2]].to_h, { "a" => 1 }.to_a, { "a" => 1 }.any? { |k, v| v > 0 }]' },
+    { code: 'h = {}; h["a"] ||= []; h["a"] << 1; h["n"] = 0; h["n"] += 5; [h]' }
   ].freeze
 
   # What JS can't tell apart: a key is a string in the browser (as JSON makes it), so a Ruby hash's integer, symbol
@@ -117,7 +196,13 @@ class ParityTest < Minitest::Test
     { code: '"#{2.0}"', browser: "2" },
     { code: '[3, "a"].sort', browser: [3, "a"] },
     { code: '"a" < 1', browser: false },
-    { code: 'nil > 0', browser: false }
+    { code: 'nil > 0', browser: false },
+    # A whole-number Float reaches the browser as the same number as the Integer (JSON has one kind of number)
+    { code: '[1e15.to_s, 100.0.to_s, "#{1e20}", 1e100.to_s]', browser: ["1000000000000000", "100", "100000000000000000000", "1" + "0" * 100] },
+    { code: '[1, 1.0, 2].uniq', browser: [1, 2] },
+    # A symbol is a string in the browser; the Ruby helpers treat nil as empty
+    { code: '[:s].inspect', browser: '["s"]' },
+    { code: 'nil.upcase', browser: "" }
   ].freeze
 
   def setup
@@ -225,8 +310,8 @@ class ParityTest < Minitest::Test
   def run_in_node(cases)
     used = {}
     fns = cases.map do |c|
-      tr = Lyn::Compiler::RbToJs.new(locals: { "input" => true })
-      body = tr.emit_statements(Prism.parse(c[:code]).value.statements.body, return_last: true)
+      tr = Lyn::Compiler::RbToJs.new
+      body = tr.emit_function_body(Prism.parse(c[:code]).value.statements.body, params: ["input"])
       tr.used_rb.each_key { |k| used[k] = true }
       "function (input) { #{body} }"
     end
