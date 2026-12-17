@@ -248,7 +248,20 @@ module Lyn
         Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: e.status, headers: headers)
       rescue StandardError => e
         internal_error(e, req)
+      rescue SystemStackError, NoMemoryError, ScriptError, SecurityError, SignalException, SystemExit => e
+        # Not StandardErrors, so `rescue => e` lets them through: a too-deep recursion (SystemStackError) or a
+        # `raise Interrupt` in app code ended the request's thread, and the client got no answer at all. They fail
+        # this one request instead. (A real Ctrl-C goes to the main thread, not to the ones serving requests.)
+        internal_error(e, req)
       end
+
+      ERROR_PAGE_HTML = <<~HTML
+        <!DOCTYPE html>
+        <html lang="en">
+        <head><meta charset="utf-8"><title>500 Internal Server Error</title></head>
+        <body><h1>500 Internal Server Error</h1><p>Something went wrong on our side. Please try again later.</p></body>
+        </html>
+      HTML
 
       def internal_error(err, req)
         cfg = @project.config
@@ -258,7 +271,11 @@ module Lyn
         rescue StandardError
           nil
         end
-        return Response.json({ "ok" => false, "error" => "Internal Server Error" }, status: 500) unless cfg.debug?
+        unless cfg.debug?
+          # A page answers a page, also when it fails: a visitor saw {"ok":false,...} before
+          return Response.html(ERROR_PAGE_HTML, status: 500, headers: { "cache-control" => "no-store" }) if req.env["lyn.page"]
+          return Response.json({ "ok" => false, "error" => "Internal Server Error" }, status: 500)
+        end
 
         # Dev mode: where it happened, as "ui/pages/index.lynr:12" (paths relative to the project)
         root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
@@ -270,6 +287,7 @@ module Lyn
       def wants_html_error?(err, req)
         cfg = @project.config
         return false if req.path == cfg.rpc_path || req.path == cfg.live_path
+        return true if req.env["lyn.page"]
         accept = req.header("accept").to_s.downcase
         return true if accept.include?("text/html") || req.header("x-lyn-navigate") == "1"
         return false if accept.include?("application/json") || req.content_type.downcase.include?("json")
@@ -476,7 +494,7 @@ module Lyn
 
           stream_enum = Enumerator.new do |yielder|
             initial["events"].each do |ev|
-              yielder << "id: #{ev['id']}\ndata: #{JSON.generate(ev)}\n\n"
+              yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
             end
             q = ::Thread::Queue.new
             Runtime::LiveHub.register_sse_queue(q)
@@ -489,7 +507,7 @@ module Lyn
                   break if ev.nil?
                   if allowed_set[ev.channel]
                     data = { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts }
-                    yielder << "id: #{ev.id}\ndata: #{JSON.generate(data)}\n\n"
+                    yielder << "id: #{ev.id}\ndata: #{Response.generate_json(data)}\n\n"
                   end
                 rescue ThreadError
                   break if q.closed?
@@ -622,6 +640,7 @@ module Lyn
       end
 
       def handle_page(route, path_params, req)
+        req.env["lyn.page"] = true # an error while rendering it answers an HTML page (see internal_error)
         user = resolve_user(req)
         Lyn::Auth.with_user(user) do
           # The page's own guards and those of the layouts around it: `auth` above a Layout protects its pages

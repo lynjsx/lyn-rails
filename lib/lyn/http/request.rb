@@ -181,30 +181,34 @@ module Lyn
         end
       end
 
+      # The query string as a hash of strings. A key given more than once keeps its last value (?a=1&a=2 is
+      # {"a" => "2"}), and brackets are part of the name (?tag[]=x is {"tag[]" => "x"}): query_all has every value.
       def query
-        @query ||= begin
-          out = {}
-          URI.decode_www_form(@query_string).each { |k, v| out[k] = v } unless @query_string.empty?
-          out
-        rescue ArgumentError
-          {}
-        end
+        @query ||= query_pairs.each_with_object({}) { |(k, v), out| out[k] = v }
       end
 
-      # JSON nested deeper than this is refused (parsed as nil): deep nesting costs stack and time, and no form
-      # or RPC call needs it
+      # Every value of each query key, in order: ?a=1&a=2&tag[]=x is {"a" => ["1", "2"], "tag[]" => ["x"]}
+      def query_all
+        @query_all ||= query_pairs.each_with_object({}) { |(k, v), out| (out[k] ||= []) << v }
+      end
+
+      # JSON nested deeper than this is refused (a 400): deep nesting costs stack and time, and no form or RPC call
+      # needs it
       MAX_JSON_DEPTH = 64
       # A multipart body with more parts than this is refused (413): each part costs a hash entry and a string
       MAX_MULTIPART_PARTS = 256
 
+      # The parsed JSON body; nil when the body is empty. A body that isn't JSON raises Lyn::RpcError with status 400
+      # (the response is {"ok": false, "error": "Invalid JSON body: ..."}), as does JSON nested deeper than
+      # MAX_JSON_DEPTH, a number that isn't finite (1e400) or has more than MAX_NUMBER_DIGITS digits, and bytes that
+      # aren't UTF-8. Before, all of these were nil, which looked exactly like an empty body.
       def json
-        return @json if defined?(@json)
-        @json = parse_json_body
-      rescue JSON::ParserError, JSON::NestingError, EncodingError
-        @json = nil
+        @json = parse_json_body unless defined?(@json)
+        raise Lyn::RpcError.new(@json_error, 400) if @json_error
+        @json
       end
 
-      # A number with more digits than this is refused (the body parses as nil). Turning digits into an Integer
+      # A number with more digits than this is refused (a 400). Turning digits into an Integer
       # takes time that grows with the square of their count, with Ruby's global lock held: a 1 MB number stopped
       # the whole process for seconds. The largest Float has 309 digits.
       MAX_NUMBER_DIGITS = 400
@@ -261,18 +265,63 @@ module Lyn
         value
       end
 
+      def query_pairs
+        @query_pairs ||= @query_string.empty? ? [] : URI.decode_www_form(@query_string)
+      rescue ArgumentError
+        @query_pairs = []
+      end
+
       def parse_json_body
-        return nil if @raw_body.empty?
+        @json_error = nil
+        return nil if @raw_body.strip.empty?
         text = @raw_body.dup.force_encoding(Encoding::UTF_8)
-        return nil unless text.valid_encoding?
+        return json_error("the body isn't UTF-8") unless text.valid_encoding?
         if text.match?(LONG_NUMBER)
           # Long digit runs are fine inside strings; outside them they are numbers
-          return nil if text.gsub(/"(?:[^"\\]|\\.)*"/m, '""').match?(LONG_NUMBER)
+          if text.gsub(/"(?:[^"\\]|\\.)*"/m, '""').match?(LONG_NUMBER)
+            return json_error("a number has more than #{MAX_NUMBER_DIGITS} digits")
+          end
         end
-        data = JSON.parse(text, max_nesting: MAX_JSON_DEPTH)
+        # (JSON's own max_nesting counts differently from one version to the next: it bounds the work, and the depth
+        # is checked here)
+        data = JSON.parse(lone_surrogates_replaced(text), max_nesting: MAX_JSON_DEPTH + 2)
+        return json_error("nested deeper than #{MAX_JSON_DEPTH} levels") if too_deep?(data, MAX_JSON_DEPTH)
         # 1e999 is valid JSON but no finite number: as Infinity it passes comparisons and can't be sent back
-        return nil if text.match?(/\d[eE]\+?\d{3}|(?<!\d)\d{200}/) && !finite_numbers?(data)
+        if text.match?(/\d[eE]\+?\d{3}|(?<!\d)\d{200}/) && !finite_numbers?(data)
+          return json_error("a number is too large for a Float")
+        end
         data
+      rescue JSON::NestingError
+        json_error("nested deeper than #{MAX_JSON_DEPTH} levels")
+      rescue JSON::ParserError, EncodingError => e
+        json_error(e.message.to_s.split(" at line").first.to_s[0, 80])
+      end
+
+      def json_error(why)
+        @json_error = "Invalid JSON body: #{why}"
+        nil
+      end
+
+      # "\ud800" alone (half of a UTF-16 pair: JavaScript strings can hold one) is U+FFFD, as browsers do when they
+      # write such a string out. Ruby's JSON refuses it (or, in older versions, makes a string that isn't UTF-8).
+      def lone_surrogates_replaced(text)
+        return text unless text.match?(/\\u[dD][89a-fA-F]/)
+        text.gsub(/\\(?:u[dD][89abAB]\h{2}(?:\\u[dD][c-fC-F]\h{2})?|u[dD][c-fC-F]\h{2}|.)/m) do |esc|
+          if esc.length == 6 && esc.match?(/\A\\u[dD][89a-fA-F]/)
+            "\\ufffd"
+          else
+            esc
+          end
+        end
+      end
+
+      # Whether arrays and hashes nest more than `left` levels deep in value
+      def too_deep?(value, left)
+        case value
+        when Array then left.zero? || value.any? { |v| too_deep?(v, left - 1) }
+        when Hash then left.zero? || value.each_value.any? { |v| too_deep?(v, left - 1) }
+        else false
+        end
       end
 
       def finite_numbers?(value)
