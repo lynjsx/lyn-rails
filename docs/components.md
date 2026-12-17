@@ -269,8 +269,120 @@ prints money the same way on the server and in the browser: the browser rounds a
 `format("%.2f", 2.675)` is `"2.68"` in both (see
 [where the browser differs from Ruby](browser-stdlib.md#where-the-browser-differs-from-ruby)).
 
-A derived local must be a single `name = expression` line. A value built up with `if` statements or several
-assignments is only computed on the server, and the browser cannot see it.
+A derived local can also get its value from `if` statements, or from several assignments one after the other: see
+[Conditions: `if`](#conditions-if) below.
+
+---
+
+## Conditions: `if`
+
+An `if` that reads state works the way it reads. Values assigned in its branches update in the browser, and so does
+the markup the component returns from them:
+
+```ruby
+# ui/pages/inbox.lynr
+def Inbox
+  messages = state([
+    { "id" => 1, "subject" => "Lunch?", "body" => "Noon at the corner place." },
+    { "id" => 2, "subject" => "Invoice", "body" => "Attached, thanks." }
+  ])
+  open = state(nil)
+
+  label = "No messages"
+  if messages.length > 9
+    label = "Lots of messages"
+  elsif !messages.empty?
+    label = "#{messages.length} messages"
+  end
+
+  if open
+    return (
+      <article>
+        <button onClick={-> { open = nil }}>Back</button>
+        <p>{open["body"]}</p>
+      </article>
+    )
+  end
+
+  return (
+    <section>
+      <h2>{label}</h2>
+      <ul>{messages.map { |m| <li key={m["id"]} onClick={-> { open = m }}>{m["subject"]}</li> }}</ul>
+      <button onClick={-> { messages = messages.drop(1) }}>Delete the first</button>
+    </section>
+  )
+end
+```
+
+On `/inbox`, click "Lunch?" and its text replaces the list; "Back" brings the list back. Click "Delete the first" and
+the heading changes from "2 messages" to "1 messages", then to "No messages".
+
+The browser turns the branches into `?:`: `label` is recomputed from them, and when `open` changes, it renders the
+markup of the return that now applies. All of Ruby's forms work:
+
+- `if` / `elsif` / `else`, `unless`, `case` / `when`, and `cond ? a : b`;
+- after the statement: `label = "some" if n > 0`, `return <p>Empty</p> if items.empty?`, `return nil unless open`;
+- a last `if`, `unless` or `case` whose branches are markup, without `return`;
+- `label ||= "none"` and `label += "!"`, and markup kept in a local (`panel = <div>...</div>`).
+
+`Page.title`, `Page.head` and `Page.redirect` follow the same paths: after `return <Login /> unless user`, a title
+applies only to who gets that far, and after `return ... if open`, only while `open` is false. A `Page.title` without
+an `else` gives the page its earlier title back.
+
+### Branches for Some Visitors Only
+
+The server decides a condition that reads no state. The browser gets the answer, and the page carries nothing that
+only the other branch reads:
+
+```ruby
+# ui/components/salaries.lynr
+def Salaries(is_admin: false, rows: [])
+  open = state(false)
+  return <p onClick={-> { open = !open }}>{open ? "Ask your manager for access." : "Not for you"}</p> unless is_admin
+
+  if open
+    return <ul>{rows.map { |r| <li key={r["name"]}>{r["name"]}: {r["salary"]}</li> }}</ul>
+  end
+  return <button onClick={-> { open = true }}>Show salaries</button>
+end
+```
+
+A visitor who isn't an admin gets no `rows`. The same goes for values assigned in branches
+(`if is_admin then label = secret end`), for the part of a condition that reads no state (`if open and is_admin`, in
+either order), for conditions inside markup (`{open && is_admin ? <p>{secret}</p> : nil}`) and for what only an element
+with a `permission="..."` the visitor doesn't have reads. Such a condition can use anything Ruby can, as it never runs
+in the browser.
+
+Four things it doesn't cover:
+
+- The code of every branch, with the text written in it, is in the page's JavaScript. A secret doesn't belong there as
+  a literal: keep it in data.
+- In the code of an event handler the browser decides, so the page gets every value the handler reads, when the
+  element with the handler is shown.
+- A condition is split at `and`, `or` and `not`, also when a local holds it (`show = open && is_admin`). In a helper
+  method (`if visible?(open, is_admin)`) it is one condition that reads state, so the browser decides.
+- The value of a `context()` is always sent, since every component on the page may read it.
+
+The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even when
+the page doesn't show that branch yet, so keep conditions free of side effects.
+
+### What Can't Be Followed
+
+A few things keep a value from being recomputed, and `lynr check` reports each of them, at its line, with what to do:
+
+- Changing a local in a loop, a block or `begin`/`rescue`, or in place (`rows << row`), when browser code reads it and
+  state decides it. Give it its value with `=` instead: `total = items.sum { |i| i["price"] }`.
+- A `return`, or a `Page.title`, inside a loop, a block, `case`/`in` or `begin`/`rescue` that depends on state. Choose
+  what to return with `if` or `case`/`when`.
+- `state()`, `context()`, `live()` or `call()` inside an `if`, or after a return that depends on state. Declare them
+  first.
+- In markup a state-dependent `return` (or a local assigned in an `if`) gives the browser: a component tag, or
+  `children`. Write the markup inline, or keep the component on the page in an element with `hidden={...}`.
+- There too: a plain local whose value the browser can't compute, such as `stock = load_stock()`. Make it `state(...)`
+  or a prop.
+
+A prop that such code needs must be plain data (strings, numbers, lists, hashes). An object, such as a database record,
+raises an error that names it when the page is rendered.
 
 ---
 
@@ -405,6 +517,8 @@ Show or hide markup with a ternary that returns `nil` for "nothing":
 ```ruby
 {if open then <p>Open</p> else <p>Closed</p> end}
 ```
+
+To choose between larger pieces of markup, use an `if` before the `return`: see [Conditions: `if`](#conditions-if).
 
 All of them update in the browser when the state they read changes. See the [tabs](#example-tabs) example for `case`.
 
@@ -1277,6 +1391,8 @@ Every declared permission key is automatically discovered and surfaced inside `/
 | The component body (`count = state(0)`, `Time.now`, database calls) | yes, once per page load | no |
 | `{expression}` that reads state, derived locals, or props | yes | yes, again after every change |
 | `{expression}` that reads no state | yes | no (the HTML stays as rendered) |
+| `if`, `unless` and `case` on state, with the values, markup and `Page.*` in them | yes | yes, again after every change |
+| A condition, or a part of one, that reads no state | yes, once per page load | no: the page gets the answer, and not what only the other branch needs |
 | Event handler lambdas (`onClick={-> { ... }}`) | never | yes |
 | A lowercase method called in a handler, a `call()` lambda or `live()` | yes, as a server function | no: the browser asks the server |
 | A *pure* lowercase method used in reactive markup | yes | yes, compiled to JavaScript |
@@ -1290,7 +1406,7 @@ Use `lynr compile ui/pages/todos.lynr` to see the exact Ruby and JavaScript Lyn 
 
 **1. Using a plain local variable or a constant in reactive markup.**
 Only state, props and derived locals reach the browser. A plain local or a constant that is read by markup that
-updates in the browser is missing there, so it is a compile error (`columns isn't available in the browser: ...`,
+updates in the browser is missing there (an `if` that reads no state makes no difference), so it is a compile error (`columns isn't available in the browser: ...`,
 with the file and line), from `lynr check`, `lynr compile` and `lynr serve`.
 
 ```ruby
