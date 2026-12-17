@@ -766,9 +766,11 @@ the window length in seconds, and the `Retry-After` header says the same.
 How the counting works, and what that means for you:
 
 - **Per method name and client IP.** Each IP has its own count for each guarded method.
-- **In memory, per process.** Counts reset when the server restarts, and each process or server keeps its own.
-  If you run 4 processes, a client can make up to 4 x `max` calls. For a hard global limit, count in a shared
-  store yourself.
+- **In memory, per process, unless the cache is shared.** With the default memory cache, counts reset when the server
+  restarts, and each process keeps its own: with 4 processes, a client can make up to 4 x `max` calls. With a
+  [`FileStore` or `RedisStore`](cache.md#choosing-a-cache-driver), calls are also counted there, in fixed windows of
+  `per` seconds, and the limit holds across all processes.
+- **IPv6 clients count by network.** A subscriber gets a whole `/64`, so its addresses share one count.
 - **The client IP behind a proxy.** `X-Forwarded-For` is believed only from `config.trusted_proxies` (loopback
   and private networks by default), so a client can't reset its count by sending a fake header. If your load
   balancer connects from a public address, add its range to `trusted_proxies`, or every user will share the load

@@ -66,7 +66,7 @@ It writes `lyn.json`, `public/style.css`, and three pages: `ui/pages/layout.lynr
 `ui/pages/index.lynr` (a counter and a button that calls a Ruby method on the server) and `ui/pages/about.lynr` (a
 static page). It does not create `.env`, `.gitignore` or `bootstrap.rb`.
 
-> **Careful**: if the folder already contains files with those names, `lynr new` overwrites them without asking.
+> If the folder already contains files with those names, `lynr new` keeps them and says so.
 > Run it on a new folder.
 
 `lynr new` without a folder name prints `Usage: lynr new <directory>` and exits with status 1.

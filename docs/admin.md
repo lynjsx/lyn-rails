@@ -278,22 +278,37 @@ Override any parameter with `fields: { param: { ... } }` supporting `type`, `lab
 
 ### CSV Import Pairing
 
-When a `Lyn::Admin::TABLE` and a `Lyn::Admin::IMPORT` share the same `group`, the table toolbar automatically adds an **Import CSV** button beside **Export CSV**. Setting `columns: %w[title priority column]` on `Lyn::Admin::IMPORT` generates a **Download Template CSV** button with those headers.
+When a `Lyn::Admin::TABLE` and a `Lyn::Admin::IMPORT` share the same `group`, the table toolbar automatically adds an **Import CSV** button beside **Export CSV**. Exported cells that a spreadsheet would run as a formula (they start with `=`, `+`, `-` or `@` and aren't plain numbers) get a leading `'`. Setting `columns: %w[title priority column]` on `Lyn::Admin::IMPORT` generates a **Download Template CSV** button with those headers.
 
 ---
 
 ## 7. Built-in Login, Localhost Picker & Production Security
 
-`/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with per-IP brute-force rate limiting (`10` attempts / `60s`), signed HttpOnly session cookies, and a Sign Out button in the topbar.
+`/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with brute-force rate limiting, signed HttpOnly session cookies, and a Sign Out button in the topbar.
+
+Login attempts are limited per address (`10` / `60s`; an IPv6 address counts as its `/64` network) and per account (`30` / `300s`, from any address). With a [cache store shared between processes](cache.md#choosing-a-cache-driver) both limits hold across all of them.
+
+Changing an account's password (or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH`) ends the console sessions made with the old one. This doesn't apply to accounts checked by your own `authenticate:`, whose passwords Lyn can't see.
 
 Credentials are verified automatically in this priority order:
 1. **Custom verifier**: `app.admin(authenticate: ->(login, password, req) { ... })`
 2. **Environment credentials**: `LYN_ADMIN_PASSWORD_HASH` (or `LYN_ADMIN_PASSWORD`) + optional `LYN_ADMIN_EMAIL` / `LYN_ADMIN_USER` (defaults to `"admin"`)
 3. **Database `users` table / `Lyn::Auth.users_provider`**: verifies email/username against `Lyn::Auth.table_name` and `Lyn::Auth.password_column` with constant-time dummy-hash PBKDF2 protection
 
+### Who May Enter
+
+Being signed in to your app is not enough. Who may enter depends on the options:
+
+| Configured | Who gets in |
+| --- | --- |
+| `ability: "x"` | Users for whom `Lyn::Auth.can?("x")` is true |
+| `guard:` | Requests your callback returns true for |
+| `authenticate:` | Whoever it accepts |
+| None of these | Administrators: the `LYN_ADMIN_PASSWORD` login, users whose `role` / `roles` include `admin`, `super`, `superadmin`, `super_admin` or `owner`, and users for whom `Lyn::Auth.can?("admin")` is true. Anyone else gets `403` |
+
 ### Localhost Quick Admin Sign-In (Development Only)
 
-When running on localhost (`127.0.0.1` / `::1`) in development (`!Lyn::Auth.production?`), the login screen automatically displays a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `["admin", "super", "superadmin", "super_admin", "owner"]` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Non-admin accounts are excluded and refused with HTTP `403`, and the endpoint is **strictly disabled in production**.
+When running on localhost (`127.0.0.1` / `::1`) in development (`!Lyn::Auth.production?`), the login screen automatically displays a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `["admin", "super", "superadmin", "super_admin", "owner"]` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Non-admin accounts are excluded and refused with HTTP `403`, and the endpoint is **strictly disabled in production**. The address bar must show a local name too (`localhost`, `*.localhost`, an IP address, or one in `allowed_hosts`): a website whose domain resolves to `127.0.0.1` is refused.
 
 ### Production Configuration (Fail-Closed)
 
@@ -336,6 +351,12 @@ Security guarantees enforced on every request:
 ## 8. Granular RBAC — Permission Objects, Roles & User Groups
 
 Lyn Admin includes a built-in **Access Control** tab (`/_lyn/admin#rbac/roles`) where administrators create **Roles**, assign granular **Permission Objects** via categorized checkboxes (or wildcards like `*` and `tasks.*`), create **User Groups**, assign Roles to User Groups, manage group members, and inspect any user's effective permissions live.
+
+The tab and its API (`/_lyn/admin/api/rbac*`) have their own check, on top of the console's:
+
+- **Administrators** (see [Who May Enter](#who-may-enter)), and requests your `guard:`, or an `authenticate:` without `ability:`, let in, may change everything.
+- **Someone with the `admin.rbac` permission** may manage roles and groups within their own permissions: they can't grant a permission they don't hold, nor change, assign or delete a role or group that holds one.
+- **Anyone else** who may enter the console (through `ability:`) gets `403` there.
 
 ### 4 Ways Developers Define & Check Permission Objects
 
