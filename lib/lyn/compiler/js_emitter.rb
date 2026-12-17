@@ -32,20 +32,14 @@ module Lyn
 
         parts = []
 
-        # Emit pure Ruby helpers compiled to JS (__pe.fn.<name>)
-        if @island_plans.any?
-          @analysis.functions.each do |fn|
-            next unless fn.can_run_in_browser && !fn.called_from_handlers
-            parts << emit_browser_helper(fn, browser_fns)
-          end
-        end
-
         @island_plans.each do |comp_name, plan|
           @current_props = (@client_props[comp_name] ||= {})
           js = emit_island(plan, server_fns, browser_fns, component_names)
           @component_js[comp_name] = js
           parts << js
         end
+        @current_props = nil
+        parts = emit_used_helpers(parts, browser_fns) + parts
 
         EmitResult.new(
           js_code: parts.join("\n"),
@@ -57,6 +51,22 @@ module Lyn
       end
 
       private
+
+      # The pure Ruby helpers the components' browser code calls, compiled to JS (__pe.fn.<name>), with the ones those
+      # call in turn. The rest stay on the server: a helper only server code uses (how a price or a signature is made,
+      # with a key in it) was sent to every visitor before, for being simple enough to run in a browser.
+      def emit_used_helpers(scripts, browser_fns)
+        by_name = @analysis.functions.select { |fn| browser_fns[fn.name] }.to_h { |fn| [fn.name, fn] }
+        emitted = {}
+        queue = scripts.dup
+        while (js = queue.shift)
+          js.scan(/__pe\.fn\.([A-Za-z_][A-Za-z0-9_]*)/) do |(name)|
+            next if emitted.key?(name) || !by_name.key?(name)
+            queue << (emitted[name] = emit_browser_helper(by_name[name], browser_fns))
+          end
+        end
+        by_name.keys.filter_map { |name| emitted[name] }
+      end
 
       def emit_browser_helper(fn, browser_fns)
         params = fn.params.map(&:name)

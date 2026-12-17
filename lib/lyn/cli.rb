@@ -75,7 +75,7 @@ module Lyn
       FileUtils.mkdir_p(File.join(target, "ui/pages"))
       FileUtils.mkdir_p(File.join(target, "public"))
 
-      File.write(File.join(target, "lyn.json"), JSON.pretty_generate(
+      write_new(File.join(target, "lyn.json"), JSON.pretty_generate(
         sources: ["ui"],
         pages: "ui/pages",
         cache: ".lyn-cache",
@@ -83,7 +83,7 @@ module Lyn
         public: "public"
       ) + "\n")
 
-      File.write(File.join(target, "public/style.css"), <<~CSS)
+      write_new(File.join(target, "public/style.css"), <<~CSS)
         body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }
         header { background: #1e293b; border-bottom: 1px solid #334155; padding: 14px 24px; display: flex; gap: 16px; align-items: center; }
         header a { color: #93c5fd; text-decoration: none; font-weight: 600; }
@@ -93,7 +93,7 @@ module Lyn
         input { background: #0f172a; border: 1px solid #475569; color: #f8fafc; padding: 8px 12px; border-radius: 6px; }
       CSS
 
-      File.write(File.join(target, "ui/pages/layout.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/layout.lynr"), <<~'LYNR')
         def Layout(children:)
           Page.head('<link rel="stylesheet" href="/style.css">')
           return (
@@ -109,7 +109,7 @@ module Lyn
         end
       LYNR
 
-      File.write(File.join(target, "ui/pages/index.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/index.lynr"), <<~'LYNR')
         def greet_server(name)
           clean = name.to_s.strip
           clean = "Rubyist" if clean.empty?
@@ -138,7 +138,7 @@ module Lyn
         end
       LYNR
 
-      File.write(File.join(target, "ui/pages/about.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/about.lynr"), <<~'LYNR')
         def About
           Page.title("About — lyn-rails")
           return (
@@ -153,6 +153,14 @@ module Lyn
       puts "Created lyn-rails app in #{target}"
       puts "Run: lynr serve #{dir}"
       0
+    end
+
+    # Writes a file of the new project, unless there is one already: `lynr new .` in an existing app must not replace
+    # its pages with the sample ones
+    def write_new(path, content)
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(content) }
+    rescue Errno::EEXIST
+      warn "Kept the existing #{path}"
     end
 
     def cmd_serve
@@ -235,7 +243,7 @@ module Lyn
       if fmt == "json"
         puts JSON.generate(ok: false, errors: errors.map { |e| { file: e.file, line: e.line, col: e.col, message: e.raw_message } })
       elsif fmt == "github"
-        errors.each { |e| puts "::error file=#{e.file},line=#{e.line},col=#{e.col}::#{e.raw_message}" }
+        errors.each { |e| puts github_annotation(e) }
       else
         errors.each { |e| warn e.message }
       end
@@ -244,11 +252,19 @@ module Lyn
       if fmt == "json"
         puts JSON.generate(ok: false, errors: [{ file: e.file, line: e.line, col: e.col, message: e.raw_message }])
       elsif fmt == "github"
-        puts "::error file=#{e.file},line=#{e.line},col=#{e.col}::#{e.raw_message}"
+        puts github_annotation(e)
       else
         warn e.message
       end
       1
+    end
+
+    # A GitHub Actions annotation. Line breaks are escaped as the runner expects: a compile error quotes the source, and
+    # a line of it starting with "::" would be read as another workflow command
+    def github_annotation(err)
+      esc = ->(text) { text.to_s.gsub("%", "%25").gsub("\r", "%0D").gsub("\n", "%0A") }
+      file = esc.call(err.file).gsub(":", "%3A").gsub(",", "%2C")
+      "::error file=#{file},line=#{err.line},col=#{err.col}::#{esc.call(err.raw_message)}"
     end
 
     def cmd_list
