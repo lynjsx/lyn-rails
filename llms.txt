@@ -1,7 +1,7 @@
-# Lyn Rails (.lynr · v0.6.1)
+# Lyn Rails (.lynr · v0.6.2)
 
-> Version: v0.6.1 · Canonical: https://lynjsx.com/rails/llms.txt · Pinned: https://lynjsx.com/rails/v0.6.1/llms.txt
-> Zero-dependency full-stack JSX-in-Ruby framework (`v0.6.1`, Ruby 3.3+ / 4.0+ with built-in Prism parser, no Node.js). Components are capitalized Ruby methods returning inline JSX in `.lynr` files; static components ship 0 bytes of JavaScript, reactive islands compile to tree-shaken JS (`__pe.rb`), and lowercase methods called from event handlers become CSRF-protected server RPCs at `POST /_lyn/rpc`. Works standalone (built-in server / Rack) or inside Ruby on Rails 7.1+/8.0+ via `Lyn::Rails::Railtie`, and ships a production-ready Application Admin Console (`/_lyn/admin`) with Granular RBAC.
+> Version: v0.6.2 · Canonical: https://lynjsx.com/rails/llms.txt · Pinned: https://lynjsx.com/rails/v0.6.2/llms.txt
+> Zero-dependency full-stack JSX-in-Ruby framework (`v0.6.2`, Ruby 3.3+ / 4.0+ with built-in Prism parser, no Node.js). Components are capitalized Ruby methods returning inline JSX in `.lynr` files; static components ship 0 bytes of JavaScript, reactive islands compile to tree-shaken JS (`__pe.rb`), and lowercase methods called from event handlers become CSRF-protected server RPCs at `POST /_lyn/rpc`. Works standalone (built-in server / Rack) or inside Ruby on Rails 7.1+/8.0+ via `Lyn::Rails::Railtie`, and ships a production-ready Application Admin Console (`/_lyn/admin`) with Granular RBAC.
 
 ## Install & Verification Loop
 
