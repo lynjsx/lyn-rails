@@ -64,7 +64,7 @@ class CompilerCoverageTest < Minitest::Test
             <p>{(count += 1; count -= 1; count *= 2; count /= 2; count %= 3; count **= 2; opt ||= "def")}</p>
             <p>{[*items, 99].length} {({ k: 1, "s" => 2, count => 3, **meta }).keys.length}</p>
             <p>{!flag} {-count} {+count}</p>
-            <p>{Math.max(count, 2)} {Date.new(count).to_s} {MY_CONST}</p>
+            <p>{Math.max(count, 2)} {Date.new(count).to_s}</p>
             <p>{text.sub(/abc/im, "x")}</p>
             <p>{Permissions.allowed?("docs.view")} {Lyn::Permissions.allowed?(perm_key)}</p>
             <p>{begin; count + 1; rescue => ex; ex.message; ensure; count += 0; end}</p>
@@ -83,7 +83,6 @@ class CompilerCoverageTest < Minitest::Test
               run_it(count)
               cb_run.call(count)
               setTimeout(-> { count += 1 }, 10)
-              custom_global_fn(count)
               count **= 2
               v = (count += 1)
               unless flag
@@ -155,7 +154,7 @@ class CompilerCoverageTest < Minitest::Test
     assert_includes cf.js_code, "__pe.frag("
     assert_includes cf.js_code, "__pe.comp(\"ChildWidget\""
     assert_includes cf.js_code, "new Date("
-    assert_includes cf.js_code, "/abc/im"
+    assert_includes cf.js_code, "/abc/ims" # Ruby's /m (a dot matches a newline) is JS's s; ^ and $ always match per line
     assert_includes cf.js_code, "credentials:"
     assert_includes cf.js_code, "headers:"
     assert_includes cf.js_code, "body:"
@@ -177,9 +176,9 @@ class CompilerCoverageTest < Minitest::Test
     tr_empty = Lyn::Compiler::RbToJs.new
     assert_equal "", tr_empty.emit_derived_preamble
 
-    # Unknown AST node -> "null"
+    # Ruby the browser compiler can't translate is a compile error, never JavaScript that fails in the browser
     self_node = Prism.parse("self").value.statements.body.first
-    assert_equal "null", tr.emit_expr(self_node)
+    assert_raises(Lyn::CompileError) { tr.emit_expr(self_node) }
 
     # ReturnNode as expr (with and without value)
     ret_val = Prism.parse("return 42").value.statements.body.first
@@ -201,11 +200,11 @@ class CompilerCoverageTest < Minitest::Test
 
     # Unless statement with as_return: true
     unl = Prism.parse("unless cnt > 0; 1; end").value.statements.body.first
-    assert_includes tr.emit_statement(unl, as_return: true), "return (!__pe.rb.truthy"
+    assert_includes tr.emit_statement(unl, as_return: true), "if (!__pe.rb.truthy("
 
-    # EmbeddedVariableNode inside interpolated string (`"#$foo"`)
+    # Globals don't exist in the browser (`"#$foo"`)
     interp = Prism.parse('"#{$foo}#$bar"').value.statements.body.first
-    assert_includes tr.emit_expr(interp), '""'
+    assert_raises(Lyn::CompileError) { tr.emit_expr(interp) }
 
     # emit_jsx_vnode with unknown node
     assert_equal "null", tr.emit_jsx_vnode(:unknown)
@@ -218,12 +217,13 @@ class CompilerCoverageTest < Minitest::Test
     cpath_root = Prism.parse("::Permissions.allowed?('a')").value.statements.body.first
     assert_includes tr.emit_expr(cpath_root), '__pe.rb.is_allowed("a")'
     cpath_other = Prism.parse("Other::Permissions.allowed?('a')").value.statements.body.first
-    refute_includes tr.emit_expr(cpath_other), "__pe.rb.is_allowed"
+    assert_raises(Lyn::CompileError) { tr.emit_expr(cpath_other) }
     cpath_nonperm = Prism.parse("Other::Foo.allowed?('a')").value.statements.body.first
-    refute_includes tr.emit_expr(cpath_nonperm), "__pe.rb.is_allowed"
+    assert_raises(Lyn::CompileError) { tr.emit_expr(cpath_nonperm) }
 
     # emit_var_read unknown bare name & call_runners
-    assert_equal "mystery", tr.send(:emit_var_read, "mystery")
+    err = assert_raises(Lyn::CompileError) { tr.send(:emit_var_read, "mystery") }
+    assert_includes err.message, "mystery isn't available in the browser"
     assert_includes tr.send(:emit_var_read, "go"), "s.__call(0"
 
     # LocalVariableWriteNode statement updating existing local with as_return

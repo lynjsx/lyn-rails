@@ -421,7 +421,7 @@ module Lyn
             next unless plan
             el_id ||= next_el_id
             ev_name = normalize_event_name(Regexp.last_match(1))
-            plan.events << { el: el_id, event: ev_name, code: attr.value, line: attr.line }
+            plan.events << { el: el_id, event: ev_name, code: attr.value, line: attr.line, base: attr.code_line || attr.line }
             next
           end
 
@@ -429,7 +429,7 @@ module Lyn
           if attr.name == "html"
             if plan && expr_reactive?(attr.value)
               el_id ||= next_el_id
-              plan.attrs << { el: el_id, attr: "html", code: attr.value, line: attr.line }
+              plan.attrs << { el: el_id, attr: "html", code: attr.value, line: attr.line, base: attr.code_line || attr.line }
             end
             raw_html_expr = attr.kind == :string ? JSON.generate(attr.value) : "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(attr.value, nil)})"
             next
@@ -452,7 +452,7 @@ module Lyn
           when :expr
             if plan && expr_reactive?(attr.value)
               el_id ||= next_el_id
-              plan.attrs << { el: el_id, attr: attr.name, code: attr.value, line: attr.line }
+              plan.attrs << { el: el_id, attr: attr.name, code: attr.value, line: attr.line, base: attr.code_line || attr.line }
             end
             ruby_val = replace_jsx_in_ruby(attr.value, nil)
             attr_parts << "::Lyn::Runtime::RawHtml.attr(#{html_name.inspect}, (#{pad(attr.code_line || attr.line)}#{ruby_val}))"
@@ -507,7 +507,7 @@ module Lyn
         if reactive && has_jsx
           # Dynamic block: conditional or list returning JSX!
           slot = next_block_id
-          plan.blocks << { slot: slot, code: code, line: expr_node.line }
+          plan.blocks << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line }
           plan.component.uses_blocks = true
           ssr_expr = replace_jsx_in_ruby(code, nil)
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:b:#{slot}-->\")"
@@ -515,7 +515,7 @@ module Lyn
           # Reactive text slot! The closing marker keeps the slot its own text node: static text after it would
           # otherwise merge into it in the browser's DOM and be overwritten by the first update.
           slot = next_text_id
-          plan.texts << { slot: slot, code: code, line: expr_node.line }
+          plan.texts << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line }
           ssr_expr = replace_jsx_in_ruby(code, nil)
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:t:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:t:#{slot}-->\")"
         else

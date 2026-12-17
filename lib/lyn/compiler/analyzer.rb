@@ -6,6 +6,7 @@ require_relative "../admin"
 require_relative "../permissions"
 require_relative "jsx_ast"
 require_relative "jsx_parser"
+require_relative "rb_to_js"
 
 module Lyn
   module Compiler
@@ -50,7 +51,7 @@ module Lyn
       FunctionDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
         :route, :auth, :rate_limit, :permissions, :admin, :doc,
-        :called_from_handlers, :can_run_in_browser,
+        :called_from_handlers, :can_run_in_browser, :browser_reason,
         keyword_init: true
       )
 
@@ -174,8 +175,12 @@ module Lyn
         fn_by_name = @functions.each_with_object({}) { |f, h| h[f.name] = f }
         @functions.each do |fn|
           # With a guard it stays on the server: in the browser the guard doesn't run, and anyone can read the code
-          fn.can_run_in_browser = fn.route.nil? && fn.auth.nil? && fn.admin.nil? && fn.rate_limit.nil? &&
-                                  Array(fn.permissions).empty? && pure_browser_function?(fn.prism_node, fn_by_name)
+          fn.browser_reason = if fn.route || fn.auth || fn.admin || fn.rate_limit || !Array(fn.permissions).empty?
+                                "it has a guard (route, auth, admin, rate_limit or permission), which runs only on the server"
+                              else
+                                browser_obstacle(fn.prism_node, fn_by_name)
+                              end
+          fn.can_run_in_browser = fn.browser_reason.nil?
         end
 
         # Mark lowercase functions invoked from component event handlers or call() callbacks as server RPCs
@@ -713,27 +718,45 @@ module Lyn
         ids
       end
 
-      def pure_browser_function?(def_node, fn_by_name)
-        safe = true
+      # Constants browser code can name: JSON (generate/parse), browser objects, and the types and errors a
+      # rescue, is_a? or case/when can test. Any other constant is the server's.
+      BROWSER_CONSTANTS = (%w[
+        JSON Math Permissions Lyn String Symbol Integer Float Numeric Array Hash NilClass TrueClass FalseClass Proc
+        Object StandardError Exception RuntimeError ArgumentError TypeError NoMethodError NameError KeyError
+        IndexError RangeError ZeroDivisionError FloatDomainError RpcError ValidationError AuthError
+      ] + RbToJs::BROWSER_GLOBALS).freeze
+
+      # Why a helper can't be sent to the browser, or nil when it can (the browser compiler still has to translate
+      # it: see JsEmitter#settle_browser_fns)
+      def browser_obstacle(def_node, fn_by_name)
+        reason = nil
         walk_prism(def_node.body) do |n|
+          next if reason
           case n
           when Prism::ConstantReadNode, Prism::ConstantPathNode
-            cname = slice_node(n).split("::").first
-            safe = false if SERVER_ONLY_CONSTANTS.include?(cname) || cname =~ /\A[A-Z]/
-          when Prism::GlobalVariableReadNode, Prism::GlobalVariableWriteNode,
-               Prism::InstanceVariableReadNode, Prism::InstanceVariableWriteNode
-            safe = false
+            cname = slice_node(n).delete_prefix("::").split("::").first
+            if SERVER_ONLY_CONSTANTS.include?(cname) || !BROWSER_CONSTANTS.include?(cname)
+              reason = "it uses #{slice_node(n)}, which only the server has"
+            end
+          when Prism::GlobalVariableReadNode, Prism::GlobalVariableWriteNode
+            reason = "it uses the global #{n.name}"
+          when Prism::InstanceVariableReadNode, Prism::InstanceVariableWriteNode
+            reason = "it uses #{n.name}, which only the server has"
           when Prism::CallNode
             if n.receiver.nil?
               m = n.name.to_s
-              unless BROWSER_SAFE_METHODS.include?(m) || fn_by_name.key?(m) || %w[p puts raise].include?(m)
-                safe = false
+              unless BROWSER_SAFE_METHODS.include?(m) || fn_by_name.key?(m) || BROWSER_KERNEL.include?(m) ||
+                     RbToJs::BROWSER_GLOBALS.include?(m)
+                reason = "it calls #{m}, which the browser doesn't have"
               end
             end
           end
         end
-        safe
+        reason
       end
+
+      # Receiverless calls of Ruby's own the browser compiler translates
+      BROWSER_KERNEL = %w[p puts print pp raise fail lambda proc loop Integer Float String Array].freeze
 
       def mark_handler_server_calls(comp, fn_by_name)
         # 1. Local handlers

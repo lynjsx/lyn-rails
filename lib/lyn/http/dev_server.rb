@@ -10,16 +10,30 @@ module Lyn
   module Http
     # Zero-dependency pure-Ruby HTTP/1.1 dev server (uses stdlib TCPServer only — no WEBrick/Puma required).
     class DevServer
+      # Reason phrases (RFC 9110 and the other registered codes): a status not listed here gets none, not "OK"
       STATUS_TEXT = {
-        200 => "OK", 201 => "Created", 204 => "No Content",
-        301 => "Moved Permanently", 302 => "Found", 304 => "Not Modified",
-        308 => "Permanent Redirect",
-        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden",
-        404 => "Not Found", 408 => "Request Timeout", 413 => "Payload Too Large",
-        415 => "Unsupported Media Type", 419 => "Page Expired",
-        422 => "Unprocessable Entity", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
-        500 => "Internal Server Error", 501 => "Not Implemented", 503 => "Service Unavailable"
+        100 => "Continue", 101 => "Switching Protocols", 103 => "Early Hints",
+        200 => "OK", 201 => "Created", 202 => "Accepted", 203 => "Non-Authoritative Information", 204 => "No Content",
+        205 => "Reset Content", 206 => "Partial Content", 207 => "Multi-Status",
+        300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
+        307 => "Temporary Redirect", 308 => "Permanent Redirect",
+        400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found",
+        405 => "Method Not Allowed", 406 => "Not Acceptable", 407 => "Proxy Authentication Required",
+        408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required",
+        412 => "Precondition Failed", 413 => "Payload Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type",
+        416 => "Range Not Satisfiable", 417 => "Expectation Failed", 418 => "I'm a teapot", 419 => "Page Expired",
+        421 => "Misdirected Request", 422 => "Unprocessable Entity", 423 => "Locked", 424 => "Failed Dependency",
+        425 => "Too Early", 426 => "Upgrade Required", 428 => "Precondition Required", 429 => "Too Many Requests",
+        431 => "Request Header Fields Too Large", 451 => "Unavailable For Legal Reasons",
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable",
+        504 => "Gateway Timeout", 505 => "HTTP Version Not Supported", 507 => "Insufficient Storage",
+        508 => "Loop Detected", 511 => "Network Authentication Required"
       }.freeze
+
+      # The status line for a status: "HTTP/1.1 409 Conflict"; an unregistered status has an empty reason
+      def self.status_line(status)
+        "HTTP/1.1 #{status.to_i} #{STATUS_TEXT.fetch(status.to_i, '')}".rstrip
+      end
 
       def initialize(app, host: "127.0.0.1", port: 8080, hmr_interval: 0.15)
         @app = app
@@ -211,9 +225,12 @@ module Lyn
         buf
       end
 
+      # An error the server answers itself (before the app runs, or when it failed): the same JSON as the app's
+      # errors, {"ok": false, "error": "..."}
       def write_error(sock, status, message)
-        reason = STATUS_TEXT.fetch(status, "Error")
-        sock.write("HTTP/1.1 #{status} #{reason}\r\ncontent-type: text/plain\r\ncontent-length: #{message.bytesize}\r\nconnection: close\r\n\r\n#{message}")
+        body = JSON.generate({ "ok" => false, "error" => message })
+        sock.write("#{self.class.status_line(status)}\r\ncontent-type: application/json; charset=utf-8\r\n" \
+                   "content-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
       rescue StandardError
         nil
       end
@@ -238,8 +255,24 @@ module Lyn
 
         headers = parse_headers(lines)
         len = body_length(headers)
-        limit = @app.project.config.max_body_bytes
-        raise BadRequest.new("Payload Too Large", 413) if limit && len > limit
+        # The app's limit for this request (JSON bodies and RPC calls have the smaller max_json_bytes), checked before
+        # the body is read
+        limit = if @app.respond_to?(:body_limit_for)
+                  @app.body_limit_for("CONTENT_TYPE" => headers["content-type"].to_s, "PATH_INFO" => raw_target.split("?", 2).first)
+                else
+                  @app.project.config.max_body_bytes
+                end
+        raise BadRequest.new("Request body too large", 413) if limit && len > limit
+        # curl and other clients send Expect: 100-continue with a large body, then wait (curl: 1 second) for the
+        # server to say go on before sending it
+        expect = headers["expect"].to_s.strip.downcase
+        unless expect.empty?
+          raise BadRequest.new("Expectation Failed", 417) unless expect == "100-continue"
+          if len > rest.bytesize
+            sock.write("HTTP/1.1 100 Continue\r\n\r\n")
+            sock.flush
+          end
+        end
         body = len > 0 ? read_body(sock, len, rest.byteslice(0, len)) : ""
         raise BadRequest.new("Bad Request") if body.bytesize < len
 
@@ -272,11 +305,10 @@ module Lyn
         end
 
         status, res_headers, res_body = @app.call(env)
-        reason = STATUS_TEXT.fetch(status.to_i, "OK")
 
         if res_body.is_a?(Enumerator)
           # Streaming SSE response
-          sock.write("HTTP/1.1 #{status} #{reason}\r\n")
+          sock.write("#{self.class.status_line(status)}\r\n")
           write_headers(sock, res_headers)
           sock.write("connection: close\r\n\r\n")
           sock.flush
@@ -286,7 +318,7 @@ module Lyn
           end
         else
           payload = res_body.is_a?(Array) ? res_body.join : res_body.to_s
-          sock.write("HTTP/1.1 #{status} #{reason}\r\n")
+          sock.write("#{self.class.status_line(status)}\r\n")
           write_headers(sock, res_headers.reject { |k, _| k.to_s.downcase == "content-length" })
           sock.write("content-length: #{payload.bytesize}\r\n")
           sock.write("connection: close\r\n\r\n")
@@ -297,7 +329,8 @@ module Lyn
         write_error(sock, e.status, e.message)
       rescue Errno::EPIPE, Errno::ECONNRESET, IO::TimeoutError
         nil # the client went away, or stopped reading
-      rescue StandardError => e
+      rescue StandardError, SystemStackError, NoMemoryError, ScriptError, SecurityError, SignalException, SystemExit => e
+        # (not only StandardError: a SystemStackError ended the thread, and the client got no answer)
         frames = Lyn::SourceMap.app_frames(Lyn::SourceMap.remap!(e)).map { |f| "    #{f}" }
         warn(["[lyn-rails] dev server: #{e.class}: #{Lyn::Config.log_message(e.message)}", *frames].join("\n"))
         write_error(sock, 500, "Internal Server Error")

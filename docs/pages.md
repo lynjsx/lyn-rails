@@ -433,6 +433,26 @@ shows the `<p>`. Use `301` when the move is permanent and `302` (the default) wh
 - `Page.status(code)` changes the status of a page that still renders normally, for example `Page.status(404)` for a
   missing record or `Page.status(410)` for deleted content.
 
+### When a Page Raises
+
+A page whose component raises (a bug, a record that is gone, an external `Page.redirect` without
+`allow_external: true`) is answered with status `500` and an HTML page, never with JSON:
+
+```ruby
+# ui/pages/boom.lynr
+def Boom
+  raise "page exploded: secret=xyz"
+  <p>never shown</p>
+end
+```
+
+- In development (hot reload on), `/boom` shows the error message and the `.lynr` line on the page.
+- In production (hot reload off), it shows a plain "500 Internal Server Error" page, without the message (it can
+  contain secrets, as this one does). The message and the `.lynr` lines go to `config.error_logger` (stderr by
+  default).
+
+Show your own page for an expected problem with `Page.status(...)` and normal markup, as for a missing record above.
+
 ---
 
 ## Example: Pagination in the URL

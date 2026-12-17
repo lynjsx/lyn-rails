@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "raw_html"
+require_relative "../http/response"
 
 module Lyn
   module Runtime
@@ -62,26 +63,10 @@ module Lyn
         # JSON for inside <script>: < > & and the JS line separators as \u escapes, so no value can close the
         # script (</script>, </SCRIPT >) or open an HTML comment (<!--) that swallows what follows
         def script_json(value)
-          json = begin
-            JSON.generate(value)
-          rescue JSON::GeneratorError, EncodingError
-            # A string that isn't valid UTF-8 (bytes from a file, a legacy DB column) would make the whole page
-            # a 500: its bad bytes become U+FFFD instead
-            JSON.generate(scrub_utf8(value))
-          end
+          # A string that isn't valid UTF-8 (bytes from a file, a legacy DB column) or a NaN would make the whole page
+          # a 500: bad bytes become U+FFFD instead, and NaN and Infinity null
+          json = Lyn::Http::Response.generate_json(value)
           json.gsub(/[<>&\u2028\u2029]/) { |c| format("\\u%04x", c.ord) }
-        end
-
-        def scrub_utf8(value)
-          case value
-          when String
-            str = value.dup.force_encoding(Encoding::UTF_8)
-            str.valid_encoding? ? str : str.scrub("\uFFFD")
-          when Symbol then scrub_utf8(value.to_s)
-          when Array then value.map { |v| scrub_utf8(v) }
-          when Hash then value.each_with_object({}) { |(k, v), h| h[scrub_utf8(k)] = scrub_utf8(v) }
-          else value
-          end
         end
 
         def call_component(name, current_mod, kwargs)

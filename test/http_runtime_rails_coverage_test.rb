@@ -544,7 +544,8 @@ class HttpRuntimeRailsCoverageTest < Minitest::Test
     refute req_bad.loopback_peer?
     assert req_bad.cross_site?
     assert_equal({}, req_bad.query)
-    assert_nil req_bad.json
+    # Not JSON: a 400, not a nil that looks like an empty body
+    assert_equal 400, assert_raises(Lyn::RpcError) { req_bad.json }.status
 
     # file("other") falls back to first uploaded file
     req_mp = Lyn::Http::Request.build(

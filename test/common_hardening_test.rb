@@ -191,7 +191,8 @@ class CommonHardeningTest < Minitest::Test
     assert_equal 10 * 1024 * 1024, Lyn::Config.new.max_body_bytes
 
     deep = ("[" * 200) + ("]" * 200)
-    assert_nil Lyn::Http::Request.build(method: "POST", headers: { "Content-Type" => "application/json" }, body: deep).json
+    err = assert_raises(Lyn::RpcError) { Lyn::Http::Request.build(method: "POST", headers: { "Content-Type" => "application/json" }, body: deep).json }
+    assert_equal [400, "Invalid JSON body: nested deeper than 64 levels"], [err.status, err.message]
 
     boundary = "XyZ"
     parts = (1..300).map { |i| "--#{boundary}\r\nContent-Disposition: form-data; name=\"f#{i}\"\r\n\r\nv\r\n" }.join

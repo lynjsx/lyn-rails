@@ -620,10 +620,60 @@ fresh on every request as shown next.
 | --- | --- |
 | an endpoint | `req.user` (add a `req` argument), as `/api/me` does |
 | a middleware | `req.user` |
-| a page component or a server function | not available: `auth` decides whether they run, but they don't receive the user |
+| a page component (and the components it renders) or a server function | `Lyn::Auth.current_user`: the same user, or `nil` when nobody is signed in |
 
-So when a page needs the user's data, fetch it from an endpoint such as `/api/me`, or keep the data the page
-shows independent of who is looking.
+`Lyn::Auth.current_user` is the user of the request being answered (the middlewares' `req.user`, or what
+`config.auth_resolver` returned), set while the page renders or the server function runs.
+
+### Keeping a visitor's data across pages (a multi-step form)
+
+A flow over several pages (a wizard, a checkout) keeps what the visitor entered on the server, under their user id.
+Each step's page reads it while it renders, so the server's HTML already shows it, and a server function saves each
+step:
+
+```ruby
+# ui/pages/wizard/step1.lynr
+def save_step1(name)
+  user = Lyn::Auth.current_user
+  raise Lyn::ValidationError.new({ "name" => ["can't be blank"] }) if name.to_s.strip.empty?
+  draft = Lyn::Cache.get("wizard:#{user['id']}") || {}
+  Lyn::Cache.put("wizard:#{user['id']}", draft.merge("name" => name.strip), ttl: 3600)
+  "/wizard/step2"
+end
+
+auth
+def Step1
+  draft = Lyn::Cache.get("wizard:#{Lyn::Auth.current_user['id']}") || {}
+  name = state(draft["name"] || "")
+  errors = state({})
+  return (
+    <form onSubmit={->(e) {
+      e.preventDefault()
+      begin
+        navigate(save_step1(name))
+      rescue Lyn::ValidationError => err
+        errors = err.data["errors"]
+      end
+    }}>
+      <input value={name} onInput={->(e) { name = e.target.value }} />
+      <p class="error">{(errors["name"] || []).join(", ")}</p>
+      <button type="submit">Next</button>
+    </form>
+  )
+end
+
+# ui/pages/wizard/step2.lynr
+auth
+def Step2
+  draft = Lyn::Cache.get("wizard:#{Lyn::Auth.current_user['id']}") || {}
+  return (<p>Hello {draft["name"]}, one more step.</p>)
+end
+```
+
+Submitting an empty name shows "can't be blank" under the field; submitting "Ada" opens `/wizard/step2`, whose
+HTML from the server already says "Hello Ada, one more step." The `auth` lines make sure there is a user. A
+visitor who isn't signed in has no `current_user`: for them, keep the data in a signed cookie of your own
+(`Lyn::Auth.sign_token(data, purpose: "wizard")`) that an endpoint reads with `req.cookies`.
 
 ### Keep `req.user` fresh: load the user on every request
 
@@ -1151,7 +1201,8 @@ inside Rails.
 | --- | --- | --- |
 | `allowed_origins` | `[]` | Origins allowed to send unsafe cross-site requests |
 | `trusted_proxies` | loopback + private CIDRs | Peers whose `X-Forwarded-For` is believed |
-| `max_body_bytes` | 16 MiB | Larger request bodies get 413 |
+| `max_body_bytes` | 10 MiB | Larger request bodies get 413 |
+| `max_json_bytes` | 1 MiB | Larger JSON bodies and server function calls get 413 |
 | `login_path` | `nil` | Where `auth` pages send signed-out visitors |
 | `security_headers` | `nosniff`, `SAMEORIGIN`, `strict-origin-when-cross-origin` | Added to responses that don't set them |
 | `error_logger` | prints message + `.lynr`-mapped frames to stderr | Receives 500 errors (backtraces already mapped to `.lynr` lines); clients see only "Internal Server Error" outside hot reload |

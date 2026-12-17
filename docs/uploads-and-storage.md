@@ -190,7 +190,7 @@ from the visitor. `validate!` checks the three things that matter, in this order
 
 Every option is optional, but give `max_bytes` and `mimes` for anything you will show to other people.
 
-Separately, the whole request body is limited by the `max_body_bytes` setting (16 MB by default, see
+Separately, the whole request body is limited by the `max_body_bytes` setting (10 MiB by default, see
 [auth & middleware](auth-and-middleware.md)). A bigger request is refused with HTTP 413
 (`{"ok":false,"error":"Request body too large"}`) before your endpoint runs.
 
@@ -672,7 +672,7 @@ bigger suite, point `bootstrap.rb` at a separate test database through an enviro
   and take the extension from the checked type.
 - **Trusting the content type.** `content_type` is whatever the browser (or an attacker's script) sent.
   Use `validate!(mimes: [...])`, which also checks the magic bytes.
-- **No size limit.** Without `max_bytes`, one visitor can fill your disk with 16 MB files.
+- **No size limit.** Without `max_bytes`, one visitor can fill your disk with 10 MiB files.
 - **Uploading HTML or SVG into `public/`.** A file served from your domain as `text/html` or
   `image/svg+xml` can run scripts as your site. Only allow the types you need, with your own extensions.
 - **Keeping private files in `public/`.** Everything under `public/` is downloadable by anyone who

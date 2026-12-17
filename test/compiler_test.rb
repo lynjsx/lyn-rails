@@ -228,8 +228,9 @@ class CompilerTest < Minitest::Test
     LYNR
 
     cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "shadow_safe_demo.lynr")
-    assert_includes cf.js_code, "(__lv_p) =>"
-    assert_includes cf.js_code, "(s, p, __hp_p, extra) =>"
+    # A Ruby local named like the generated code's own names (s, p, e) or a JS reserved word is written $name
+    assert_includes cf.js_code, "($p) =>"
+    assert_includes cf.js_code, "(s, p, $p, extra) =>"
     assert_valid_js(cf.js_code)
   end
 end

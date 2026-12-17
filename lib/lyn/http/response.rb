@@ -42,10 +42,32 @@ module Lyn
 
       def self.json(data, status: 200, headers: {})
         new(
-          JSON.generate(data),
+          generate_json(data),
           status: status,
           headers: { "content-type" => "application/json; charset=utf-8" }.merge(headers)
         )
+      end
+
+      # JSON for a response, a page's island state or a live event. NaN and Infinity, which JSON has no way to write,
+      # become null (JSON.generate raised, and the whole response was a 500), and bytes that aren't UTF-8 become
+      # U+FFFD. Data nested deeper than JSON's default 100 levels still raises (JSON::NestingError: a 500).
+      def self.generate_json(data)
+        JSON.generate(data)
+      rescue JSON::GeneratorError, EncodingError
+        JSON.generate(json_safe(data))
+      end
+
+      def self.json_safe(value)
+        case value
+        when Float then value.finite? ? value : nil
+        when String
+          str = value.encoding == Encoding::UTF_8 ? value : value.dup.force_encoding(Encoding::UTF_8)
+          str.valid_encoding? ? str : str.scrub("\uFFFD")
+        when Symbol then json_safe(value.to_s)
+        when Array then value.map { |v| json_safe(v) }
+        when Hash then value.each_with_object({}) { |(k, v), h| h[json_safe(k.is_a?(Symbol) ? k.to_s : k)] = json_safe(v) }
+        else value
+        end
       end
 
       def self.text(content, status: 200, headers: {})

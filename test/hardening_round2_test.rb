@@ -698,10 +698,13 @@ class HardeningRound2Test < Minitest::Test
       page(source.call(guard)) # there is no call from outside that the guard could check
       assert_match(/never runs/, assert_raises(Lyn::CompileError, guard) { make_app }.message)
     end
-    { "admin" => true, "permission \"a.b\", enforce: false" => true, "" => false }.each do |directive, hidden|
+    # Reactive markup that calls a guarded function can't get it in the browser: a compile error that says why
+    ["admin", "permission \"a.b\", enforce: false"].each do |directive|
       page(source.call(directive))
-      assert_equal hidden, !make_app.handle(req("GET", "/")).body_string.include?("7331)"), directive.inspect
+      assert_match(/secret_price\(\) can't run in the browser \(it has a guard/, assert_raises(Lyn::CompileError) { make_app }.message)
     end
+    page(source.call(""))
+    assert_includes make_app.handle(req("GET", "/")).body_string, "7331)"
   end
 
   def test_h45_guards_that_would_be_ignored_are_errors

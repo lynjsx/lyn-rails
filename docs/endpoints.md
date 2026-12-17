@@ -154,9 +154,10 @@ the same name, the path parameter wins.
 | --- | --- |
 | `req.method` | `"GET"`, `"POST"`, ... |
 | `req.path` | `"/api/todos/3"` |
-| `req.query` | Query-string values: `{"done" => "true"}` |
+| `req.query` | Query-string values: `{"done" => "true"}`. A key given more than once keeps its last value (`?a=1&a=2` is `{"a" => "2"}`), and brackets are part of the name (`?tag[]=x` is `{"tag[]" => "x"}`) |
+| `req.query_all` | Every value of each key, in order: `?a=1&a=2&tag[]=x` is `{"a" => ["1", "2"], "tag[]" => ["x"]}` |
 | `req.params` | The query string merged with the form or JSON body (path parameters are not included) |
-| `req.json` | The parsed JSON body, or `nil` when the body is empty or not valid JSON |
+| `req.json` | The parsed JSON body, or `nil` when the body is empty. A body that isn't valid JSON is a `400` (see [error responses](#error-responses)) |
 | `req.raw_body` | The body exactly as received |
 | `req.header("x-api-key")` | One request header (name in any case), or `nil` |
 | `req.content_type` | The `Content-Type` header |
@@ -471,10 +472,11 @@ Every error Lyn produces for an endpoint is JSON with `"ok": false` and an `"err
 | `401` | `auth` is above the endpoint and nobody is signed in | `{"ok":false,"error":"Authentication required","data":null}` |
 | `403` | The user lacks the ability named in `auth "..."` | `{"ok":false,"error":"Forbidden (orders:write required)","data":null}` |
 | `403` | A browser sent `POST`/`PATCH`/`PUT`/`DELETE` from another site | `{"ok":false,"error":"Cross-site request refused"}` |
-| `413` | The body is larger than `config.max_body_bytes` (16 MiB by default) | `{"ok":false,"error":"Request body too large"}` |
+| `400` | `req.json` or `req.params` read a JSON body that isn't valid JSON, is nested deeper than 64 levels, or has a number no Float holds (`1e400`) or with more than 400 digits | `{"ok":false,"error":"Invalid JSON body: nested deeper than 64 levels","data":null}` |
+| `413` | The body is larger than `config.max_body_bytes` (10 MiB by default), or a JSON body (and every server function call) larger than `config.max_json_bytes` (1 MiB by default) | `{"ok":false,"error":"Request body too large"}` |
 | `422` | `validate` failed | `{"ok":false,"error":"Validation failed","data":{"errors":{...}}}` |
 | `429` | `rate_limit` was exceeded | `{"ok":false,"error":"Rate limit exceeded for login()","data":{"retry_after":60}}` |
-| `500` | Your code raised any other exception | see below |
+| `500` | Your code raised any other exception, also one that isn't a `StandardError` (a `SystemStackError` from a recursion that never ends), or returned data nested deeper than 100 levels | see below |
 
 To answer with an error status of your own, raise `Lyn::RpcError.new(message, status)`. This is handy deep inside
 helper methods, where returning a response is awkward:
@@ -498,6 +500,23 @@ content-type: application/json; charset=utf-8
 ```
 
 `Lyn::RpcError.new(message, status, data: { ... })` also fills `"data"`.
+
+**Invalid JSON.** A JSON body is read when your code asks for it (`req.json`, `req.params`, or a server function
+call). Lyn answers `400` for anything it can't read, so a broken body never looks like an empty one:
+
+```bash
+$ curl -i -X POST http://127.0.0.1:8080/api/todos -H 'Content-Type: application/json' -d '{"title":'
+HTTP/1.1 400 Bad Request
+content-type: application/json; charset=utf-8
+
+{"ok":false,"error":"Invalid JSON body: unexpected end of input","data":null}
+```
+
+(After `Invalid JSON body:` comes the JSON parser's own message, which depends on the Ruby version.)
+
+A string with half of a UTF-16 surrogate pair (`"\ud800"`, which JavaScript strings can hold) is read with U+FFFD in
+its place. In what Lyn sends (JSON responses, server function results, the state in a page), `NaN` and `Infinity`,
+which JSON can't write, become `null`.
 
 **Unexpected exceptions (500).** Take an endpoint that raises by mistake:
 

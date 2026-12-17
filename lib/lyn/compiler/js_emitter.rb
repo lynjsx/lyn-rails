@@ -23,11 +23,10 @@ module Lyn
 
       def emit
         server_fns = {}
-        browser_fns = {}
         @analysis.functions.each do |fn|
           server_fns[fn.name] = true if fn.called_from_handlers
-          browser_fns[fn.name] = true if fn.can_run_in_browser && !fn.called_from_handlers
         end
+        browser_fns, @unavailable_fns = settle_browser_fns
         component_names = @analysis.components.each_with_object({}) { |c, h| h[c.name] = true }
 
         parts = []
@@ -68,18 +67,48 @@ module Lyn
         by_name.keys.filter_map { |name| emitted[name] }
       end
 
-      def emit_browser_helper(fn, browser_fns)
-        params = fn.params.map(&:name)
-        locals = params.each_with_object({}) { |n, h| h[n] = true }
+      # The helpers the browser can have: { name => true }, and why each other one can't run there ({ name => why }).
+      # A helper the analyzer passed can still use Ruby the browser compiler doesn't translate, or call a helper that
+      # can't run there: those stay on the server, and browser code that calls one is a compile error saying why.
+      def settle_browser_fns
+        unavailable = {}
+        browser_fns = {}
+        @analysis.functions.each do |fn|
+          if fn.called_from_handlers
+            unavailable[fn.name] = "it is a server function: event handlers call it on the server"
+          elsif fn.can_run_in_browser
+            browser_fns[fn.name] = true
+          else
+            unavailable[fn.name] = fn.browser_reason || "it uses code only the server has"
+          end
+        end
+        by_name = @analysis.functions.to_h { |fn| [fn.name, fn] }
+        loop do
+          failed = browser_fns.keys.filter_map do |name|
+            emit_browser_helper(by_name[name], browser_fns, unavailable, merge: false)
+            nil
+          rescue CompileError => e
+            [name, "#{e.raw_message.delete_suffix(' (in browser code)')}, at line #{e.line}"]
+          end
+          break if failed.empty?
+          failed.each do |name, why|
+            browser_fns.delete(name)
+            unavailable[name] = why
+          end
+        end
+        [browser_fns, unavailable]
+      end
+
+      def emit_browser_helper(fn, browser_fns, unavailable = @unavailable_fns, merge: true)
         trans = RbToJs.new(
           jsx_nodes: @analysis.jsx_nodes,
           browser_fns: browser_fns,
-          locals: locals
+          unavailable_fns: unavailable,
+          file: @analysis.file
         )
-        stmts = fn.prism_node.body.is_a?(Prism::StatementsNode) ? fn.prism_node.body.body : []
-        body = trans.emit_statements(stmts, return_last: true)
-        merge_usage(trans)
-        "__pe.fn.#{fn.name} = function(#{params.join(', ')}) { #{body} };"
+        code = trans.emit_function(fn.prism_node)
+        merge_usage(trans) if merge
+        "__pe.fn.#{fn.name} = #{code};"
       end
 
       def emit_island(plan, server_fns, browser_fns, component_names)
@@ -109,7 +138,7 @@ module Lyn
           call_runners[cs.vars[:run]] = idx if cs.vars[:run]
         end
 
-        make_trans = lambda do
+        make_trans = lambda do |markup = true|
           RbToJs.new(
             jsx_nodes: @analysis.jsx_nodes,
             state_vars: state_vars,
@@ -119,7 +148,10 @@ module Lyn
             call_runners: call_runners,
             server_fns: server_fns,
             browser_fns: browser_fns,
-            component_names: component_names
+            component_names: component_names,
+            unavailable_fns: @unavailable_fns,
+            file: @analysis.file,
+            markup: markup
           )
         end
 
@@ -150,10 +182,10 @@ module Lyn
         # 4. Event listeners (including onMount)
         unless plan.events.empty?
           ev_entries = plan.events.map do |ev|
-            t = make_trans.call
+            t = make_trans.call(false)
             parsed = Prism.parse(ev[:code])
             stmt = parsed.value.statements&.body&.first
-            res = t.emit_handler_fn(stmt, default_param: ev[:event] == "mount" ? "el" : "e")
+            res = t.with_base(ev[:base]) { t.emit_handler_fn(stmt, default_param: ev[:event] == "mount" ? "el" : "e") }
             merge_usage(t)
             "{ el: #{ev[:el]}, event: #{JSON.generate(ev[:event])}, fn: #{res[:code]} }"
           end
@@ -165,7 +197,7 @@ module Lyn
           txt_entries = plan.texts.map do |tb|
             t = make_trans.call
             parsed = Prism.parse(tb[:code])
-            expr_js = t.emit_expr(parsed.value)
+            expr_js = t.with_base(tb[:base]) { t.emit_text(parsed.value) }
             merge_usage(t)
             "#{JSON.generate(tb[:slot].to_s)}: (s, p) => (#{expr_js})"
           end
@@ -177,7 +209,7 @@ module Lyn
           attr_entries = plan.attrs.map do |ab|
             t = make_trans.call
             parsed = Prism.parse(ab[:code])
-            expr_js = t.emit_expr(parsed.value)
+            expr_js = t.with_base(ab[:base]) { t.emit_expr(parsed.value) }
             merge_usage(t)
             "{ el: #{ab[:el]}, attr: #{JSON.generate(ab[:attr])}, fn: (s, p) => (#{expr_js}) }"
           end
@@ -190,7 +222,7 @@ module Lyn
           blk_entries = plan.blocks.map do |bb|
             t = make_trans.call
             parsed = Prism.parse(bb[:code])
-            expr_js = t.emit_expr(parsed.value)
+            expr_js = t.with_base(bb[:base]) { t.emit_text(parsed.value) }
             merge_usage(t)
             "#{JSON.generate(bb[:slot].to_s)}: (s, p) => (#{expr_js})"
           end
@@ -229,18 +261,16 @@ module Lyn
         fields = ["vars: #{JSON.generate(vars_hash)}"]
 
         if cs.is_callback
-          t = make_trans.call
+          t = make_trans.call(false)
           cb = cs.target_node
           params = if cb.is_a?(Prism::LambdaNode) && cb.parameters.respond_to?(:parameters)
                      cb.parameters.parameters.requireds.map(&:name).map(&:to_s)
                    else
                      []
                    end
-          arg_list = ["s", "p", *params].join(", ")
+          arg_list = ["s", "p", *params.map { |n| t.jsid(n) }].join(", ")
           body_stmts = cb.is_a?(Prism::LambdaNode) && cb.body.is_a?(Prism::StatementsNode) ? cb.body.body : []
-          # Make lambda params lexical locals inside body
-          params.each { |pn| t.instance_variable_get(:@locals)[pn] = true }
-          body_js = t.emit_statements(body_stmts, return_last: true)
+          body_js = t.emit_function_body(body_stmts, params: params)
           merge_usage(t)
           fields << "fn: async (#{arg_list}) => { #{body_js} }"
 
