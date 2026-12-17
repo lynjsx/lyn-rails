@@ -25,7 +25,8 @@ Ruby is translated to JavaScript in these places, and only there:
 | Event handlers | `onClick={-> { count += 1 }}` |
 | Reactive markup: text, attributes, conditionals and lists that read state | `{items.select { |i| i["done"] }.length}` |
 | Derived locals | `left = todos.count { |t| !t["done"] }` |
-| Reactive `Page.title` / `Page.head` arguments | `Page.title("(#{unread}) Inbox")` |
+| `if`, `unless` and `case` that read state, with what they assign and return | `return <p>Done</p> if left == 0` |
+| Reactive `Page.title` / `Page.head` / `Page.redirect` arguments | `Page.title("(#{unread}) Inbox")` |
 | `call()` lambdas and options | `call(->(term) { search_books(term) })` |
 | Pure helper methods used in reactive markup | `def plural(count, word) ... end` (see below) |
 

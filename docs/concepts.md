@@ -193,7 +193,9 @@ the HTML on the server (for example a user record with a password hash) never le
   end
   ```
 
-  The page starts with "1 ticket(s): $25". Each click updates it: "2 ticket(s): $50", and so on.
+  The page starts with "1 ticket(s): $25". Each click updates it: "2 ticket(s): $50", and so on. An `if` on state
+  works the same way, for the values assigned in it and the markup returned from it: see
+  [Conditions: `if`](components.md#conditions-if).
 - **State is visible to the visitor.** Starting state is written into the page source (the `data-pe-state` script
   shown above). Never put secrets, password hashes or other people's data in `state(...)`.
 - **State lives in one browser tab.** Reloading the page starts again from what the server sends. To keep data,
@@ -326,7 +328,7 @@ is shown for unknown URLs. Run `lynr list` to see every route. Details: [Pages, 
 
 **Derived local**
 : A local variable in a component that is computed from state, like `total = qty * 25`. Lyn recomputes it in the
-  browser whenever that state changes.
+  browser whenever that state changes, also when `if` statements give it its value.
 
 **Endpoint**
 : A lowercase method with `route "/api/..."` above it. It answers HTTP requests at that URL and usually returns

@@ -508,7 +508,7 @@ browser code.
 
 | Call | What it does | Browser |
 | --- | --- | --- |
-| `Page.title("Blog")` | Sets the `<title>`. At the top level of an interactive component, an expression that reads state keeps the title updated (see [Reactive `Page`](context.md#reactive-pagetitle-pagehead-pagepath--pageredirect)). | yes |
+| `Page.title("Blog")` | Sets the `<title>`. In the body of an interactive component, an expression or an `if` that reads state keeps the title updated (see [Reactive `Page`](context.md#reactive-pagetitle-pagehead-pagepath--pageredirect)). | yes |
 | `Page.head('<link rel="stylesheet" href="/x.css">')` | Adds a tag to `<head>`. | yes |
 | `Page.meta(name: "description", content: "...")` | Adds `<meta name="..." content="...">`, escaping both values. | no |
 | `Page.status(404)` | Sets the HTTP status code of the page. | no |

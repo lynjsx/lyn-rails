@@ -200,8 +200,8 @@ Start with `state()`. Reach for context when you notice two islands that need to
 ## Reactive `Page.title`, `Page.head`, `Page.path` & `Page.redirect`
 
 `Page` describes the page being rendered (its full reference is in [Pages & Routing](pages.md#the-page-object)).
-When an interactive component calls `Page.title` or `Page.head` **as a statement at the top level of its body**
-with an argument that reads state, Lyn renders it on the server **and** keeps it updated in the browser:
+When an interactive component calls `Page.title` or `Page.head` **in its body**, also in an `if`, and state decides the
+argument or whether it is called, Lyn renders it on the server **and** keeps it updated in the browser:
 
 ```ruby
 # ui/pages/inbox.lynr
@@ -234,12 +234,23 @@ The details:
   `location.pathname`, and markup that reads it updates after a [shallow navigation](pages.md#shallow-url-updates).
   Using `Page.path` makes a component interactive.
 - **`Page.redirect(url)`**: on the server it redirects (see [Redirects](pages.md#redirects--http-status)); inside an
-  event handler it navigates to `url`, replacing the current history entry. Do not make it depend on state
-  (`Page.redirect(done ? "/thanks" : nil)`): during the server render it redirects whatever value it gets, even `nil`
-  or `""`. Call `navigate("/thanks")` from the handler that sets `done` instead.
+  event handler it navigates to `url`, replacing the current history entry. In an `if` on state
+  (`Page.redirect("/thanks") if done`) the browser navigates when the condition becomes true; calling
+  `navigate("/thanks")` from the handler that sets `done` says the same more directly.
 
-Only top-level statements are tracked. `Page.title(...)` inside an `if` block, or in a helper method, runs on the
-server only.
+They follow the `if`s around them, and the returns before them:
+
+```ruby
+Page.title("Inbox")
+Page.title("(#{unread}) Inbox") if unread > 0
+return <p>All read</p> if unread == 0
+Page.head('<meta name="robots" content="noindex">')   # only while unread > 0
+```
+
+When no `Page.title` applies any more, the page gets the title it had before. A title the server rules out (after
+`return <Login /> unless user`) isn't sent to the browser. In a loop, a block or `begin`/`rescue`, a call that depends
+on state is a compile error; in a helper method, `Page.title(...)` runs on the server only. See
+[Conditions: `if`](components.md#conditions-if).
 
 ---
 
@@ -356,11 +367,11 @@ reload doesn't. Save it on the server if it must persist.
 **3. Using context where state is enough.** Context makes every island using that key update on every change. Keep
 values that only one component needs in `state()`.
 
-**4. Writing `Page.title` inside an `if` or a helper and expecting it to update.** Only a top-level
-`Page.title(...)` statement in the component body is kept in sync. Put the condition inside the argument:
-`Page.title(unread > 0 ? "(#{unread}) Inbox" : "Inbox")`.
+**4. Writing `Page.title` in a helper method and expecting it to update.** Only a `Page.title(...)` in the component's
+own body (also in an `if`) is kept in sync. Let the helper return the text: `Page.title(inbox_title(unread))`.
 
-**5. State-dependent `Page.redirect`.** It always redirects on the server. Use `navigate(url)` in a handler.
+**5. A `Page.redirect` whose condition is true from the start.** The server already redirects then, and the page is never
+shown.
 
 **6. Forgetting `z_index_release`.** Each `z_index_next` without a release makes the next element one higher. Always
 release in the same lambda that closes the element.
