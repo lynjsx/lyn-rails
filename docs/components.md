@@ -359,8 +359,10 @@ Four things it doesn't cover:
   a literal: keep it in data.
 - In the code of an event handler the browser decides, so the page gets every value the handler reads, when the
   element with the handler is shown.
-- A condition is split at `and`, `or` and `not`, also when a local holds it (`show = open && is_admin`). In a helper
-  method (`if visible?(open, is_admin)`) it is one condition that reads state, so the browser decides.
+- A condition is split at `and`, `or`, `not`, `?:`, `if` and `case`, also when a local holds it, set in one step
+  (`show = open && is_admin`) or several (`show = open`, then `show &&= is_admin`), and when it asks `show == true`,
+  `x.nil?` or `level > 2` of such a local. In a helper method (`if visible?(open, is_admin)`) or a calculation
+  (`if weight * factor > 2`) it is one condition that reads state, so the browser decides.
 - The value of a `context()` is always sent, since every component on the page may read it.
 
 The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even when

@@ -47,14 +47,55 @@ module Lyn
       All = Struct.new(:ops)
       Any = Struct.new(:ops)
       Not = Struct.new(:op)
-      Js = Struct.new(:node, :subject)      # read by the browser; with a subject, node is a WhenNode of its case
+      If = Struct.new(:test, :yes, :no)       # test ? yes : no, each a condition
+      Const = Struct.new(:value)              # true or false, whatever the state and the visitor
+      Js = Struct.new(:node, :subject, :pred) # read by the browser; with a subject, node is a WhenNode of its case
+      Held = Struct.new(:value, :pred)        # a local's Value, read by the browser as a whole
       Decided = Struct.new(:atom, :index)   # by the server; index: which `when` of a case
       In = Struct.new(:op, :stmt)           # op, a condition kept in a local, as it stands at stmt
       Flag = Struct.new(:name)              # set by the server when it left through a return that isn't in #root
 
       # A condition the server decides. owner: the markup node whose code it is in (nil: the body itself).
-      # inplace: the condition in the body is replaced by its decided value.
-      Atom = Struct.new(:node, :owner, :stmt, :reach, :points, :kind, :inplace, :seq, :id, keyword_init: true)
+      # inplace: the condition in the body is replaced by its decided value. kind: :if, :case, or what a local (name)
+      # is: :after the statement node, or :param, a prop as given. pred: what is asked about the value.
+      Atom = Struct.new(:node, :owner, :stmt, :reach, :points, :kind, :inplace, :seq, :id, :name, :pred, keyword_init: true)
+
+      # A question about a value other than whether it is truthy: `x == "edit"`, `x > 3`, `x.nil?`. call: the code; hole:
+      # the node in it that stands for the value; args: the literals it is compared with.
+      Pred = Struct.new(:call, :hole, :owner, :name, :args) do
+        def key
+          [owner.object_id, call.location.start_offset, call.location.end_offset, hole.location.start_offset]
+        end
+
+        # The line of the file its code starts on, for what is wrong in it
+        def line
+          owner && ((owner.respond_to?(:code_line) && owner.code_line) || owner.line)
+        end
+
+        # The answer for a value known now: true, false, or nil when only the server can tell
+        def of(value)
+          if %i[present? blank?].include?(name) # (Rails's)
+            blank = value.nil? || value == false || (value.is_a?(String) && value.strip.empty?)
+            return name == :blank? ? blank : !blank
+          end
+          return nil unless value.respond_to?(name)
+          value.public_send(name, *args) ? true : false
+        rescue StandardError
+          nil
+        end
+
+        # ... and for any value that is neither true, false nor nil
+        def of_others
+          return false if name == :nil?
+          literal = args.first
+          name == :!= if %i[== !=].include?(name) && [true, false, nil].include?(literal)
+        end
+
+        # As Ruby code, for the code of a value
+        def ruby(code)
+          "(#{code}).#{name}(#{args.map(&:inspect).join(', ')})"
+        end
+      end
 
       Ctx = Struct.new(:guard, :late, :late_points, :reach, :points, :tail, :nested, :returned, keyword_init: true) do
         def with(**changes)
@@ -72,6 +113,13 @@ module Lyn
         store fill keep_if
       ].to_h { |m| [m, true] }.freeze
       DECLARES = %i[state context live call].freeze
+
+      # What can be asked about a value (see Pred) without running code of the app's, and answers true or false
+      QUESTIONS = %i[
+        == != < <= > >= nil? empty? any? none? zero? positive? negative? even? odd? present? blank? include? member? key?
+        has_key? start_with? end_with? between?
+      ].to_h { |m| [m, true] }.freeze
+      KINDS = %i[true false nil other].freeze
 
       attr_reader :root, :returns, :stmts, :page_values, :states, :last_env, :handlers, :regions
       # What the JavaScript turned out to need of the server's code (see FileCompiler): :markup, the assignments whose
@@ -99,6 +147,14 @@ module Lyn
         @next_id = 0
         @last_env = {}
         @late_at = nil
+        @value_tests = {}
+        @value_kinds = {}.compare_by_identity
+        @can_be = {}.compare_by_identity
+        @decided = {}.compare_by_identity
+        @reads_state = {}.compare_by_identity
+        @partly = {}.compare_by_identity
+        @known = 0
+        @keys = {}
         @found = { markup: {}.compare_by_identity, title: false, plain: [] }
       end
 
@@ -187,53 +243,222 @@ module Lyn
 
       # --- Conditions ------------------------------------------------------------------------------------------------
 
-      # node (a condition) as a tree of All, Any, Not, Js and Decided. blocked: names that are the browser's own there
+      # node (a condition) as a tree of All, Any, Not, If, Js and Decided. blocked: names that are the browser's own there
       # (a block's parameters). block: inside a block, which runs many times, only what stays the same is decided once.
-      # early: the server decides it before the statement, as node is only a part of an expression in it.
-      def test_of(node, stmt, owner: nil, blocked: {}, block: false, reach: stmt.reach, inplace: true, early: false)
+      # early: the server decides it before the statement, as node is only a part of an expression in it. pred: the
+      # condition is not node itself, but this question about its value.
+      def test_of(node, stmt, owner: nil, blocked: {}, block: false, reach: stmt.reach, inplace: true, early: false, pred: nil)
         inner = unwrap(node)
-        if decidable?(inner, stmt.env, owner: owner, blocked: blocked, block: block)
-          return Decided.new(atom(inner, stmt, owner, reach, inplace: inplace, early: early), nil)
+        known = constant(inner, pred)
+        return Const.new(known) unless known.nil?
+        inplace &&= pred.nil?
+        steps = inner.is_a?(Prism::StatementsNode) && inner.body.length != 1
+        if !steps && decidable?(inner, stmt.env, owner: owner, blocked: blocked, block: block)
+          return Decided.new(atom(inner, stmt, owner, reach, inplace: inplace, early: early, pred: pred), nil)
         end
         more = { owner: owner, blocked: blocked, block: block, inplace: inplace, early: early }
         case inner
         when Prism::AndNode, Prism::OrNode
           both = inner.is_a?(Prism::AndNode)
           left = test_of(inner.left, stmt, reach: reach, **more)
-          right = test_of(inner.right, stmt, reach: both_of(reach, can_be(left, both)), **more)
-          kind = both ? All : Any
-          ops = [left, right].flat_map { |t| t.is_a?(kind) ? t.ops : [t] }
-          return kind.new(ops)
+          after = both_of(reach, can_be(left, both))
+          right = test_of(inner.right, stmt, reach: after, pred: pred, **more)
+          return both ? all([left, right]) : any([left, right]) if pred.nil?
+          # (the left side's own value counts when it ends the expression)
+          rest = both_of(reach, can_be(left, !both))
+          left_value = given(inner.left, stmt.env.reject { |k, _| blocked.key?(k) }, pred, !both) || test_of(inner.left, stmt, reach: rest, pred: pred, **more)
+          test = both ? choice(left, right, left_value) : choice(left, left_value, right)
+          return test if follow?(test)
         when Prism::CallNode
-          if inner.name == :! && inner.receiver && inner.arguments.nil?
-            return Not.new(test_of(inner.receiver, stmt, reach: reach, **more))
+          test = call_test(inner, stmt, reach, pred, more)
+          return test if test
+        when Prism::IfNode, Prism::UnlessNode, Prism::CaseNode
+          test = chosen_test(inner, stmt, reach, pred, more)
+          return test if follow?(test)
+        when Prism::StatementsNode
+          test = steps_test(inner, stmt, reach, pred, more)
+          return test if test && follow?(test)
+        when Prism::LocalVariableWriteNode
+          if inner.depth.zero? && owner.nil? # if (show = open && admin)
+            test = test_of(inner.value, stmt, reach: reach, pred: pred, **more, inplace: false)
+            return test if follow?(test)
           end
         end
-        kept_test(inner, stmt.env, blocked) || Js.new(inner, nil)
+        kept = kept_test(inner, stmt.env, blocked, pred)
+        return kept if kept
+        if pred && (kinds(inner, stmt.env.reject { |k, _| blocked.key?(k) }) - %i[true false]).empty? # (n > 0) == true
+          test = answered(pred, Js.new(inner))
+          return test if test
+        end
+        Js.new(inner, nil, pred)
+      end
+
+      # Whether to take a condition apart: when the server decides a part of it, or to tell what it depends on (#whole)
+      def follow?(test)
+        @whole || partly_decided?(test)
+      end
+
+      def whole
+        saved = @whole
+        @whole = true
+        yield
+      ensure
+        @whole = saved
+      end
+
+      # !x, and a question about the value of another expression: x == "edit", x.nil?
+      def call_test(node, stmt, reach, pred, more)
+        if node.name == :! && node.receiver && node.arguments.nil?
+          test = test_of(node.receiver, stmt, reach: reach, **more)
+          return negate(test) if pred.nil?
+          return follow?(test) ? answered(pred, negate(test)) : nil
+        end
+        if %i[all? any? none?].include?(node.name) && node.receiver && node.arguments.nil? && node.block.nil? && # [open, admin].all?
+           (list = unwrap(node.receiver)).is_a?(Prism::ArrayNode) && list.elements.none?(Prism::SplatNode)
+          tests = list.elements.map { |e| test_of(e, stmt, reach: reach, **more) }
+          test = node.name == :all? ? all(tests) : any(tests)
+          return follow?(test) ? answered(pred, node.name == :none? ? negate(test) : test) : nil
+        end
+        test = element_test(node, stmt, pred, more)
+        return test if test && follow?(test)
+        return nil unless (asked = question(node, more[:owner]))
+        test = test_of(asked.hole, stmt, reach: reach, pred: asked, **more)
+        answered(pred, test) if follow?(test)
+      end
+
+      # can["see"], where the body has can = { "see" => open && admin }, or can = open ? user : nil
+      def element_test(node, stmt, pred, more)
+        key = node.arguments&.arguments&.first
+        return nil unless node.name == :[] && node.receiver && node.arguments&.arguments&.length == 1 && literal?(key)
+        list = unwrap(node.receiver)
+        return nil unless list.is_a?(Prism::LocalVariableReadNode) || bare_name?(list)
+        name = list.name.to_s
+        return nil if more[:blocked].key?(name) || !stmt.env[name]&.dep
+        test = element_of(stmt.env[name], literal(key), pred)
+        test || (value_test(stmt.env[name], Pred.new(node, list, more[:owner], :[], [literal(key)])) if pred.nil?)
+      end
+
+      def element_of(value, key, pred)
+        case (tree = value&.tree)
+        when Cond
+          yes = element_of(tree.yes, key, pred)
+          no = element_of(tree.no, key, pred)
+          choice(within(tree.test, tree.stmt), yes, no) if yes && no
+        when Leaf
+          hash = unwrap(tree.node)
+          return nil unless hash.is_a?(Prism::HashNode) && hash.elements.all? { |e| e.is_a?(Prism::AssocNode) && literal?(e.key) }
+          found = hash.elements.reverse.find { |e| literal(e.key) == key }
+          return missing(pred) if found.nil?
+          code = found.value.is_a?(Prism::ImplicitNode) ? found.value.value : found.value
+          within(test_of(code, tree.stmt, inplace: false, early: true, pred: pred), tree.stmt)
+        end
+      end
+
+      # The question a call asks about one value (nil: it isn't one)
+      def question(node, owner)
+        return nil unless QUESTIONS[node.name] && node.receiver && node.block.nil? && !node.safe_navigation?
+        args = node.arguments&.arguments || []
+        hole = node.receiver
+        if %i[== !=].include?(node.name) && args.length == 1 && literal?(hole) # nil == x
+          hole, args = args.first, [hole]
+        end
+        Pred.new(node, hole, owner, node.name, args.map { |a| literal(a) }) if args.all? { |a| literal?(a) } && !literal?(hole)
+      end
+
+      def equal_to(literal_node, owner)
+        Pred.new(literal_node, literal_node, owner, :==, [literal(literal_node)])
+      end
+
+      # A question about a condition, which is true or false
+      def answered(pred, test)
+        return test if pred.nil?
+        case [pred.of(true), pred.of(false)]
+        when [true, false] then test
+        when [false, true] then negate(test)
+        when [true, true], [false, false] then Const.new(pred.of(true))
+        end
+      end
+
+      # if, unless and case as a value: cond ? a : b
+      def chosen_test(node, stmt, reach, pred, more)
+        asked = more.merge(inplace: true) # (of what it asks, only the answer counts)
+        side = lambda do |code, way|
+          code = code.statements if code.is_a?(Prism::ElseNode)
+          next missing(pred) if code.nil?
+          test_of(code, stmt, reach: way, pred: pred, **more)
+        end
+        if node.is_a?(Prism::CaseNode)
+          list = case_tests(node, stmt, reach: reach, **asked)
+          step = lambda do |i, way|
+            next side.call(Flow.else_of(node), way) if i == list.length
+            test, when_node = list[i]
+            choice(test, side.call(when_node.statements, both_of(way, can_be(test, true))), step.call(i + 1, both_of(way, can_be(test, false))))
+          end
+          return step.call(0, reach)
+        end
+        test = test_of(node.predicate, stmt, reach: reach, **asked)
+        test = negate(test) if node.is_a?(Prism::UnlessNode)
+        no = node.is_a?(Prism::UnlessNode) ? Flow.else_of(node) : Flow.next_of(node)
+        yes_test = side.call(node.statements, both_of(reach, can_be(test, true)))
+        choice(test, yes_test, side.call(no, both_of(reach, can_be(test, false))))
+      end
+
+      # A branch of several statements, `x = n + 1` and the like before its value: the value reads those as locals
+      def steps_test(node, stmt, reach, pred, more)
+        *steps, last = node.body
+        return nil if more[:block] || last.nil?
+        env = stmt.env
+        steps.each do |s|
+          return nil unless s.is_a?(Prism::LocalVariableWriteNode) && s.depth.zero? && !declares(s.value) && assignment_in(s.value).nil?
+          here = Stmt.new(**stmt.to_h, env: env, reach: reach)
+          # (dep: the server has no such local before the statement, so it can't decide what reads it by its name)
+          env = env.merge(s.name.to_s => Value.new(name: s.name.to_s, tree: Leaf.new(s.value, here), dep: true, folded: true))
+        end
+        here = Stmt.new(**stmt.to_h, env: env, reach: reach)
+        within(test_of(last, here, reach: reach, pred: pred, **more), here)
       end
 
       # show = open && admin; if show ... : the condition in the local, when the server decides a part of it
-      def kept_test(node, env, blocked)
+      def kept_test(node, env, blocked, pred = nil)
         return nil unless node.is_a?(Prism::LocalVariableReadNode) || bare_name?(node)
         name = node.name.to_s
         return nil if blocked.key?(name) || !env[name]&.dep
-        test = value_test(env[name], 4)
-        test if test && partly_decided?(test)
+        test = value_test(env[name], pred)
+        test if follow?(test)
       end
 
-      def value_test(value, depth)
-        return nil if depth.zero? || !value.is_a?(Value)
-        case (tree = value.tree)
+      # Whether a local's value is truthy (or the answer to pred about it), as a condition on what it was computed from
+      def value_test(value, pred = nil)
+        return missing(pred) if value.nil?
+        @value_tests[[value.object_id, pred&.key, @whole]] ||= follow_value(value, pred)
+      end
+
+      def follow_value(value, pred)
+        tree = value.tree
+        known = constant(unwrap(tree.node), pred) if tree.is_a?(Leaf) && tree.node
+        return Const.new(known) unless known.nil?
+        unless value.dep
+          # (what no state decided the server has computed itself, where it assigned it)
+          return Decided.new(name_atom(value, :after, value.after, pred), nil) if value.after
+          return Decided.new(name_atom(value, :param, @def_node, pred), nil) if tree.is_a?(Given)
+        end
+        case tree
         when Leaf
-          return nil if tree.node.nil? || lambda_node?(tree.node) || node_markup?(tree.node, {})
           # (inplace: false: the local keeps the value itself, not true or false)
-          In.new(test_of(tree.node, tree.stmt, reach: tree.stmt.reach, inplace: false, early: true), tree.stmt)
+          return Held.new(value, pred) if tree.node.nil? || lambda_node?(tree.node)
+          within(test_of(tree.node, tree.stmt, reach: tree.stmt.reach, inplace: false, early: true, pred: pred), tree.stmt)
         when Cond
-          yes = value_test(tree.yes, depth - 1)
-          no = value_test(tree.no, depth - 1)
-          return nil unless (yes || tree.yes.nil?) && (no || tree.no.nil?)
-          chosen = In.new(tree.test, tree.stmt)
-          Any.new([(All.new([chosen, yes]) if yes), (All.new([Not.new(chosen), no]) if no)].compact)
+          choice(within(tree.test, tree.stmt), value_test(tree.yes, pred), value_test(tree.no, pred))
+        when Op
+          return Held.new(value, pred) unless %w[&& ||].include?(tree.kind)
+          both = tree.kind == "&&"
+          before = value_test(tree.before)
+          reach = both_of(tree.stmt.reach, can_be(before, both))
+          after = within(test_of(tree.node, tree.stmt, reach: reach, inplace: false, early: true, pred: pred), tree.stmt)
+          return both ? all([before, after]) : any([before, after]) if pred.nil?
+          kept = answer_for(value_kinds(tree.before), pred, !both) || value_test(tree.before, pred)
+          both ? choice(before, after, kept) : choice(before, kept, after)
+        else Held.new(value, pred)
         end
       end
 
@@ -247,7 +472,7 @@ module Lyn
               reach = both_of(reach, can_be(t, false))
               t
             end
-            [tests.length == 1 ? tests.first : Any.new(tests), w]
+            [tests.length == 1 ? tests.first : any(tests), w]
           end
         end
         parts = [node.predicate, *node.conditions.flat_map(&:conditions)]
@@ -255,53 +480,240 @@ module Lyn
           a = atom(node, stmt, owner, reach, kind: :case, inplace: inplace, early: early)
           return node.conditions.each_with_index.map { |w, i| [Decided.new(a, i), w] }
         end
-        node.conditions.map { |w| [Js.new(w, node.predicate), w] }
+        node.conditions.map do |w|
+          # (when "edit" asks whether the value is "edit")
+          if w.conditions.all? { |c| literal?(c) }
+            test = any(w.conditions.map { |c| test_of(node.predicate, stmt, reach: reach, pred: equal_to(c, owner), **more) })
+            next [test, w] if follow?(test)
+          end
+          [Js.new(w, node.predicate), w]
+        end
       end
 
-      def decided?(test)
+      # --- Building conditions, without the parts that don't matter ---
+
+      def all(tests) = joined(All, tests, false)
+      def any(tests) = joined(Any, tests, true)
+
+      def joined(kind, tests, ends)
+        tests = tests.flat_map { |t| t.is_a?(kind) ? t.ops : [t] }.reject { |t| t.is_a?(Const) && t.value != ends }
+        at = tests.index { |t| t.is_a?(Const) }
+        return Const.new(ends) if at
+        return Const.new(!ends) if tests.empty?
+        tests.length == 1 ? tests.first : kind.new(tests)
+      end
+
+      def negate(test)
         case test
-        when Decided, Flag then true
-        when All, Any then test.ops.all? { |t| decided?(t) }
-        when Not, In then decided?(test.op)
+        when Const then Const.new(!test.value)
+        when Not then test.op
+        else Not.new(test)
+        end
+      end
+
+      def choice(test, yes, no)
+        return test.value ? yes : no if test.is_a?(Const)
+        return yes if yes.equal?(no) || (yes.is_a?(Const) && no.is_a?(Const) && yes.value == no.value)
+        return yes.value ? any([test, no]) : all([negate(test), no]) if yes.is_a?(Const)
+        return no.value ? any([negate(test), yes]) : all([test, yes]) if no.is_a?(Const)
+        If.new(test, yes, no)
+      end
+
+      def within(test, stmt)
+        test.is_a?(Const) || test.is_a?(In) ? test : In.new(test, stmt)
+      end
+
+      # What a local or a branch without a value is: nil
+      def missing(pred)
+        Const.new(pred ? pred.of(nil) == true : false)
+      end
+
+      # The answer for code whose value is known as it stands (else nil)
+      def constant(node, pred)
+        return (pred ? pred.of(literal(node)) : !!literal(node)) if literal?(node)
+        return nil unless jsx_call?(node) || lambda_node?(node) || node.is_a?(Prism::ArrayNode) || node.is_a?(Prism::HashNode)
+        pred ? pred.of_others : true
+      end
+
+      def literal?(node)
+        case node
+        when Prism::TrueNode, Prism::FalseNode, Prism::NilNode, Prism::IntegerNode, Prism::FloatNode, Prism::SymbolNode, Prism::StringNode then true
         else false
         end
       end
 
+      def literal(node)
+        case node
+        when Prism::TrueNode then true
+        when Prism::FalseNode then false
+        when Prism::NilNode then nil
+        when Prism::SymbolNode then node.unescaped.to_sym
+        when Prism::StringNode then node.unescaped
+        else node.value
+        end
+      end
+
+      # The answer to pred about node's value, when it is known to be truthy (or falsy)
+      def given(node, env, pred, truthy)
+        answer_for(kinds(node, env), pred, truthy)
+      end
+
+      def answer_for(kinds, pred, truthy)
+        answers = (kinds & (truthy ? %i[true other] : %i[false nil])).map do |k|
+          case k
+          when :true then pred.of(true)
+          when :false then pred.of(false)
+          when :nil then pred.of(nil)
+          else pred.of_others
+          end
+        end
+        Const.new(answers.first) if answers.uniq.length == 1 && !answers.first.nil?
+      end
+
+      # Which of KINDS the value of node can be
+      def kinds(node, env)
+        node = unwrap(node)
+        return [{ true => :true, false => :false, nil => :nil }.fetch(literal(node), :other)] if literal?(node)
+        case node
+        when Prism::AndNode then (kinds(node.left, env) & %i[false nil]) | kinds(node.right, env)
+        when Prism::OrNode then (kinds(node.left, env) & %i[true other]) | kinds(node.right, env)
+        when Prism::IfNode
+          rest = Flow.next_of(node)
+          branch_kinds(node.statements, env) | (rest.is_a?(Prism::IfNode) ? kinds(rest, env) : branch_kinds(rest, env))
+        when Prism::UnlessNode then branch_kinds(node.statements, env) | branch_kinds(Flow.else_of(node), env)
+        when Prism::CallNode
+          return %i[true false] if node.name == :! || (QUESTIONS[node.name] && node.receiver && !node.safe_navigation?)
+          bare_name?(node) && env[node.name.to_s] ? value_kinds(env[node.name.to_s]) : KINDS
+        when Prism::LocalVariableReadNode then env[node.name.to_s] ? value_kinds(env[node.name.to_s]) : KINDS
+        else KINDS
+        end
+      end
+
+      def branch_kinds(node, env)
+        list = body_of(node)
+        return %i[nil] if list.empty?
+        list.length == 1 ? kinds(list.first, env) : KINDS
+      end
+
+      def value_kinds(value)
+        return %i[nil] if value.nil?
+        @value_kinds[value] ||=
+          case (tree = value.tree)
+          when Leaf then tree.node ? kinds(tree.node, tree.stmt.env) : KINDS
+          when Cond then value_kinds(tree.yes) | value_kinds(tree.no)
+          when Op
+            case tree.kind
+            when "&&" then (value_kinds(tree.before) & %i[false nil]) | kinds(tree.node, tree.stmt.env)
+            when "||" then (value_kinds(tree.before) & %i[true other]) | kinds(tree.node, tree.stmt.env)
+            else KINDS
+            end
+          else KINDS
+          end
+      end
+
+      # --- What is known about a condition ---
+
+      # (An if on state is the browser's, also where its condition turns out to have one answer.)
+      def decided?(test)
+        return false if @reads_state[test]
+        return true if test.is_a?(Decided) || test.is_a?(Flag) || test.is_a?(Const)
+        @decided.fetch(test) { @decided[test] = !parts_of(test).empty? && parts_of(test).all? { |t| decided?(t) } }
+      end
+
       # Whether the server decides any part of it
       def partly_decided?(test)
+        return true if test.is_a?(Decided) || test.is_a?(Flag) || test.is_a?(Const)
+        @partly.fetch(test) { @partly[test] = parts_of(test).any? { |t| partly_decided?(t) } }
+      end
+
+      # Whether its JavaScript could come to a part that state decides though the server's parts settle the whole: then
+      # what that part reads isn't in the page, and the server sends the answer instead (see RbToJs#emit_test)
+      def settled_late?(test)
         case test
-        when Decided, Flag then true
-        when All, Any then test.ops.any? { |t| partly_decided?(t) }
-        when Not, In then partly_decided?(test.op)
+        when All, Any then test.ops.count { |t| partly_decided?(t) && !decided?(t) } > 1
+        when If then !decided?(test.test) && partly_decided?(test.yes) && partly_decided?(test.no)
         else false
+        end
+      end
+
+      def known_id
+        "k#{@known += 1}"
+      end
+
+      # A number for a condition the browser evaluates: the same for the same question about the same values, which has
+      # one answer at a time (nil: not known to be the same). blocked: names of the code around it.
+      def key_of(node, env, blocked, pred = nil)
+        node = unwrap(node)
+        names = names_read(node, env, blocked)
+        return nil if names.nil?
+        code = node.slice.match?(/["'\n]/) ? node.slice : node.slice.delete(" ")
+        key(code, names, pred)
+      end
+
+      def key(code, names, pred)
+        @keys[[code, names, pred&.name, pred&.args]] ||= @keys.length + 1
+      end
+
+      # The values the code of a condition reads, or nil when it may read something else, or change something
+      def names_read(node, env, blocked)
+        names = {}
+        ok = true
+        walk_all(node) do |n|
+          case n
+          when Prism::ConstantReadNode, Prism::ConstantPathNode then ok = false
+          when Prism::LocalVariableReadNode, Prism::CallNode
+            if n.is_a?(Prism::LocalVariableReadNode) || bare_name?(n)
+              name = n.name.to_s
+              ok = false if blocked.key?(name) || !(@states.key?(name) || env[name])
+              names[name] = @states.key?(name) ? 0 : env[name].object_id
+            elsif n.receiver.nil? || MUTATORS[n.name.to_s] || n.name.to_s.end_with?("!", "=") && !%i[! == != <= >=].include?(n.name)
+              ok = false
+            end
+          else
+            ok = false if n.class.name.match?(/Write|TargetNode|ItLocalVariable/)
+          end
+        end
+        names if ok
+      end
+
+      def parts_of(test)
+        case test
+        when All, Any then test.ops
+        when Not, In then [test.op]
+        when If then [test.test, test.yes, test.no]
+        else []
         end
       end
 
       # Which of the server's decisions let test be `want` (true: always possible; see Stmt#reach)
       def can_be(test, want)
-        case test
-        when Decided then [:is, test, want]
-        when Not then can_be(test.op, !want)
-        when In then can_be(test.op, want)
-        when All, Any
-          parts = test.ops.map { |t| can_be(t, want) }
-          parts.reduce { |a, b| test.is_a?(All) == want ? both_of(a, b) : either_of(a, b) }
-        else true
-        end
+        known = (@can_be[test] ||= {})
+        return known[want] if known.key?(want)
+        known[want] =
+          case test
+          when Const then test.value == want
+          when Decided then [:is, test, want]
+          when Not then can_be(test.op, !want)
+          when In then can_be(test.op, want)
+          when If
+            either_of(both_of(can_be(test.test, true), can_be(test.yes, want)), both_of(can_be(test.test, false), can_be(test.no, want)))
+          when All, Any
+            parts = test.ops.map { |t| can_be(t, want) }
+            parts.reduce { |a, b| test.is_a?(All) == want ? both_of(a, b) : either_of(a, b) }
+          else true
+          end
       end
 
-      def both_of(a, b)
-        return b if a == true
-        return a if b == true
-        return false if a == false || b == false
-        [:and, a, b]
-      end
+      def both_of(a, b) = combined(:and, a, b, false)
+      def either_of(a, b) = combined(:or, a, b, true)
 
-      def either_of(a, b)
-        return b if a == false
-        return a if b == false
-        return true if a == true || b == true
-        [:or, a, b]
+      # a and b (or: a or b), with each decision once. ends: the side that settles it alone.
+      def combined(kind, a, b, ends)
+        return ends if a == ends || b == ends
+        return b if a == !ends || a.equal?(b)
+        return a if b == !ends
+        parts = [a, b].flat_map { |r| r[0] == kind ? r.drop(1) : [r] }.uniq { |r| r[0] == :is ? [r[1].atom.object_id, r[1].index, r[2]] : r.object_id }
+        parts.length == 1 ? parts.first : [kind, *parts]
       end
 
       # Marks a condition as one the browser gets: from then on it has a number, and the server's code stores it
@@ -319,6 +731,7 @@ module Lyn
 
       def forget_used!
         @used.clear
+        @known = 0
         @snapshots_used = {}
       end
 
@@ -355,7 +768,7 @@ module Lyn
         queue = out.dup
         while (a = queue.shift)
           atoms_in(a.reach).each do |r|
-            next if out.any? { |o| o.equal?(r) } || (r.owner.nil? && r.node.location.start_offset < point.location.start_offset)
+            next if r.kind == :after || out.any? { |o| o.equal?(r) } || (r.owner.nil? && r.node.location.start_offset < point.location.start_offset)
             out << r
             queue << r
           end
@@ -363,10 +776,15 @@ module Lyn
         out.sort_by(&:seq)
       end
 
+      # { statement => atoms decided right after it, about the local it gave a value }
+      def atoms_after
+        used_atoms.select { |a| a.kind == :after }.group_by(&:node).compare_by_identity
+      end
+
       def atoms_in(reach)
         return [] unless reach.is_a?(Array)
         return [reach[1].atom] if reach[0] == :is
-        atoms_in(reach[1]) + atoms_in(reach[2])
+        reach.drop(1).flat_map { |r| atoms_in(r) }.uniq(&:object_id)
       end
 
       def error!(node, message)
@@ -383,11 +801,18 @@ module Lyn
         node.respond_to?(:subsequent) ? node.subsequent : node.consequent
       end
 
+      # The expression in (parentheses), or in begin ... end, or the only one of a branch
       def unwrap(node)
-        while node.is_a?(Prism::ParenthesesNode) && node.body.is_a?(Prism::StatementsNode) && node.body.body.length == 1
-          node = node.body.body.first
+        loop do
+          inner = case node
+                  when Prism::ParenthesesNode then node.body
+                  when Prism::BeginNode
+                    node.statements if node.rescue_clause.nil? && node.ensure_clause.nil? && node.else_clause.nil?
+                  when Prism::StatementsNode then node.body.first if node.body.length == 1
+                  end
+          return node if inner.nil?
+          node = inner
         end
-        node
       end
 
       def jsx_call?(node)
@@ -494,7 +919,8 @@ module Lyn
         # (`if (user = find(id))`: the condition itself is read with the locals before it)
         stmt = condition(anchor, before, ctx)
         test = test_of(predicate, stmt)
-        test = Not.new(test) if negate
+        test = negate(test) if negate
+        @reads_state[test] = true if reads_state?(predicate, before)
         wait_for(stmt, test, anchor)
         inner = inside(ctx, test, anchor)
         a = walk(body_of(yes), env, inner.with(reach: both_of(ctx.reach, can_be(test, true))))
@@ -514,6 +940,7 @@ module Lyn
         node.conditions.each { |w| w.conditions.each { |c| env = effects(c, env, ctx) } }
         stmt = condition(anchor, env, ctx)
         tests = case_tests(node, stmt)
+        tests.each { |t, w| @reads_state[t] = true if [node.predicate, *w.conditions].compact.any? { |c| reads_state?(c, env) } }
         tests.each { |t, _| wait_for(stmt, t, anchor) }
         step = lambda do |list, c|
           next walk(body_of(Flow.else_of(node)), env, c) if list.empty?
@@ -541,9 +968,9 @@ module Lyn
 
       def each_atom(test, &block)
         case test
-        when Decided then block.call(test.atom)
-        when Not then each_atom(test.op, &block)
-        when All, Any then test.ops.each { |t| each_atom(t, &block) }
+        when Decided then block.call(test.atom) unless test.atom.name
+        when In then nil # (decided where that statement is)
+        else parts_of(test).each { |t| each_atom(t, &block) }
         end
       end
 
@@ -927,11 +1354,20 @@ module Lyn
 
       # --- Conditions the server decides -----------------------------------------------------------------------------
 
-      def atom(node, stmt, owner, reach, kind: :if, inplace: true, early: false)
-        key = [owner.object_id, node.location.start_offset, node.location.end_offset, kind]
-        points = early ? (stmt.hoists + [stmt.node]).compact.uniq(&:object_id) : stmt.hoists
+      def atom(node, stmt, owner, reach, kind: :if, inplace: true, early: false, pred: nil)
+        key = [owner.object_id, node.location.start_offset, node.location.end_offset, kind, pred&.key]
+        # (one that isn't replaced where it stands is decided before the statement)
+        points = early || !inplace ? (stmt.hoists + [stmt.node]).compact.uniq(&:object_id) : stmt.hoists
         @atoms[key] ||= Atom.new(node: node, owner: owner, stmt: stmt, reach: reach, points: points, kind: kind,
-                                 inplace: inplace, seq: (@seq += 1))
+                                 inplace: inplace, seq: (@seq += 1), pred: pred)
+      end
+
+      # What a local is right after the statement that gave it its value, or a prop before the body runs
+      def name_atom(value, kind, node, pred)
+        points = kind == :param ? body_of(@def_node.body).first(1) : []
+        @atoms[[kind, value.object_id, pred&.key]] ||=
+          Atom.new(node: node, owner: nil, stmt: nil, reach: true, points: points, kind: kind, inplace: false,
+                   seq: (@seq += 1), name: value.name, pred: pred)
       end
 
       def decidable?(node, env, owner:, blocked:, block:)

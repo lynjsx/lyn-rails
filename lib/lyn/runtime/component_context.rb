@@ -12,16 +12,23 @@ module Lyn
     #
     # The compiler writes what code needs as [props, state, choices], each choice [condition, what it needs when true,
     # when false]. A condition is the number of one the server decided, [:case, number, index], [:flag, name],
-    # [:allowed, permission], [:not, c], [:and, c, ...], [:or, c, ...], or [:js, needs] for one the browser evaluates.
+    # [:allowed, permission], [:const, true or false], [:not, c], [:and, c, ...], [:or, c, ...], [:if, c, yes, no], or
+    # [:js, needs, key] for one the browser evaluates; those with the same key have the same answer. [:reads, needs, c]:
+    # one the browser evaluates with these needs, made of the conditions of c. [:known, key, c]: the browser asks for
+    # the answer by that key when the server has it, as it doesn't get what it takes to evaluate c.
     class IslandData
       # needs: [{ part of the page => [needs, ...] }, props and state that depend on it]. parts: those rendered.
       def initialize(ifs, needs, parts)
         @ifs = ifs
+        @known = {}
         @props = {}
         @state = {}
         groups, @some_props, @some_state = needs
         ["base", *parts].uniq.each { |part| groups[part]&.each { |n| add(n) } }
       end
+
+      # The answers of [:known, ...] conditions, by key
+      attr_reader :known
 
       def needs_prop?(name) = !@some_props.include?(name) || @props.key?(name)
 
@@ -36,44 +43,123 @@ module Lyn
 
       private
 
-      def add(needs)
+      # held: the answers to the browser's conditions on the ways that lead here, each { key => true or false }
+      def add(needs, held = [{}])
         props, state, choices = needs
         props.each { |n| @props[n] = true }
         state.each { |n| @state[n] = true }
         choices.each do |test, yes, no|
-          result = decided(test)
-          next if result == :failed
-          add_test(test) if result.nil?
-          add(yes) unless result == false
-          add(no) unless result == true
+          can = outcomes(test)
+          add_test(test) if open?(can)
+          to_yes, to_no = can.include?(true) && can.include?(false) ? sides(test, yes, no, held) : [held, held]
+          add(yes, to_yes) if can.include?(true) && to_yes.any?
+          add(no, to_no) if can.include?(false) && to_no.any?
         end
       end
 
-      # true, false, or nil when state decides. :failed when the server has no answer, as the condition raised: then
-      # neither side's data is sent.
-      def decided(test)
-        return @ifs.fetch(test, :failed) unless test.is_a?(Array)
+      # The ways to each side of a choice: after `open && !admin`, a guest who isn't there has open false
+      def sides(test, yes, no, held)
+        asked = keys_of(test)
+        after = [yes, no].map { |n| keys_in(n) }
+        return [held, held] if asked.empty? || (held == [{}] && (asked & after.flatten).empty? && asked.uniq.length == asked.length)
+        ways = few(held.flat_map { |h| ways(test, h) })
+        [true, false].zip(after).map do |want, keys|
+          ways.filter_map { |result, h| h.slice(*keys) if result == want }.uniq
+        end
+      rescue TooMany
+        [[{}], [{}]]
+      end
+
+      # (with more ways than this, what led here is forgotten: the page may get more than it can show, never less)
+      TooMany = Class.new(StandardError)
+      MAX_WAYS = 500
+
+      def few(ways) = ways.length > MAX_WAYS ? raise(TooMany) : ways
+
+      # Each way a condition can come out: [result, the answers it takes]
+      def ways(test, held)
+        return outcomes(test).map { |o| [o, held] } if keys_of(test).empty?
         case test[0]
-        when :case then @ifs.key?(test[1]) ? @ifs[test[1]] == test[2] : :failed
-        when :flag then @ifs[test[1]] == true
-        when :allowed then ::Lyn::Permissions.allowed?(test[1])
-        when :not
-          result = decided(test[1])
-          [true, false].include?(result) ? !result : result
-        when :and, :or
+        when :js
+          return [[held[test[2]], held]] if held.key?(test[2])
+          [true, false].map { |answer| [answer, held.merge(test[2] => answer)] }
+        when :not then ways(test[1], held).map { |o, h| [o == :failed ? o : !o, h] }
+        when :known, :reads then ways(test[2], held)
+        when :if
+          few(ways(test[1], held).flat_map { |o, h| o == :failed ? [[o, h]] : ways(test[o ? 2 : 3], h) }.uniq)
+        else
           ends = test[0] == :or
-          results = test.drop(1).map { |t| decided(t) }
-          return ends if results.include?(ends)
-          return :failed if results.include?(:failed)
-          results.include?(nil) ? nil : !ends
+          out = []
+          left = test.drop(1).reduce([held]) do |going, t|
+            on, done = few(going.flat_map { |h| ways(t, h) }.uniq).partition { |o, _| o == !ends }
+            out.concat(done)
+            on.map(&:last)
+          end
+          out + left.map { |h| [!ends, h] }
         end
       end
 
+      # The keys of the browser's conditions in a test, and in what may be needed
+      def keys_of(test)
+        return [] unless test.is_a?(Array)
+        return test.length > 2 ? [test[2]] : [] if test[0] == :js
+        return keys_of(test[2]) if test[0] == :reads
+        test.drop(1).flat_map { |t| keys_of(t) }
+      end
+
+      def keys_in(needs)
+        (@keys ||= {}.compare_by_identity)[needs] ||= needs[2].flat_map { |test, yes, no| keys_of(test) + keys_in(yes) + keys_in(no) }.uniq
+      end
+
+      # What a condition can come out as for this visitor, whatever the state: true, false, and :failed when the server
+      # has no answer to a part, as that raised. Nothing is sent for what only such a part leads to.
+      def outcomes(test)
+        return [@ifs.fetch(test, :failed)] unless test.is_a?(Array)
+        case test[0]
+        when :const then [test[1]]
+        when :case then [@ifs.key?(test[1]) ? @ifs[test[1]] == test[2] : :failed]
+        when :flag then [@ifs[test[1]] == true]
+        when :allowed then [::Lyn::Permissions.allowed?(test[1]) ? true : false]
+        when :not then outcomes(test[1]).map { |o| o == :failed ? o : !o }
+        when :and, :or then joined(test.drop(1), test[0] == :or)
+        when :if
+          asked = outcomes(test[1])
+          out = asked - [true, false]
+          out |= outcomes(test[2]) if asked.include?(true)
+          out |= outcomes(test[3]) if asked.include?(false)
+          out
+        when :known
+          outcomes(test[2]).tap { |can| @known[test[1]] = can.first unless open?(can) || can == [:failed] }
+        else [true, false]
+        end
+      end
+
+      # Of c && c ... (ends: ||), in order: a part counts when those before it let the condition get to it
+      def joined(tests, ends)
+        out = []
+        tests.each do |t|
+          can = outcomes(t)
+          out |= can - [!ends]
+          return out unless can.include?(!ends)
+        end
+        out | [!ends]
+      end
+
+      # Whether the browser has to evaluate it
+      def open?(can) = can.length > 1
+
+      # What the browser reads to evaluate a condition: the parts of it that this visitor's state decides
       def add_test(test)
         return unless test.is_a?(Array)
         case test[0]
-        when :js then add(test[1])
-        when :and, :or, :not then test.drop(1).each { |t| add_test(t) if decided(t).nil? }
+        when :js, :reads then add(test[1])
+        when :and, :or, :not then test.drop(1).each { |t| add_test(t) if open?(outcomes(t)) }
+        when :known then add_test(test[2])
+        when :if
+          can = outcomes(test[1])
+          add_test(test[1]) if open?(can)
+          add_test(test[2]) if can.include?(true) && open?(outcomes(test[2]))
+          add_test(test[3]) if can.include?(false) && open?(outcomes(test[3]))
         end
       end
     end
@@ -148,7 +234,7 @@ module Lyn
                                 "plain data. Pass a Hash, an Array, a String or a number instead (#{file})"
           end
           props, state, live = data.pick(props, state, live) if data
-          props = props.merge("__if" => ifs) if ifs
+          props = props.merge("__if" => data ? ifs.merge(data.known) : ifs) if ifs
           if title != false && Page.title != title && (before = title || Page.fallback_title)
             props = props.merge("__title" => before)
           end

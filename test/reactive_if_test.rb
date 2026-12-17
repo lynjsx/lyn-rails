@@ -486,6 +486,163 @@ class ReactiveIfTest < Minitest::Test
     end
   end
 
+  # A flag set in several steps, or asked in another way. With n = state(0), admin: and secret:, each shows an admin the
+  # secret once n is 1, and a guest never (name => code, or [code, what a guest reads when n is 1]).
+  FLAGS = {
+    "assigned in an if" => "show = false\nif admin\n  show = n > 0\nend\nv = \"no\"\nv = secret if show",
+    "assigned in both branches" => "if admin\n  show = n > 0\nelse\n  show = false\nend\nv = \"no\"\nv = secret if show",
+    "taken back" => "show = n > 0\nshow = false unless admin\nv = \"no\"\nv = secret if show",
+    "from itself" => "show = n > 0\nshow = show && admin\nv = \"no\"\nv = secret if show",
+    "&&=" => "show = n > 0\nshow &&= admin\nv = \"no\"\nv = secret if show",
+    "||=" => "hide = n == 0\nhide ||= !admin\nv = \"no\"\nv = secret unless hide",
+    "&&= the secret itself" => "v = n > 0\nv &&= admin\nv &&= secret\nv ||= \"no\"",
+    "elsif" => "hide = false\nif !admin\n  hide = true\nelsif n == 0\n  hide = true\nend\nv = \"no\"\nv = secret if !hide",
+    "ten steps" => "show = n > 0\nshow = false unless admin\n#{(3..11).map { |i| "show = false if n == #{i}\n" }.join}v = show ? secret : \"no\"",
+    "a conditional" => "show = admin ? n > 0 : false\nv = show ? secret : \"no\"",
+    "conditionals in conditionals" => "show = n > 5 ? false : (admin ? (n > 0 ? true : false) : false)\nv = show ? secret : \"no\"",
+    "a conditional on state" => "hide = n > 5 ? !admin : (admin ? n == 0 : true)\nv = hide ? \"no\" : secret",
+    "an if as a value" => "show = if admin then n > 0 else false end\nv = show ? secret : \"no\"",
+    "an if as a value without an else" => "show = if admin\n  n > 0\nend\nv = show ? secret : \"no\"",
+    "an unless as a value" => "show = unless admin then false else n > 0 end\nv = show ? secret : \"no\"",
+    "a branch of several steps" => "show = if n > 0\n  x = n\n  y = admin\n  x > 0 && y\nelse\n  false\nend\nv = show ? secret : \"no\"",
+    "a case as a value" => "show = case admin when true then n > 0 else false end\nv = show ? secret : \"no\"",
+    "a case on state as a value" => "show = case n when 0 then false else admin end\nv = show ? secret : \"no\"",
+    "a case without a subject" => "show = case when !admin then false when n > 0 then true else false end\nv = show ? secret : \"no\"",
+    "a case on the flag" => "show = admin ? n > 0 : false\ncase show\nwhen true then v = secret\nelse v = \"no\"\nend",
+    "through other locals" => "a = admin && n > 0\nb = a\nc = !b\nd = c ? false : b\nv = d || (a && b) ? secret : \"no\"",
+    "two ways in" => "staff = admin == true\nshow = (n > 0 && admin) || (n > 1 && staff)\nv = show ? secret : \"no\"",
+    "unless and else" => "show = admin ? n > 0 : false\nunless show\n  v = \"no\"\nelse\n  v = secret\nend",
+    "an assignment in the condition" => "v = \"no\"\nif (show = n > 0 && admin)\n  v = secret\nend",
+    "all?" => "v = [n > 0, admin].all? ? secret : \"no\"",
+    "any?" => "v = [n == 0, !admin].any? ? \"no\" : secret",
+    "in a hash" => "can = { \"see\" => admin && n > 0 }\nv = can[\"see\"] ? secret : \"no\"",
+    "== true" => "show = admin ? n > 0 : false\nv = show == true ? secret : \"no\"",
+    "true ==" => "show = admin ? n > 0 : false\nv = true == show ? secret : \"no\"",
+    "!= true" => "show = n > 0 && admin\nv = show != true ? \"no\" : secret",
+    "== false" => "show = n > 0 && admin\nv = show == false ? \"no\" : secret",
+    "!= false" => "show = admin ? n > 0 : false\nv = show != false ? secret : \"no\"",
+    "!!" => "show = admin ? n > 0 : false\nv = !!show ? secret : \"no\"",
+    "nil?" => "x = admin && n > 0 ? n : nil\nv = x.nil? ? \"no\" : secret",
+    "not nil?" => "x = nil\nx = n if admin && n > 0\nv = !x.nil? ? secret : \"no\"",
+    "!= nil" => "x = admin ? (n > 0 ? \"x\#{n}\" : nil) : nil\nv = x != nil ? secret : \"no\"",
+    "nil ==" => "x = if admin then (n if n > 0) end\nv = nil == x ? \"no\" : secret",
+    "nil? in a local" => "x = admin && n > 0 ? n : nil\ngone = x.nil?\nv = gone ? \"no\" : secret",
+    "markup or nil" => "x = admin && n > 0 ? <b>{n}</b> : nil\nv = x.nil? ? \"no\" : secret",
+    "a text" => "mode = admin ? (n > 0 ? \"edit\" : \"view\") : \"view\"\nv = mode == \"edit\" ? secret : \"no\"",
+    "a number" => "level = 0\nlevel = 2 if admin\nlevel = 1 if n == 0\nv = level >= 2 ? secret : \"no\"",
+    "a prop assigned again" => "admin = false if n == 0\nv = admin ? secret : \"no\"",
+    "a prop &&=" => "admin &&= n > 0\nv = admin ? secret : \"no\"",
+    "the same question again" => ["if n > 0 && !admin\n  v = \"denied\"\nelsif n > 0\n  v = secret\nelse\n  v = \"no\"\nend", "denied"],
+    "the same question in a case" => ["tab = n > 0 ? \"pay\" : \"home\"\nif tab == \"pay\" && !admin\n  v = \"denied\"\nelse\n  case tab\n  when \"pay\" then v = secret\n  else v = \"no\"\n  end\nend", "denied"],
+    "the same question in a local" => ["on = n > 0\nbad = on && !admin\nv = bad ? \"denied\" : (on ? secret : \"no\")", "denied"],
+    "taken back for a guest" => ["v = \"no\"\nv = secret if n > 0\nv = \"denied\" if n > 0 && !admin", "denied"]
+  }.freeze
+
+  FLAGS.each do |name, (code, denied)|
+    define_method("test_flag_#{name.gsub(/\W+/) { |x| x.bytes.join('_') }}") do
+      flag_page("#{indent(code)}\n  return <main>#{INC}<p id=\"out\">{v}</p></main>")
+      assert_flag(name, denied || "no")
+    end
+  end
+
+  # ... and in the markup itself
+  {
+    "a conditional" => "{show ? secret : \"no\"}", "== true" => "{show == true ? secret : \"no\"}", "!!" => "{!!show ? secret : \"no\"}",
+    "and" => "{show && secret}{show ? \"\" : \"no\"}", "or" => "{show ? \"\" : \"no\"}{show ? secret : \"\"}", "unless" => "{(secret unless !show) || \"no\"}",
+    "case" => "{case show when true then secret else \"no\" end}", "nil?" => "{x.nil? ? \"no\" : secret}",
+    "a list" => "{[1].map { |i| show && i > 0 ? secret : \"no\" }}", "an element" => "{show ? <b title={secret}>{secret}</b> : \"no\"}"
+  }.each do |name, markup|
+    define_method("test_flag_in_markup_#{name.gsub(/\W+/) { |x| x.bytes.join('_') }}") do
+      flag_page("  show = admin ? n > 0 : false\n  x = show ? n : nil\n  return <main>#{INC}<p id=\"out\">#{markup}</p></main>")
+      assert_flag(name)
+    end
+  end
+
+  def test_flags_and_returns
+    {
+      "an early return unless" => "show = admin ? n > 0 : false\nreturn <main>#{INC}<p id=\"out\">no</p></main> unless show\nv = secret\nreturn <main>#{INC}<p id=\"out\">{v}</p></main>",
+      "&&= and a return" => "show = n > 0\nshow &&= admin\nif show\n  return <main>#{INC}<p id=\"out\">{secret}</p></main>\nend\nreturn <main>#{INC}<p id=\"out\">no</p></main>",
+      "a guest turned away first" => "if n > 0 && !admin\n  return <main>#{INC}<p id=\"out\">denied</p></main>\nend\nreturn <main>#{INC}<p id=\"out\">{secret}</p></main> if n > 0\nreturn <main>#{INC}<p id=\"out\">no</p></main>"
+    }.each do |name, code|
+      flag_page(indent(code))
+      assert_flag(name, name.include?("guest") ? "denied" : "no")
+    end
+  end
+
+  def test_a_flag_and_the_page_title
+    flag_page("  show = n > 0\n  show &&= admin\n  Page.title(show ? secret : \"no\")\n  return <main>#{INC}</main>")
+    assert_equal %w[no no], run_page("/", %w[inc], watch: [], title: true)["title"]
+    refute_includes @body, "s3cr3t-v4lue"
+    assert_equal %w[no s3cr3t-v4lue], run_page("/", %w[inc], watch: [], title: true, user: { "id" => 1 })["title"]
+  end
+
+  # What a flag is made of isn't sent either, and a handler still sees the flag as it is
+  def test_the_parts_of_a_flag
+    page("index", <<~'LYNR')
+      def Panel(admin:, code:)
+        n = state(0)
+        said = state("")
+        show = n.to_s == code
+        hide = !show
+        hide = true unless admin
+        v = hide ? "no" : "yes"
+        return <main><button id="inc" onClick={-> { n += 1 }}>+</button><p id="out">{v}</p></main>
+      end
+
+      def Index
+        return <div><Panel admin={Auth.user.is_a?(Hash)} code={"1"} /></div>
+      end
+    LYNR
+    assert_equal %w[no no no], click("/", "inc", 2)["out"]
+    refute_includes @body, '"code"'
+    assert_equal %w[no yes no], run_page("/", %w[inc inc], user: { "id" => 1 })["out"]
+  end
+
+  class Gate
+    attr_reader :asked
+
+    def initialize = @asked = []
+    def method_missing(name, *) = (@asked << name; name != :closed?)
+    def respond_to_missing?(*) = true
+  end
+
+  # The server decides in the order of the code: what an earlier condition rules out isn't asked
+  def test_conditions_are_asked_in_order
+    page("index", <<~'LYNR')
+      def Panel(gate:)
+        n = state(0)
+        return <main>away</main> if n > 8
+        return <main><button id="inc" onClick={-> { n += 1 }}>{n}</button></main> if gate.first?
+        show = n > 0 && gate.second?
+        show &&= gate.third?
+        return <main><button id="inc" onClick={-> { n += 1 }}>{show ? "yes" : "no"}</button></main>
+      end
+
+      def Other(gate:)
+        n = state(0)
+        show = gate.closed? ? gate.never? && n > 0 : n > 0
+        show = show && gate.open? && gate.last?
+        return <p onClick={-> { n += 1 }}>{show ? "yes" : "no"}</p>
+      end
+
+      def Index
+        return <div><Panel gate={$lyn_if_gates[0]} /><Other gate={$lyn_if_gates[1]} /></div>
+      end
+    LYNR
+    $lyn_if_gates = [Gate.new, Gate.new]
+    get("/")
+    assert_equal %i[first?], $lyn_if_gates[0].asked.uniq
+    assert_equal %i[closed? open? last?], $lyn_if_gates[1].asked.uniq
+  ensure
+    $lyn_if_gates = nil
+  end
+
+  def test_and_with_one_sign_is_an_error_that_says_what_to_write
+    src = "def Index(admin: false)\n  n = state(0)\n  show = n > 0\n  show &= admin\n  return <p>{show ? 1 : 2}</p>\nend\n"
+    err = assert_raises(Lyn::CompileError) { Lyn::Compiler::FileCompiler.compile_source(src, file: "t.lynr") }
+    assert_match(/\At\.lynr:4:.*the & operator isn't supported in the browser: use &&/, err.message)
+  end
+
   def test_the_server_decides_admin_though_open_is_false_at_first
     page("index", <<~'LYNR')
       def Index(admin: false)
@@ -694,6 +851,27 @@ class ReactiveIfTest < Minitest::Test
   end
 
   private
+
+  # A page with a component that has n, a counter on state, and the props admin (true for a user) and secret
+  def flag_page(body)
+    page("index", <<~LYNR)
+      def Panel(admin:, secret:)
+        n = state(0)
+      #{body}
+      end
+
+      def Index
+        return <div><Panel admin={Auth.user.is_a?(Hash)} secret={"s3cr3t-" + "v4lue"} /></div>
+      end
+    LYNR
+  end
+
+  def assert_flag(name, denied = "no")
+    assert_equal ["no", denied, denied], click("/", "inc", 2)["out"], "#{name}: a guest"
+    refute_includes @body, "s3cr3t-v4lue", "#{name}: a guest's page"
+    assert_equal ["no", "s3cr3t-v4lue", "s3cr3t-v4lue"], run_page("/", %w[inc inc], user: { "id" => 1 })["out"], "#{name}: an admin"
+    assert_includes @body, "s3cr3t-v4lue", name
+  end
 
   def indent(code, by = "  ") = code.lines.map { |l| by + l }.join
 
