@@ -3,6 +3,7 @@
 require "json"
 require "securerandom"
 require "fileutils"
+require_relative "config"
 require_relative "runtime/live_hub"
 
 module Lyn
@@ -33,8 +34,9 @@ module Lyn
         @handlers = {}
         @jobs = {}
         @order = []
+        @stamps = {}
         @mutex = Mutex.new
-        load_persisted! if @storage_dir
+        sync_from_disk!
       end
 
       def define(name, max_attempts: 3, &handler)
@@ -93,7 +95,7 @@ module Lyn
           "percent" => rec["percent"],
           "message" => rec["message"],
           "attempts" => rec["attempts"],
-          "error" => rec["error"],
+          "error" => rec["error"] && (Lyn::Config.production? ? "Job failed" : rec["error"]),
           "result" => rec["result"]
         }
       end
@@ -101,15 +103,16 @@ module Lyn
       def work_next(now: Time.now.to_f)
         rec = nil
         @mutex.synchronize do
-          id = @order.find do |jid|
-            j = @jobs[jid]
-            j && j["status"] == "queued" && j["available_at"] <= now
+          with_dir_lock do
+            rec = next_due(now)
+            if rec.nil? && sync_from_disk!
+              rec = next_due(now)
+            end
+            return nil unless rec
+            rec["status"] = "running"
+            rec["attempts"] += 1
+            persist!(rec)
           end
-          return nil unless id
-          rec = @jobs[id]
-          rec["status"] = "running"
-          rec["attempts"] += 1
-          persist!(rec)
         end
 
         publish_progress(rec)
@@ -164,15 +167,18 @@ module Lyn
       private
 
       def fail_job(rec, err_msg)
+        # The message goes to browsers that follow the job (progress, live events). In production what went wrong (paths,
+        # host names, SQL) stays on the server, in failed_jobs and the job's file
+        shown = Lyn::Config.production? ? "the job raised an error" : err_msg
         @mutex.synchronize do
           rec["error"] = err_msg
           if rec["attempts"] < rec["max_attempts"]
             rec["status"] = "queued"
             rec["available_at"] = Time.now.to_f + (2**rec["attempts"])
-            rec["message"] = "Retry #{rec['attempts']}/#{rec['max_attempts']}: #{err_msg}"
+            rec["message"] = "Retry #{rec['attempts']}/#{rec['max_attempts']}: #{shown}"
           else
             rec["status"] = "failed"
-            rec["message"] = "Failed: #{err_msg}"
+            rec["message"] = "Failed: #{shown}"
           end
           persist!(rec)
         end
@@ -185,21 +191,71 @@ module Lyn
         Runtime::LiveHub.notify("jobs", { id: rec["id"], name: rec["name"], status: rec["status"], percent: rec["percent"] })
       end
 
+      JOB_ID = /\Ajob_[0-9a-f]{12}\z/
+
+      # Written next to it, then renamed: another process never reads half a job
       def persist!(rec)
         return unless @storage_dir
-        File.open(File.join(@storage_dir, "#{rec['id']}.json"), File::WRONLY | File::CREAT | File::TRUNC, 0o600) do |f|
-          f.write(JSON.generate(rec))
+        path = File.join(@storage_dir, "#{rec['id']}.json")
+        tmp = "#{path}.#{Process.pid}.tmp"
+        File.open(tmp, File::WRONLY | File::CREAT | File::TRUNC, 0o600) { |f| f.write(JSON.generate(rec)) }
+        File.rename(tmp, path)
+        @stamps[rec["id"]] = stamp(path)
+      end
+
+      def stamp(path)
+        st = File.stat(path)
+        [st.ino, st.mtime.to_r, st.size]
+      rescue SystemCallError
+        nil
+      end
+
+      # Taking a job is one step for all processes that share the folder: only one of them gets it
+      def with_dir_lock
+        return yield unless @storage_dir
+        File.open(File.join(@storage_dir, ".lock"), File::RDWR | File::CREAT, 0o600) do |f|
+          f.flock(File::LOCK_EX)
+          yield
         end
       end
 
-      def load_persisted!
-        Dir.glob(File.join(@storage_dir, "job_*.json")).sort.each do |f|
-          rec = JSON.parse(File.read(f, encoding: "UTF-8"))
-          @jobs[rec["id"]] = rec
-          @order << rec["id"]
-        rescue StandardError
-          nil
+      # The first job that is queued and due, as its file says now: another process may have taken it since
+      def next_due(now)
+        @order.each do |id|
+          next unless due?(@jobs[id], now)
+          read_job!(id) if @storage_dir
+          return @jobs[id] if due?(@jobs[id], now)
         end
+        nil
+      end
+
+      def due?(job, now)
+        job && job["status"] == "queued" && job["available_at"] <= now
+      end
+
+      # Reads the jobs other processes added or changed. false when the folder is as it was at the last look
+      def sync_from_disk!
+        return false unless @storage_dir
+        changed = File.stat(@storage_dir).mtime.to_r
+        return false if changed == @dir_seen
+        # A folder changed within the last second may change again within the same clock tick: look again next time
+        @dir_seen = Time.now.to_r - changed > 1 ? changed : nil
+        Dir.glob(File.join(@storage_dir, "job_*.json")).sort.each { |f| read_job!(File.basename(f, ".json")) }
+        true
+      end
+
+      def read_job!(id)
+        return unless JOB_ID.match?(id)
+        path = File.join(@storage_dir, "#{id}.json")
+        seen = stamp(path)
+        return if seen.nil? || seen == @stamps[id]
+        rec = JSON.parse(File.read(path, encoding: "UTF-8"))
+        return unless rec.is_a?(Hash) && rec["id"] == id
+        @order << id unless @jobs.key?(id)
+        @jobs[id] = rec
+        @stamps[id] = seen
+      rescue StandardError
+        nil
       end
     end
 

@@ -110,7 +110,8 @@ module Lyn
       out = {}
       ENV.keys.sort.each do |k|
         next unless k.start_with?("LYN_", "RAILS_", "RACK_", "RUBY", "PORT", "HOST") || k == "APP_ENV"
-        val = ENV[k].to_s
+        # ... and the password in a URL (redis://:secret@host), whatever the variable is called
+        val = ENV[k].to_s.gsub(%r{(://)[^/@\s]*@}, "\\1••••@")
         out[k] = SECRET_ENV_RE.match?(k) ? "•••••••• (redacted)" : val
       end
       out
