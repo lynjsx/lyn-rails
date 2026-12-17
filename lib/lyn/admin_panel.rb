@@ -840,6 +840,7 @@ module Lyn
                    invoke_registered_callable(target[:callable], args, request)
                  else
                    fn_def = target[:fn_def]
+                   @project.server_registry.check_guard!(fn_def.name, args, request, active_user) unless target[:endpoint]
                    @project.server_registry.authorize!(fn_def, active_user, request)
                    invoke_fn_def(target[:mod], fn_def, args, request)
                  end

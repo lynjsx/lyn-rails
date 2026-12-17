@@ -84,14 +84,15 @@ module Lyn
         current_user = resolver.call(request) if current_user.nil? && resolver
         current_user = request.user if current_user.nil? && !resolver && request.respond_to?(:user)
 
-        # Global RPC guard
-        rpc_guard = guard
-        if rpc_guard && !rpc_guard.call(fn_name, args, request, current_user)
-          raise AuthError.new("Forbidden", 403)
-        end
-
+        check_guard!(fn_name, args, request, current_user)
         authorize!(entry.fn_def, current_user, request)
         call_with_params(entry.mod, entry.fn_def, args, request)
+      end
+
+      # config.rpc_guard, which every server function call has to pass (from the Admin Console too)
+      def check_guard!(fn_name, args, request, user)
+        rpc_guard = guard
+        raise AuthError.new("Forbidden", 403) if rpc_guard && !rpc_guard.call(fn_name, args, request, user)
       end
 
       # `auth`, `permission`, and `rate_limit` above a server function, endpoint or page.

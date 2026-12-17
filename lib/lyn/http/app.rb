@@ -125,14 +125,23 @@ module Lyn
         dispatch_with_middleware(req).to_rack
       end
 
-      # Runs the block with this thread's signed-in user put back as it was afterwards. A web server's threads serve
-      # one visitor after another: without this, a user a middleware or page signed in with Lyn::Auth.login stayed on
-      # the thread, and the next visitor it served was that user.
+      AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request].freeze
+
+      # Runs the block with this thread's signed-in user and Permissions.grant put back as they were afterwards. A web
+      # server's threads serve one visitor after another: without this, a user a middleware or page signed in with
+      # Lyn::Auth.login stayed on the thread, and the next visitor it served was that user.
       def self.isolate_auth
-        saved = [Thread.current[:lyn_current_user_set], Thread.current[:lyn_current_user]]
+        saved = AUTH_STATE.map { |k| Thread.current[k] }
+        # A login or grant made before any request (in bootstrap.rb, for trying things out) stays on that thread. On a
+        # server that answers requests on it, every visitor was that user: not in production.
+        if !Thread.current[:lyn_in_request] && Lyn::Config.production?
+          Thread.current[:lyn_granted_permissions] = nil
+          Thread.current[:lyn_current_user_set] = Thread.current[:lyn_current_user] = nil unless Thread.current[:lyn_user_scoped]
+        end
+        Thread.current[:lyn_in_request] = true
         yield
       ensure
-        Thread.current[:lyn_current_user_set], Thread.current[:lyn_current_user] = saved
+        AUTH_STATE.zip(saved) { |k, v| Thread.current[k] = v } if saved
       end
 
       # RPC calls and JSON bodies get the smaller config.max_json_bytes; anything else (uploads) max_body_bytes
@@ -387,7 +396,9 @@ module Lyn
             r = handle_page(hit[0], hit[1], req)
             return req.method == "HEAD" ? Response.new("", status: r.status, headers: r.headers) : r
           elsif @project.not_found_route
-            res = @project.render_page_route(@project.not_found_route, request_path: path)
+            res = Lyn::Auth.with_user(resolve_user(req)) do
+              @project.render_page_route(@project.not_found_route, request_path: path)
+            end
             return req.method == "HEAD" ? Response.new("", status: 404, headers: { "content-type" => "text/html; charset=utf-8" }) : Response.html(res[:html], status: 404)
           end
         end
@@ -613,9 +624,11 @@ module Lyn
       def handle_page(route, path_params, req)
         user = resolve_user(req)
         Lyn::Auth.with_user(user) do
-          if route.comp_def.auth || route.comp_def.rate_limit
+          # The page's own guards and those of the layouts around it: `auth` above a Layout protects its pages
+          guarded = [*route.layouts.map(&:last), route.comp_def].select { |c| c.auth || c.rate_limit }
+          if guarded.any?
             begin
-              @project.server_registry.authorize!(route.comp_def, user, req)
+              guarded.each { |c| @project.server_registry.authorize!(c, user, req) }
             rescue AuthError => e
               if e.status == 401 && @project.config.login_path
                 sep = @project.config.login_path.include?("?") ? "&" : "?"
