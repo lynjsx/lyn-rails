@@ -80,7 +80,7 @@ module Lyn
           # (the only return there is, is always rendered)
           only = groups.keys - ["base"] if comp.flow.returns.length == 1
           groups = groups.each_with_object({}) { |(k, list), all| (all[only&.include?(k) && k.start_with?("r", "b") ? "base" : k] ||= []).concat(list) }
-          groups = groups.transform_values(&:uniq)
+          groups = groups.transform_values { |list| list.map { |n| settle(n) }.uniq }
           always = groups.fetch("base", []).each_with_object([{}, {}]) do |(p, s, _), (props, state)|
             p.each { |n| props[n] = true }
             s.each { |n| state[n] = true }
@@ -96,6 +96,74 @@ module Lyn
         end
       end
 
+      # What one piece of browser code needs (see RbToJs::Needs), without the choices that say nothing about what to
+      # send: those that state makes, unless the server decides something and the same condition is asked again
+      def settle(needs)
+        return merged(needs) unless decides?(needs)
+        keys = keys_in(needs).tally.select { |_, n| n > 1 }
+        sifted(needs, keys)
+      end
+
+      def sifted(needs, keys)
+        out = [needs[0].dup, needs[1].dup, []]
+        needs[2].each do |test, yes, no|
+          test = sifted_test(test, keys)
+          yes = sifted(yes, keys)
+          no = sifted(no, keys)
+          if decides_test?(test) || (keys_in_test(test).any? && [yes, no].any? { |n| n.any?(&:any?) })
+            out[2] << [test, yes, no]
+          else
+            [test_needs(test), yes, no].each { |n| out.each_with_index { |list, i| list.concat(n[i]) } }
+          end
+        end
+        out.each(&:uniq!)
+      end
+
+      def sifted_test(test, keys)
+        return test unless test.is_a?(Array)
+        return [:js, sifted(test[1], keys), *(test[2] if keys[test[2]])] if test[0] == :js
+        if test[0] == :reads
+          return [:js, sifted(test[1], keys)] if keys_in_test(test[2]).none? { |k| keys[k] }
+          return [:reads, sifted(test[1], keys), sifted_test(test[2], keys)]
+        end
+        test.map { |t| sifted_test(t, keys) }
+      end
+
+      def merged(needs)
+        needs[2].each_with_object([needs[0].dup, needs[1].dup, []]) do |(test, yes, no), out|
+          [test_needs(test), yes, no].each { |n| merged(n).each_with_index { |list, i| out[i].concat(list) } }
+        end.each(&:uniq!)
+      end
+
+      # What the conditions in a test that state decides need
+      def test_needs(test)
+        return [[], [], []] unless test.is_a?(Array)
+        return test[1] if %i[js reads].include?(test[0])
+        test.drop(1).map { |t| test_needs(t) }.reduce([[], [], []]) { |a, b| a.zip(b).map { |x, y| x + y } }
+      end
+
+      def decides?(needs)
+        needs[2].any? { |test, yes, no| decides_test?(test) || decides?(yes) || decides?(no) }
+      end
+
+      def decides_test?(test)
+        return true if test.is_a?(Integer)
+        return false unless test.is_a?(Array)
+        return decides?(test[1]) if %i[js reads].include?(test[0])
+        %i[case flag allowed const].include?(test[0]) || test.drop(1).any? { |t| decides_test?(t) }
+      end
+
+      def keys_in(needs)
+        needs[2].flat_map { |test, yes, no| keys_in_test(test) + keys_in(yes) + keys_in(no) }
+      end
+
+      def keys_in_test(test)
+        return [] unless test.is_a?(Array)
+        return [*test[2], *keys_in(test[1])] if test[0] == :js
+        return keys_in_test(test[2]) + keys_in(test[1]) if test[0] == :reads
+        test.drop(1).flat_map { |t| keys_in_test(t) }
+      end
+
       def names_in(needs, props, state)
         needs[0].each { |n| props[n] = true }
         needs[1].each { |n| state[n] = true }
@@ -108,8 +176,8 @@ module Lyn
 
       def names_in_test(test, props, state)
         return unless test.is_a?(Array)
-        return names_in(test[1], props, state) if test[0] == :js
-        test.drop(1).each { |t| names_in_test(t, props, state) } if %i[and or not].include?(test[0])
+        return names_in(test[1], props, state) if %i[js reads].include?(test[0])
+        test.drop(1).each { |t| names_in_test(t, props, state) } if %i[and or not if known].include?(test[0])
       end
 
       def derive_module_name(file, fp)

@@ -381,13 +381,15 @@ module Lyn
         edits.concat(atom_edits(nil))
         top = @comp.prism_node.body.is_a?(Prism::StatementsNode) ? @comp.prism_node.body.body : []
         snapshots = @flow.snapshots
+        decided_after = @flow.atoms_after
         points = {}.compare_by_identity
         @flow.used_atoms.each { |a| a.points.each { |pt| points[pt] = true } }
-        [*points.keys, *snapshots.keys, *@groups_on.keys].uniq(&:object_id).each do |node|
+        [*points.keys, *snapshots.keys, *decided_after.keys, *@groups_on.keys].uniq(&:object_id).each do |node|
           first = decide_before(node, "; ") unless top.any? { |t| t.equal?(node) }
           later = (snapshots[node] || []).map do |key, name|
             "__lyn_props[#{key.inspect}] = #{name} if ::Lyn::Runtime::ComponentContext.json_safe?(#{name})"
           end
+          (decided_after[node] || []).each { |a| later << "begin; __lyn_if[#{a.id}] = #{atom_value(a)}; rescue ::StandardError; end" }
           later << "__lyn_on[#{@groups_on[node].inspect}] = true" if @groups_on[node]
           next if first.nil? && later.empty?
           edits << Edit.new(from: node.location.start_offset, to: node.location.end_offset, level: 0,
@@ -429,7 +431,11 @@ module Lyn
       def atom_value(atom)
         src = source_of(atom.owner)
         slice = ->(n) { src.byteslice(n.location.start_offset, n.location.length) }
-        return "((#{slice.call(atom.node)}) ? true : false)" if atom.kind == :if
+        unless atom.kind == :case
+          code = atom.name || slice.call(atom.node)
+          code = atom.pred.ruby(code) if atom.pred
+          return "((#{code}) ? true : false)"
+        end
         whens = atom.node.conditions.each_with_index.map { |w, i| "when #{w.conditions.map(&slice).join(', ')} then #{i}" }
         "(case (#{slice.call(atom.node.predicate)}) #{whens.join(' ')} else #{whens.length} end)"
       end
@@ -448,7 +454,7 @@ module Lyn
 
       def reach_code(reach)
         return reach.to_s unless reach.is_a?(Array)
-        return "(#{reach_code(reach[1])} #{reach[0] == :and ? '&&' : '||'} #{reach_code(reach[2])})" unless reach[0] == :is
+        return "(#{reach.drop(1).map { |r| reach_code(r) }.join(reach[0] == :and ? ' && ' : ' || ')})" unless reach[0] == :is
         id = reach[1].atom.id
         index = reach[1].index
         wanted = index.nil? ? "__lyn_if[#{id}] == #{reach[2]}" : "__lyn_if[#{id}] #{reach[2] ? '==' : '!='} #{index}"
