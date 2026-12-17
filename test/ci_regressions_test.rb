@@ -3,6 +3,8 @@
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
+require "open3"
+require "rbconfig"
 require_relative "../lib/lyn_rails"
 
 # Regressions for the bugs Lyn PHP's CI found only on some runtime versions or setups, checked here too:
@@ -354,5 +356,17 @@ class CiRegressionsTest < Minitest::Test
     assert_includes js, 'return ("b");'
     perm = Prism.parse("Lyn::Permissions.allowed?('a')").value.statements.body.first
     assert_includes tr.emit_expr(perm), '__pe.rb.is_allowed("a")'
+  end
+
+  # --- The gem declares no dependencies, so it may only require what ships with Ruby itself -------
+
+  # base64 left Ruby's default gems in 3.4, and `lynr` failed to start on a clean install. --disable-gems hides
+  # every installed gem, so a require of anything else fails here too.
+  def test_loads_without_any_installed_gem
+    lib = File.expand_path("../lib", __dir__)
+    out, status = Open3.capture2e(RbConfig.ruby, "--disable-gems", "-I", lib, "-e",
+                                  'require "lyn_rails"; require "lyn/cli"; print Lyn::VERSION')
+    assert status.success?, out
+    assert out.end_with?(Lyn::VERSION), out
   end
 end
