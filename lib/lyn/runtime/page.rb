@@ -21,6 +21,12 @@ module Lyn
           state[:title] = val.nil? ? nil : val.to_s
         end
 
+        # The title of a page no component gives one (nil: whoever renders the document decides)
+        def fallback_title(val = nil)
+          return state[:fallback_title] if val.nil?
+          state[:fallback_title] = val.to_s
+        end
+
         def head(html = nil)
           return state[:head] if html.nil?
           state[:head] << html.to_s
@@ -61,7 +67,7 @@ module Lyn
         private
 
         def default_state(path: "/")
-          { title: nil, head: [], status: 200, redirect: nil, path: path.to_s }
+          { title: nil, head: [], status: 200, redirect: nil, path: path.to_s, fallback_title: nil }
         end
       end
     end

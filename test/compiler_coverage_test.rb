@@ -380,7 +380,8 @@ class CompilerCoverageTest < Minitest::Test
     # Test RubyEmitter unknown JSX node fallback & fragment jsx_reactive_or_interactive?
     em = Lyn::Compiler::RubyEmitter.new(an, module_const: "Lyn::Compiled::M_Dummy")
     assert_equal "::Lyn::Runtime::RawHtml.new('')", em.send(:emit_jsx_ruby, :unknown_node, nil)
-    em.instance_variable_set(:@reactive_names, { "n" => true })
+    counting = Lyn::Compiler::Analyzer.new("def Counting\n  n = state(0)\n  return <p>{n}</p>\nend").analyze.components.first
+    em.instance_variable_set(:@flow, counting.flow)
     frag = Lyn::Compiler::JsxAst::FragmentNode.new(
       children: [Lyn::Compiler::JsxAst::ExprNode.new(code: "n + 1", line: 1, col: 1)],
       line: 1, col: 1

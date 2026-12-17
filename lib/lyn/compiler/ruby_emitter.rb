@@ -3,6 +3,7 @@
 require "prism"
 require "json"
 require_relative "jsx_ast"
+require_relative "flow"
 require_relative "../runtime/raw_html"
 
 module Lyn
@@ -14,7 +15,7 @@ module Lyn
 
       # Shared binding plan for one interactive component so SSR markers & JS selectors match 1:1.
       IslandPlan = Struct.new(
-        :component, :events, :texts, :attrs, :blocks, :used_props, :has_root_tag,
+        :component, :events, :texts, :attrs, :blocks, :needs_groups,
         keyword_init: true
       )
 
@@ -155,17 +156,20 @@ module Lyn
             texts: [],
             attrs: [],
             blocks: [],
-            used_props: {},
-            has_root_tag: false
+            needs_groups: {}
           )
           @island_plans[comp.name] = plan
           @el_counter = 0
           @text_counter = 0
           @block_counter = 0
-          @reactive_names = build_reactive_set(comp)
-        else
-          @reactive_names = {}
         end
+        @comp = comp
+        @flow = comp.flow
+        @plan = plan
+        @stmt = nil
+        @region_slots = {}.compare_by_identity
+        plan_markup
+        @edits = body_edits
 
         sig = format_params(comp.params)
         # Accept optional `children: nil` if not already declared
@@ -205,12 +209,20 @@ module Lyn
                               "LYN_CLIENT_PROPS.fetch(#{comp.name.inspect}, []).include?(#{p.name.inspect}) && " \
                               "::Lyn::Runtime::ComponentContext.json_safe?(#{p.name})"
           end
+          compiled_lines << "__lyn_if = {}" if decides?
+          compiled_lines << "__lyn_on = {}" if @groups_on.any?
+          compiled_lines << "__lyn_title = ::Lyn::Page.title" if @flow.found[:title]
         end
 
-        body_stmts.each_with_index do |stmt, idx|
-          is_last = idx == body_stmts.length - 1
+        body_stmts.each do |stmt|
+          first = decide_before(stmt, "\n")
+          compiled_lines << "#{line_mark(stmt.location.start_line, fixed: true)}\n#{first}" if first
           compiled_lines << line_mark(stmt.location.start_line)
-          compiled_lines << emit_component_stmt(stmt, comp, plan, is_return_expr: is_last)
+          compiled_lines << emit_component_stmt(stmt, comp)
+        end
+        if (fall = @flow.falls_through)
+          compiled_lines << line_mark(comp.prism_node.location.end_line, fixed: true)
+          compiled_lines << "return #{finish_open(fall)}nil#{finish_close(fall)}"
         end
 
         body_str = compiled_lines.join("\n")
@@ -224,7 +236,7 @@ module Lyn
         ].join("\n")
       end
 
-      def emit_component_stmt(stmt, comp, plan, is_return_expr: false)
+      def emit_component_stmt(stmt, comp)
         # 1. `data, status, error, loading, run, progress, error_data, code = call(...)`
         if comp.is_interactive && stmt.is_a?(Prism::MultiWriteNode) &&
            stmt.value.is_a?(Prism::CallNode) && stmt.value.receiver.nil? && stmt.value.name == :call
@@ -304,65 +316,208 @@ module Lyn
           end
         end
 
-        # 3. `return <jsx>` or implicit final `<jsx>`
-        if stmt.is_a?(Prism::ReturnNode)
-          arg = stmt.arguments&.arguments&.first
-          if arg
-            rendered = compile_ruby_expr_with_jsx(arg, comp, plan, is_root: true)
-            return wrap_island_return(rendered, comp, plan, stmt.location.start_line)
+        # 3. Any other statement: its returns render the island, and its conditions keep what the server decided
+        body_code(stmt)
+      end
+
+      # --- The component's body (see Flow) -----------------------------------------------------------------------------
+
+      # Text to put into a statement: before and after a piece of it ([from, to]), or in its place. Of two on the same
+      # piece, the one with the lower level is outside.
+      Edit = Struct.new(:from, :to, :level, :before, :after, :instead, keyword_init: true)
+
+      def decides?
+        !@flow.used_atoms.empty? || @flow.returns.any?(&:flag)
+      end
+
+      # Which statement each piece of markup is in, and where it is rendered again: in the browser (:browser), or as
+      # the server wrote it, with markers for what changes (:server; :root, when it is the component's own element)
+      def plan_markup
+        @markup_places = {}
+        @groups_on = {}.compare_by_identity
+        returns = @flow.returns.select(&:stmt).to_h { |r| [r.stmt.node.object_id, r] }
+        @flow.stmts.values.sort_by { |s| -s.node.location.length }.each do |stmt|
+          ret = returns[stmt.node.object_id]
+          ids = jsx_ids(stmt.node)
+          next if ids.empty?
+          if ret
+            place = ret.region ? :browser : :root
+          elsif @flow.found[:markup][stmt.node]
+            place = :browser
+          else
+            place = :server
+            if stmt.always
+              stmt.group = "base"
+            else
+              # (in a branch: its data is sent when the branch ran)
+              stmt.group = "w#{stmt.node.location.start_offset}"
+              @groups_on[stmt.node] = stmt.group if @plan
+            end
           end
-          return "return ::Lyn::Runtime::RawHtml.new('')"
-        end
-
-        if is_return_expr
-          rendered = compile_ruby_expr_with_jsx(stmt, comp, plan, is_root: true)
-          return wrap_island_return(rendered, comp, plan, stmt.location.start_line)
-        end
-
-        replace_jsx_in_ruby(slice_node(stmt), plan, is_root: false)
-      end
-
-      def wrap_island_return(rendered_expr, comp, plan, line)
-        if comp.is_interactive
-          <<~RUBY.chomp
-            __lyn_html = (#{rendered_expr})
-            #{line_mark(line, fixed: true)}
-            ::Lyn::Runtime::ComponentContext.record_island(
-              id: __lyn_island_id,
-              component: #{comp.name.inspect},
-              file: #{@analysis.file.inspect},
-              state: __lyn_state,
-              props: __lyn_props,
-              live: __lyn_live
-            )
-            return ::Lyn::Runtime::ComponentContext.wrap_island(
-              __lyn_html,
-              id: __lyn_island_id,
-              component: #{comp.name.inspect},
-              state: __lyn_state,
-              props: __lyn_props,
-              live: __lyn_live,
-              has_root_tag: #{plan.has_root_tag}
-            )
-          RUBY
-        else
-          "return ::Lyn::Runtime::RawHtml.wrap(#{rendered_expr})"
+          ids.each { |id| @markup_places[id] = [stmt, place] }
         end
       end
 
-      def compile_ruby_expr_with_jsx(node, comp, plan, is_root: false)
-        # Unwrap parentheses `return (<div />)`
-        inner = node
-        while inner.is_a?(Prism::ParenthesesNode) && inner.body.is_a?(Prism::StatementsNode) && inner.body.body.length == 1
-          inner = inner.body.body.first
-        end
+      def jsx_ids(node)
+        ids = []
+        walk_prism(node) { |n| ids << n.arguments.arguments.first.value if @flow.jsx_call?(n) }
+        ids
+      end
 
-        if inner.is_a?(Prism::CallNode) && inner.receiver.nil? && inner.name == :__lyn_jsx__
-          id = inner.arguments.arguments.first.value
-          return emit_jsx_ruby(@jsx_nodes[id], plan, is_root: is_root)
+      def body_edits
+        edits = []
+        @flow.returns.each do |r|
+          next if r.stmt.node.nil?
+          loc = (r.node || r.ret).location
+          edits << if r.node.nil?
+                     Edit.new(from: loc.start_offset, to: loc.end_offset, level: 1, instead: "return #{finish_open(r)}nil#{finish_close(r)}")
+                   else
+                     list = r.node.is_a?(Prism::ArgumentsNode)
+                     Edit.new(from: loc.start_offset, to: loc.end_offset, level: 1,
+                              before: "#{'return ' unless r.ret}#{finish_open(r)}#{'[' if list}", after: "#{']' if list}#{finish_close(r)}")
+                   end
         end
+        return edits unless @plan
+        edits.concat(atom_edits(nil))
+        top = @comp.prism_node.body.is_a?(Prism::StatementsNode) ? @comp.prism_node.body.body : []
+        snapshots = @flow.snapshots
+        points = {}.compare_by_identity
+        @flow.used_atoms.each { |a| a.points.each { |pt| points[pt] = true } }
+        [*points.keys, *snapshots.keys, *@groups_on.keys].uniq(&:object_id).each do |node|
+          first = decide_before(node, "; ") unless top.any? { |t| t.equal?(node) }
+          later = (snapshots[node] || []).map do |key, name|
+            "__lyn_props[#{key.inspect}] = #{name} if ::Lyn::Runtime::ComponentContext.json_safe?(#{name})"
+          end
+          later << "__lyn_on[#{@groups_on[node].inspect}] = true" if @groups_on[node]
+          next if first.nil? && later.empty?
+          edits << Edit.new(from: node.location.start_offset, to: node.location.end_offset, level: 0,
+                            before: "(#{"#{first}; " if first}", after: "#{later.map { |l| "; #{l}" }.join})")
+        end
+        edits
+      end
 
-        replace_jsx_in_ruby(slice_node(node), plan, is_root: is_root)
+      # The conditions the server decides in the body, or in the code of a markup node (owner): evaluated once, and kept
+      # for the browser in __lyn_if
+      def atom_edits(owner)
+        @flow.used_atoms.select { |a| a.inplace && a.owner.equal?(owner) }.flat_map do |a|
+          loc = a.node.location
+          if a.kind == :if
+            next [Edit.new(from: loc.start_offset, to: loc.end_offset, level: 2,
+                           before: "(__lyn_if.key?(#{a.id}) ? __lyn_if[#{a.id}] : (__lyn_if[#{a.id}] = (", after: ") ? true : false))")]
+          end
+          at = a.node.predicate.location
+          chosen = "(__lyn_if.key?(#{a.id}) ? __lyn_if[#{a.id}] : (__lyn_if[#{a.id}] = #{atom_value(a)}))"
+          [Edit.new(from: at.start_offset, to: at.end_offset, level: 2, instead: chosen)] +
+            a.node.conditions.each_with_index.map do |w, i|
+              from = w.conditions.first.location.start_offset
+              to = w.conditions.last.location.end_offset
+              lines = source_of(a.owner).byteslice(from, to - from).count("\n")
+              Edit.new(from: from, to: to, level: 2, instead: "#{i}#{"\n" * lines}")
+            end
+        end
+      end
+
+      def source_of(owner)
+        case owner
+        when nil then @ruby_src
+        when ExprNode then owner.code
+        else owner.value
+        end
+      end
+
+      # A condition's code: true or false, or for a case the number of its `when`
+      def atom_value(atom)
+        src = source_of(atom.owner)
+        slice = ->(n) { src.byteslice(n.location.start_offset, n.location.length) }
+        return "((#{slice.call(atom.node)}) ? true : false)" if atom.kind == :if
+        whens = atom.node.conditions.each_with_index.map { |w, i| "when #{w.conditions.map(&slice).join(', ')} then #{i}" }
+        "(case (#{slice.call(atom.node.predicate)}) #{whens.join(' ')} else #{whens.length} end)"
+      end
+
+      # Decides the conditions the browser may need though the server doesn't get to them (see Flow#atoms_before). One
+      # that fails there would have failed only on the way the server doesn't take: it counts as false.
+      def decide_before(node, separator)
+        return nil unless @plan
+        lines = @flow.atoms_before(node).filter_map do |a|
+          reach = reach_code(a.reach)
+          next if reach == "false"
+          "begin; __lyn_if[#{a.id}] = #{atom_value(a)} if !__lyn_if.key?(#{a.id})#{" && #{reach}" unless reach == 'true'}; rescue ::StandardError; end"
+        end
+        lines.empty? ? nil : lines.join(separator)
+      end
+
+      def reach_code(reach)
+        return reach.to_s unless reach.is_a?(Array)
+        return "(#{reach_code(reach[1])} #{reach[0] == :and ? '&&' : '||'} #{reach_code(reach[2])})" unless reach[0] == :is
+        id = reach[1].atom.id
+        index = reach[1].index
+        wanted = index.nil? ? "__lyn_if[#{id}] == #{reach[2]}" : "__lyn_if[#{id}] #{reach[2] ? '==' : '!='} #{index}"
+        reach[2] ? "(#{wanted})" : "(__lyn_if.key?(#{id}) && #{wanted})"
+      end
+
+      # Code around what a return gives back: it becomes the component's HTML, with the island's data
+      def finish_open(_ret)
+        @plan ? "::Lyn::Runtime::ComponentContext.finish_island((" : "::Lyn::Runtime::RawHtml.wrap(("
+      end
+
+      def finish_close(ret)
+        return "))" unless @plan
+        args = [
+          "id: __lyn_island_id", "component: #{@comp.name.inspect}", "file: #{@analysis.file.inspect}",
+          "state: __lyn_state", "props: __lyn_props", "live: __lyn_live"
+        ]
+        args << "slot: #{region_slot(ret.region)}" if ret.region
+        args << "group: #{(ret.region ? "b#{ret.region.index}" : ret.stmt.group).inspect}"
+        args << "ifs: #{ret.flag ? "__lyn_if.merge(#{ret.flag.inspect} => true)" : '__lyn_if'}" if decides?
+        args << "on: __lyn_on" if @groups_on.any?
+        args << "title: __lyn_title" if @flow.found[:title]
+        args << "keep: true" unless @flow.page_values.empty?
+        args << "plain: #{@flow.found[:plain].inspect}" unless @flow.found[:plain].empty?
+        "), #{args.join(', ')}, needs: LYN_CLIENT_NEEDS[#{@comp.name.inspect}])"
+      end
+
+      # The block of what state decides the component returns: the browser renders it
+      def region_slot(region)
+        @region_slots[region] ||= begin
+          slot = next_block_id
+          @plan.blocks << { slot: slot, region: region, line: region.line, group: "b#{region.index}" }
+          @comp.uses_blocks = true
+          slot
+        end
+      end
+
+      # A statement's code with its edits, and its markup rendered
+      def body_code(node)
+        from = node.location.start_offset
+        to = max_end_offset(node)
+        replace_jsx_in_ruby(apply_edits(@ruby_src, from, to, @edits), :body)
+      end
+
+      def apply_edits(src, from, to, edits)
+        mine = edits.select { |e| e.from >= from && e.to <= to }
+        whole = mine.select(&:instead)
+        mine = mine.reject { |e| whole.any? { |w| !w.equal?(e) && e.level >= w.level && e.from >= w.from && e.to <= w.to && !(e.instead && e.from == w.from && e.to == w.to) } }
+        out = +""
+        at = from
+        # At one offset: what ends there, inside first, then what starts there, outside first
+        points = mine.flat_map { |e| e.instead ? [[e.from, 1, e]] : [[e.from, 1, e], [e.to, 0, e]] }
+        points.sort_by! { |pos, side, e| [pos, side, side == 1 ? [e.level, -(e.to - e.from)] : [-e.level, e.to - e.from]] }
+        points.each do |pos, side, e|
+          next if pos < at # (inside a replaced piece)
+          out << src.byteslice(at, pos - at)
+          at = pos
+          out << (e.instead || (side == 1 ? e.before : e.after)).to_s.b.force_encoding(src.encoding)
+          at = e.to if e.instead
+        end
+        out << src.byteslice(at, to - at)
+      end
+
+      # The code of a markup node (an expression, an attribute), with the conditions in it the server decides
+      def markup_code(owner)
+        code = source_of(owner)
+        return code unless @plan
+        edits = atom_edits(owner)
+        edits.empty? ? code : apply_edits(code, 0, code.bytesize, edits)
       end
 
       # The placeholder spans the JSX's lines ("(__lyn_jsx__(3)\n\n)"); the compiled JSX is padded back to its end
@@ -375,8 +530,21 @@ module Lyn
           start = jnode.respond_to?(:line) && jnode.line ? jnode.line : nil
           head = start ? pad(start) : ""
           tail = start ? pad(start + newlines) : "\n" * newlines
-          "(#{head}#{emit_jsx_ruby(jnode, plan, is_root: is_root)}#{tail})"
+          html = plan == :body ? emit_body_markup(jnode, id) : emit_jsx_ruby(jnode, plan, is_root: is_root)
+          "(#{head}#{html}#{tail})"
         end
+      end
+
+      def emit_body_markup(jnode, id)
+        @stmt, place = @markup_places[id]
+        emit_jsx_ruby(jnode, place == :browser || place.nil? ? nil : @plan, is_root: place == :root)
+      ensure
+        @stmt = nil
+      end
+
+      # What every binding of the plan says about where its code is
+      def binding_at(owner)
+        { stmt: @stmt, group: @stmt&.group || "base", owner: owner, gates: (@gates || []).dup }
       end
 
       def emit_jsx_ruby(jnode, plan, is_root: false)
@@ -399,11 +567,21 @@ module Lyn
 
       def emit_element_ruby(el, plan, is_root: false)
         perm_attr = el.attrs.find { |a| a.name == "permission" }
+        if plan && perm_attr&.kind == :string && !Array(@gates).include?(perm_attr.value)
+          # What the element's bindings need is only sent to who may see it
+          saved = @gates
+          @gates = [*saved, perm_attr.value]
+          begin
+            return emit_element_ruby(el, plan, is_root: is_root)
+          ensure
+            @gates = saved
+          end
+        end
         if perm_attr && !is_root && plan && perm_attr.kind == :expr && expr_reactive?(perm_attr.value)
           slot = next_block_id
           j_id = @jsx_nodes.length
           @jsx_nodes << el
-          plan.blocks << { slot: slot, code: "__lyn_jsx__(#{j_id})", line: el.line }
+          plan.blocks << { slot: slot, code: "__lyn_jsx__(#{j_id})", line: el.line, **binding_at(false) }
           plan.component.uses_blocks = true
           ssr_el = emit_element_ruby(el, nil, is_root: false)
           return "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + (#{ssr_el}).to_s + \"<!--/pe:b:#{slot}-->\")"
@@ -416,7 +594,6 @@ module Lyn
         raw_html_expr = nil
 
         if is_root && plan
-          plan.has_root_tag = true
           attr_parts << %(" data-pe-id=\\"" + __lyn_island_id + "\\" data-pe-comp=\\"" + #{plan.component.name.inspect} + "\\"")
         end
 
@@ -429,7 +606,7 @@ module Lyn
             next unless plan
             el_id ||= next_el_id
             ev_name = normalize_event_name(Regexp.last_match(1))
-            plan.events << { el: el_id, event: ev_name, code: attr.value, line: attr.line, base: attr.code_line || attr.line }
+            plan.events << { el: el_id, event: ev_name, code: attr.value, line: attr.line, base: attr.code_line || attr.line, **binding_at(attr) }
             next
           end
 
@@ -437,9 +614,9 @@ module Lyn
           if attr.name == "html"
             if plan && expr_reactive?(attr.value)
               el_id ||= next_el_id
-              plan.attrs << { el: el_id, attr: "html", code: attr.value, line: attr.line, base: attr.code_line || attr.line }
+              plan.attrs << { el: el_id, attr: "html", code: attr.value, line: attr.line, base: attr.code_line || attr.line, **binding_at(attr) }
             end
-            raw_html_expr = attr.kind == :string ? JSON.generate(attr.value) : "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(attr.value, nil)})"
+            raw_html_expr = attr.kind == :string ? JSON.generate(attr.value) : "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(markup_code(attr), nil)})"
             next
           end
 
@@ -460,9 +637,9 @@ module Lyn
           when :expr
             if plan && expr_reactive?(attr.value)
               el_id ||= next_el_id
-              plan.attrs << { el: el_id, attr: attr.name, code: attr.value, line: attr.line, base: attr.code_line || attr.line }
+              plan.attrs << { el: el_id, attr: attr.name, code: attr.value, line: attr.line, base: attr.code_line || attr.line, **binding_at(attr) }
             end
-            ruby_val = replace_jsx_in_ruby(attr.value, nil)
+            ruby_val = replace_jsx_in_ruby(markup_code(attr), nil)
             attr_parts << "::Lyn::Runtime::RawHtml.attr(#{html_name.inspect}, (#{pad(attr.code_line || attr.line)}#{ruby_val}))"
           end
         end
@@ -502,32 +679,32 @@ module Lyn
       def permission_attr_ruby(attr)
         case attr.kind
         when :string then JSON.generate(attr.value)
-        when :expr then "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(attr.value, nil)})"
+        when :expr then "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(markup_code(attr), nil)})"
         else '""'
         end
       end
 
       def emit_jsx_expr_ruby(expr_node, plan)
         code = expr_node.code
-        has_jsx = code.include?("__lyn_jsx__(")
+        has_jsx = plan && (code.include?("__lyn_jsx__(") || @flow.node_markup?(Prism.parse(code).value, @stmt&.env || {}))
         reactive = plan && expr_reactive?(code)
 
         if reactive && has_jsx
           # Dynamic block: conditional or list returning JSX!
           slot = next_block_id
-          plan.blocks << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line }
+          plan.blocks << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line, **binding_at(expr_node) }
           plan.component.uses_blocks = true
-          ssr_expr = replace_jsx_in_ruby(code, nil)
+          ssr_expr = replace_jsx_in_ruby(markup_code(expr_node), nil)
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:b:#{slot}-->\")"
         elsif reactive
           # Reactive text slot! The closing marker keeps the slot its own text node: static text after it would
           # otherwise merge into it in the browser's DOM and be overwritten by the first update.
           slot = next_text_id
-          plan.texts << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line }
-          ssr_expr = replace_jsx_in_ruby(code, nil)
+          plan.texts << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line, **binding_at(expr_node) }
+          ssr_expr = replace_jsx_in_ruby(markup_code(expr_node), nil)
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:t:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:t:#{slot}-->\")"
         else
-          ssr_expr = replace_jsx_in_ruby(code, nil)
+          ssr_expr = replace_jsx_in_ruby(markup_code(expr_node), nil)
           "::Lyn::Runtime::RawHtml.new(::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}))"
         end
       end
@@ -547,7 +724,7 @@ module Lyn
           # Synthesize a JSX node lookup so JsEmitter renders it via __pe.comp(...)
           j_id = @jsx_nodes.length
           @jsx_nodes << comp_node
-          plan.blocks << { slot: slot, code: "__lyn_jsx__(#{j_id})", line: comp_node.line }
+          plan.blocks << { slot: slot, code: "__lyn_jsx__(#{j_id})", line: comp_node.line, **binding_at(false) }
           plan.component.uses_blocks = true
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + (#{call_ruby}).to_s + \"<!--/pe:b:#{slot}-->\")"
         else
@@ -562,7 +739,7 @@ module Lyn
           val_ruby = case a.kind
                      when :string then JSON.generate(a.value)
                      when :bool then "true"
-                     when :expr then "(#{pad(a.code_line || a.line)}#{replace_jsx_in_ruby(a.value, nil)})"
+                     when :expr then "(#{pad(a.code_line || a.line)}#{replace_jsx_in_ruby(markup_code(a), nil)})"
                      end
           kw_parts << "#{a.name}: #{val_ruby}"
         end
@@ -573,18 +750,8 @@ module Lyn
         "::Lyn::Runtime::ComponentContext.call_component(#{comp_node.name.inspect}, self, { #{kw_parts.join(', ')} })"
       end
 
-      def build_reactive_set(comp)
-        set = {}
-        comp.state_vars.each { |s| set[s.name] = true }
-        comp.context_vars.each { |c| set[c.name] = true }
-        comp.live_vars.each { |l| set[l.name] = true }
-        comp.call_specs.each { |cs| cs.vars.each_value { |v| set[v] = true if v } }
-        comp.derived_vars.each { |d| set[d.name] = true }
-        set
-      end
-
       def expr_reactive?(code)
-        return false if @reactive_names.empty? && !code.include?("Page.path") && !code.include?("__lyn_jsx__(")
+        env = @stmt&.env || {}
         return true if code.include?("Page.path")
 
         res = Prism.parse(code)
@@ -595,9 +762,9 @@ module Lyn
             if arg.is_a?(Prism::IntegerNode) && jsx_reactive_or_interactive?(@jsx_nodes[arg.value])
               found = true
             end
-          elsif n.is_a?(Prism::LocalVariableReadNode) && @reactive_names[n.name.to_s]
+          elsif n.is_a?(Prism::LocalVariableReadNode) && @flow&.state_name?(n.name.to_s, env)
             found = true
-          elsif n.is_a?(Prism::CallNode) && n.receiver.nil? && n.arguments.nil? && @reactive_names[n.name.to_s]
+          elsif n.is_a?(Prism::CallNode) && n.receiver.nil? && n.arguments.nil? && @flow&.state_name?(n.name.to_s, env)
             found = true
           end
         end

@@ -4,6 +4,7 @@ require "prism"
 require "json"
 require_relative "../errors"
 require_relative "jsx_ast"
+require_relative "flow"
 require_relative "../runtime/raw_html"
 
 module Lyn
@@ -171,6 +172,18 @@ module Lyn
       # Browser globals that are objects, not functions: `document` alone is the document, not document()
       BROWSER_OBJECTS = %w[window document navigator location history localStorage sessionStorage console Math JSON].freeze
 
+      # What the browser's classes have of their own. Ruby's File.size and Date.today aren't there, though File and Date
+      # are: a local of the body whose code goes to the browser (see #in_code_of) may only use these.
+      BROWSER_STATICS = {
+        "Date" => %w[now parse UTC], "Array" => %w[isArray from of], "JSON" => %w[parse stringify generate],
+        "Object" => %w[keys values entries assign fromEntries freeze is hasOwn],
+        "Number" => %w[isInteger isFinite isNaN isSafeInteger parseFloat parseInt], "Boolean" => [],
+        "String" => %w[fromCharCode fromCodePoint raw], "RegExp" => %w[escape],
+        "Promise" => %w[all allSettled race any resolve reject], "URL" => %w[createObjectURL revokeObjectURL canParse parse],
+        "Response" => %w[error json redirect], "File" => [], "Blob" => [], "FormData" => [], "Headers" => [],
+        "Request" => [], "Event" => [], "CustomEvent" => [], "URLSearchParams" => []
+      }.freeze
+
       # Classes a `rescue` can name in the browser, and what they catch there. A server function call that fails
       # raises Lyn::RpcError (status, data). `raise` and the Ruby helpers name their error's class (err.rbClass); an
       # error JavaScript raises itself (nil.upcase: a TypeError) is a NoMethodError.
@@ -231,7 +244,36 @@ module Lyn
       # The helper behind list.map.with_index { |x, i| ... } (and after each, select, reject, flat_map)
       WITH_INDEX_KINDS = %w[map collect each select filter reject flat_map].freeze
 
-      attr_reader :used_rb, :used_modules, :needs_async, :used_props
+      # What some browser code reads of the data the server has: props and state (names), and for each choice in it
+      # [condition, what one side needs, what the other needs]. The server sends what the sides that can be shown need
+      # (see Runtime::IslandData, which says how a condition is written there).
+      class Needs
+        attr_reader :props, :state, :choices
+
+        def initialize
+          @props = {}
+          @state = {}
+          @choices = []
+        end
+
+        def empty?
+          @props.empty? && @state.empty? && @choices.empty?
+        end
+
+        def to_a
+          [@props.keys, @state.keys, @choices]
+        end
+      end
+
+      # Needs (as Needs#to_a) that count only when test holds
+      def self.needs_if(test, needs)
+        [[], [], [[test, needs, [[], [], []]]]]
+      end
+
+      # How many values and returns one piece of browser code may be made of (each `if` can repeat what it changes)
+      MAX_PARTS = 400
+
+      attr_reader :used_rb, :used_modules, :needs_async, :used_props, :plain_props, :needs, :browser_markup
 
       # unavailable_fns: { name => why } for this file's methods the browser can't run (they stay on the server)
       # markup: the code is reactive markup (or a derived local, a Page binding), which can't wait for a server call
@@ -250,12 +292,16 @@ module Lyn
         unavailable_fns: {},
         file: "<eval>",
         base_line: 1,
-        markup: false
+        markup: false,
+        flow: nil,
+        stmt: nil,
+        later: nil
       )
         @jsx_nodes = jsx_nodes
         @state_vars = state_vars        # { name => true }
         @derived_vars = derived_vars    # { name => prism_node }
         @prop_vars = prop_vars          # { name => true }
+        @plain_props = {} # (those read by code an if/else made the browser's)
         @used_props = {}                # props the browser code reads: only these are shipped to the page
         @local_handlers = local_handlers # { name => lambda_node }
         @call_runners = call_runners    # { var_name => call_index }
@@ -274,6 +320,17 @@ module Lyn
         @tmp = 0
         @rescue_vars = []
         @recv_override = {}
+        @flow = flow                    # the component's body (Flow), and the statement this code is in: its locals
+        @stmt = stmt
+        @env = stmt ? stmt.env : (later || {})
+        @later = later || @env          # the locals as a handler sees them, which runs later
+        @reach = stmt ? stmt.reach : true
+        @owner = nil                    # the markup node whose code this is (false: none of the source's)
+        @chosen = false                 # in a value an if/else chooses
+        @folded = false                 # in code an if/else made the browser's
+        @needs = Needs.new
+        @parts = 0
+        @browser_markup = {}.compare_by_identity # the assignments whose markup the browser renders
       end
 
       # The code of a node parsed from text whose first line is line `line` of the file
@@ -283,6 +340,27 @@ module Lyn
         yield
       ensure
         @base_line = saved
+      end
+
+      # The code of a markup node (an expression, an attribute), parsed from text that starts on line `line`
+      def with_code(owner, line)
+        saved = @owner
+        @owner = owner
+        with_base(line) { yield }
+      ensure
+        @owner = saved
+      end
+
+      # What the component returns, where state decides it (a Flow::Region)
+      def emit_region(tree)
+        use_rb("text")
+        "__pe.rb.text(#{emit_returned(tree)})"
+      end
+
+      # A Page.title, Page.head or Page.redirect effect: what it is set to, or null to leave it
+      def emit_page_value(value, kind)
+        # (a title state takes away gives its place back to the one before this component's)
+        emit_choice_value(value, kind == "title" ? "(p.__title ?? null)" : "null")
       end
 
       def emit_expr(node)
@@ -339,11 +417,17 @@ module Lyn
           v = emit_var_ref(node.name.to_s)
           "(#{v} = __pe.rb.truthy(#{v}) ? #{emit_expr(node.value)} : #{v})".tap { use_rb("truthy") }
         when Prism::AndNode
+          if (test = server_test(node.left, inplace: false))
+            return emit_choice(test, -> { emit_expr(node.right) }, -> { "null" })
+          end
           use_rb("truthy")
           l = emit_expr(node.left)
           r = emit_expr(node.right)
           "((__t) => __pe.rb.truthy(__t) ? (#{r}) : __t)(#{l})"
         when Prism::OrNode
+          if (test = server_test(node.left, inplace: false))
+            return emit_choice(test, -> { emit_expr(node.left) }, -> { emit_expr(node.right) })
+          end
           use_rb("truthy")
           l = emit_expr(node.left)
           r = emit_expr(node.right)
@@ -351,6 +435,9 @@ module Lyn
         when Prism::IfNode
           emit_if_expr(node)
         when Prism::UnlessNode
+          if (test = server_test(node.predicate))
+            return emit_choice(test, -> { emit_expr(prism_else(node)&.statements) }, -> { emit_expr(node.statements) })
+          end
           use_rb("truthy")
           pred = emit_expr(node.predicate)
           cons = node.statements ? emit_expr(node.statements) : "null"
@@ -484,17 +571,22 @@ module Lyn
         when Prism::IfNode
           emit_if_stmt(node, as_return: as_return)
         when Prism::UnlessNode
-          use_rb("truthy")
-          pred = emit_expr(node.predicate)
-          body = node.statements ? emit_statements(node.statements.body, return_last: as_return) : (as_return ? "return null;" : "")
-          els = if prism_else(node)&.statements
-                  " else { #{emit_statements(prism_else(node).statements.body, return_last: as_return)} }"
-                elsif as_return
-                  " else { return null; }"
-                else
-                  ""
-                end
-          "if (!__pe.rb.truthy(#{pred})) { #{body} }#{els}"
+          emit_if_either(
+            node.predicate,
+            lambda {
+              node.statements ? emit_statements(node.statements.body, return_last: as_return) : (as_return ? "return null;" : "")
+            },
+            lambda {
+              if prism_else(node)&.statements
+                " else { #{emit_statements(prism_else(node).statements.body, return_last: as_return)} }"
+              elsif as_return
+                " else { return null; }"
+              else
+                ""
+              end
+            },
+            negate: true
+          )
         when Prism::CaseNode
           emit_case_stmt(node, as_return: as_return)
         when Prism::BeginNode
@@ -508,7 +600,7 @@ module Lyn
         when Prism::LocalVariableWriteNode
           name = node.name.to_s
           if @state_vars[name] && !@locals[name]
-            stmt = "s.#{name} = #{emit_expr(node.value)};"
+            stmt = "#{state_ref(name)} = #{emit_expr(node.value)};"
             as_return ? "return (#{stmt.chomp(';')});" : stmt
           elsif @locals[name]
             stmt = "#{jsid(name)} = #{emit_expr(node.value)};"
@@ -558,10 +650,10 @@ module Lyn
             @needs_async = prev_async
             @markup = prev_markup
             return { code: "(s, p, #{default_param}) => s.__call(#{@call_runners[bname]})", async: false }
-          elsif (lh = @local_handlers[bname])
+          elsif local_handler?(bname)
             @needs_async = prev_async
             @markup = prev_markup
-            return with_base(1) { emit_handler_fn(lh, default_param: default_param) }
+            return emit_local_handler(bname, default_param)
           end
         end
 
@@ -604,12 +696,13 @@ module Lyn
         when ExprNode
           res = Prism.parse(jnode.code)
           use_rb("text")
-          with_base(jnode.code_line || jnode.line) { "__pe.rb.text(#{emit_expr(res.value)})" }
+          with_code(jnode, jnode.code_line || jnode.line) { "__pe.rb.text(#{emit_expr(res.value)})" }
         when FragmentNode
           kids = jnode.children.map { |c| emit_jsx_vnode(c) }
           "__pe.frag(#{kids.join(', ')})"
         when ElementNode
           perm_attr = jnode.attrs.find { |a| a.name == "permission" }
+          return emit_gated(jnode, perm_attr.value) if perm_attr&.kind == :string && !@gated.equal?(jnode)
           attrs_pairs = jnode.attrs.filter_map do |a|
             next if a.name == "permission"
             # onclick={expr} / srcdoc={expr}: data never becomes script or a document (see RawHtml.script_attr?)
@@ -619,7 +712,7 @@ module Lyn
                        if a.kind == :expr
                          res = Prism.parse(a.value)
                          stmt = res.value.statements&.body&.first
-                         with_base(a.code_line || a.line) { emit_inline_vnode_handler(stmt, a.name == "onMount" ? "el" : "e") }
+                         with_code(a, a.code_line || a.line) { emit_inline_vnode_handler(stmt, a.name == "onMount" ? "el" : "e") }
                        else
                          "null"
                        end
@@ -629,7 +722,7 @@ module Lyn
                        "true"
                      else
                        res = Prism.parse(a.value)
-                       with_base(a.code_line || a.line) { emit_expr(res.value) }
+                       with_code(a, a.code_line || a.line) { emit_expr(res.value) }
                      end
             "#{key_js}: #{val_js}"
           end
@@ -646,8 +739,10 @@ module Lyn
           end
         when ComponentNode
           # Child component rendered dynamically inside a block/list
+          component_in_branch!(jnode) if @folded
           @used_modules["components"] = true
           perm_attr = jnode.attrs.find { |a| a.name == "permission" }
+          return emit_gated(jnode, perm_attr.value) if perm_attr&.kind == :string && !@gated.equal?(jnode)
           props_pairs = jnode.attrs.filter_map do |a|
             next if a.name == "permission"
             k = JSON.generate(a.name)
@@ -656,7 +751,7 @@ module Lyn
                 when :bool then "true"
                 when :expr
                   res = Prism.parse(a.value)
-                  with_base(a.code_line || a.line) do
+                  with_code(a, a.code_line || a.line) do
                     if a.name =~ /\Aon[A-Z]/
                       stmt = res.value.statements&.body&.first
                       emit_inline_vnode_handler(stmt, "e")
@@ -746,10 +841,13 @@ module Lyn
       end
 
       def in_frame(kind)
+        saved = @env
+        @env = @later if kind == :fn # it runs later, when the locals have their last values
         @frames.push(kind)
         yield
       ensure
         @frames.pop
+        @env = saved
       end
 
       # Where next, break and return go: the innermost loop, block, function or expression
@@ -787,8 +885,309 @@ module Lyn
       end
 
       def prop_read(name)
+        if @folded || @chosen
+          if name == "children"
+            raise CompileError.new("children is markup the server rendered, and the browser renders what an if/else chooses by " \
+                                   "state: it can't put children there. Keep them on the page in an element with hidden={...}",
+                                   file: @file, line: @base_line)
+          end
+          @plain_props[name] = true
+        end
         @used_props[name] = true
+        @needs.props[name] = true
         "p.#{name}"
+      end
+
+      def state_ref(name)
+        @needs.state[name] = true
+        "s.#{name}"
+      end
+
+      # --- The component's locals, and what its ifs decide (see Flow) ----------------------------------------------
+
+      # Whether browser code can have this local: it depends on state, is a prop, or (in code an if/else made the
+      # browser's, where the server's own markup was enough before) it can be computed there
+      def readable?(value)
+        value.is_a?(Flow::Value) && (value.dep || value.param || @folded)
+      end
+
+      def emit_local(value, node)
+        return emit_value(value) if value.dep
+        if value.param
+          return prop_read(value.name) if value.tree.is_a?(Flow::Given)
+          return emit_snapshot(value, node)
+        end
+        begin
+          saved = [@needs, @used_props.dup]
+          @needs = Needs.new
+          js = emit_value(value)
+          added = @needs
+          @needs = saved[0]
+          add_needs(added)
+          js
+        rescue CompileError => e
+          @needs, @used_props = saved
+          why = e.raw_message.delete_suffix(" (in browser code)")
+          unsupported!(node || value.tree.node, "#{value.name} can't be computed in the browser (line #{e.line}: #{why}), and " \
+                                                "what depends on state here is rendered there. Make #{value.name} state(...) or a prop")
+        end
+      end
+
+      # A prop the body assigned again: the server sends what it is from there on
+      def emit_snapshot(value, node)
+        return prop_read(@flow.snapshot(value)) if value.after
+        unsupported!(node || value.tree.node, "#{value.name} is a prop assigned inside an expression: assign it in a statement of its own")
+      end
+
+      def emit_value(value)
+        tree = value.tree
+        one_more_part!(tree)
+        case tree
+        when Flow::Given then prop_read(tree.name)
+        when Flow::Leaf
+          @browser_markup[tree.stmt.node] = true
+          in_code_of(tree.stmt, folded: value.folded) { "(#{emit_leaf(tree.node)})" }
+        when Flow::Op
+          before = emit_side(tree.before)
+          in_code_of(tree.stmt, folded: value.folded) { emit_op(tree, before) }
+        when Flow::Cond
+          emit_choice_value(value, "null")
+        else
+          raise CompileError.new(tree.message, file: @file, line: tree.node.location.start_line, col: tree.node.location.start_column + 1)
+        end
+      end
+
+      def emit_leaf(node)
+        if (write = @flow.assignment_in(node))
+          unsupported!(write, "an assignment inside an expression can't be followed when state changes: assign it in a " \
+                              "statement of its own")
+        end
+        emit_expr(node)
+      end
+
+      def emit_op(tree, before)
+        val = emit_leaf(tree.node)
+        case tree.kind
+        when "||", "&&"
+          use_rb("truthy")
+          "((__t) => __pe.rb.truthy(__t) ? #{tree.kind == '||' ? "__t : (#{val})" : "(#{val}) : __t"})(#{before})"
+        else binary_js(tree.kind, before, val, nil, tree.node, tree.node)
+        end
+      end
+
+      # One side of a choice: a Value, nil (not assigned there) or Flow::NONE
+      def emit_side(value, empty = "null")
+        return "null" if value.equal?(Flow::NONE)
+        return empty if value.nil?
+        return emit_choice_value(value, empty) if value.tree.is_a?(Flow::Cond)
+        return emit_value(value) unless value.param && !value.dep && value.after && !value.tree.is_a?(Flow::Given)
+        prop_read(@flow.snapshot(value))
+      end
+
+      def emit_choice_value(value, empty)
+        cond = value.tree
+        return emit_side(value, empty) unless cond.is_a?(Flow::Cond)
+        one_more_part!(cond)
+        saved = @chosen
+        @chosen = true
+        emit_choice(cond.test, -> { emit_side(cond.yes, empty) }, -> { emit_side(cond.no, empty) }, cond.stmt)
+      ensure
+        @chosen = saved if cond.is_a?(Flow::Cond)
+      end
+
+      def emit_returned(tree)
+        one_more_part!(tree)
+        if tree.is_a?(Flow::Branch)
+          return emit_choice(tree.test, -> { emit_returned(tree.yes) }, -> { emit_returned(tree.no) }, tree.stmt)
+        end
+        saved = @later
+        @later = tree.stmt.env
+        in_code_of(tree.stmt, folded: true) { tree.node ? emit_leaf(tree.node) : "null" }
+      ensure
+        @later = saved if saved
+      end
+
+      def one_more_part!(tree)
+        @parts += 1
+        return if @parts <= MAX_PARTS
+        at = tree.respond_to?(:stmt) && tree.stmt&.node ? tree.stmt.node : nil
+        raise CompileError.new("too many ifs one after the other depend on state here for the browser to follow: compute the " \
+                               "value in a pure helper method, or split the component", file: @file,
+                                                                                        line: at ? at.location.start_line : @base_line)
+      end
+
+      # Code of the component's body, where stmt is: its locals, none of the browser's
+      def in_code_of(stmt, folded: @folded)
+        saved = [@locals, @env, @stmt, @reach, @owner, @frames, @folded, @recv_override]
+        @locals = {}
+        @env = stmt.env
+        @stmt = stmt
+        @reach = stmt.reach
+        @owner = nil
+        @frames = []
+        @folded ||= folded
+        @recv_override = {}
+        with_base(1) { yield }
+      ensure
+        @locals, @env, @stmt, @reach, @owner, @frames, @folded, @recv_override = saved
+      end
+
+      # The condition of an if in browser code, when the server decides it or a part of it (else nil)
+      def server_test(node, inplace: true)
+        return nil unless can_decide?
+        test = @flow.test_of(node, @stmt, owner: @owner, blocked: @locals, block: repeats?, reach: @reach, inplace: inplace, early: true)
+        @flow.partly_decided?(test) ? test : nil
+      end
+
+      # (not in a handler, which runs later, nor in code the body doesn't have)
+      def can_decide?
+        @flow && @stmt&.node && @owner != false && !@frames.include?(:fn)
+      end
+
+      def repeats?
+        @frames.include?(:block) || @frames.include?(:loop)
+      end
+
+      # test ? yes : no, where each side's needs count only when it can be shown. stmt: where the test is in the
+      # component's body (nil: in this code)
+      def emit_choice(test, yes, no, stmt = nil)
+        js, code = emit_test(test, stmt)
+        reach = @reach
+        yes_js, yes_needs = with_needs { @reach = @flow.both_of(reach, @flow.can_be(test, true)); yes.call }
+        no_js, no_needs = with_needs { @reach = @flow.both_of(reach, @flow.can_be(test, false)); no.call }
+        add_choice(test, code, yes_needs, no_needs)
+        "(#{js} ? (#{yes_js}) : (#{no_js}))"
+      ensure
+        @reach = reach unless reach.nil?
+      end
+
+      def emit_if_either(predicate, yes, no, negate: false)
+        test = server_test(predicate)
+        unless test
+          use_rb("truthy")
+          pred = emit_expr(predicate)
+          return "if (#{negate ? '!' : ''}__pe.rb.truthy(#{pred})) { #{yes.call} }#{no.call}"
+        end
+        js, code = emit_test(test, nil)
+        yes_js, yes_needs = with_needs(&yes)
+        no_js, no_needs = with_needs(&no)
+        add_choice(test, code, *(negate ? [no_needs, yes_needs] : [yes_needs, no_needs]))
+        "if (#{negate ? "!(#{js})" : js}) { #{yes_js} }#{no_js}"
+      end
+
+      def add_choice(test, code, yes, no)
+        return @needs.choices << [code, yes.to_a, no.to_a] if @flow.partly_decided?(test)
+        # (state decides: either side can be shown)
+        add_test_needs(code)
+        add_needs(yes)
+        add_needs(no)
+      end
+
+      def add_test_needs(code)
+        return code.drop(1).each { |c| add_test_needs(c) } unless code[0] == :js
+        props, state, choices = code[1]
+        props.each { |n| @needs.props[n] = true }
+        state.each { |n| @needs.state[n] = true }
+        @needs.choices.concat(choices)
+      end
+
+      def with_needs
+        saved = @needs
+        @needs = Needs.new
+        [yield, @needs]
+      ensure
+        @needs = saved
+      end
+
+      def add_needs(more)
+        @needs.props.merge!(more.props)
+        @needs.state.merge!(more.state)
+        @needs.choices.concat(more.choices)
+      end
+
+      # A condition as JavaScript, and as the server's code for what to send (see Runtime::IslandData). The parts the
+      # server decided come first: what the others read isn't in the page when it doesn't matter.
+      def emit_test(test, stmt)
+        case test
+        when Flow::Decided
+          id = @flow.use(test.atom)
+          return ["(p.__if[#{id}] === #{test.index})", [:case, id, test.index]] if test.index
+          [live_permission(test.atom) || "p.__if[#{id}]", id]
+        when Flow::In
+          emit_test(test.op, test.stmt)
+        when Flow::Flag
+          ["p.__if.#{test.name}", [:flag, test.name]]
+        when Flow::Not
+          js, code = emit_test(test.op, stmt)
+          ["!(#{js})", [:not, code]]
+        when Flow::All, Flow::Any
+          order = test.ops.sort_by.with_index { |t, i| [@flow.decided?(t) ? 0 : (@flow.partly_decided?(t) ? 1 : 2), i] }
+          parts = order.map { |t| emit_test(t, stmt) }
+          all = test.is_a?(Flow::All)
+          ["(#{parts.map(&:first).join(all ? ' && ' : ' || ')})", [all ? :and : :or, *parts.map(&:last)]]
+        else
+          js, needs = with_needs { stmt ? in_code_of(stmt, folded: true) { emit_js_test(test) } : emit_js_test(test) }
+          [js, [:js, needs.to_a]]
+        end
+      end
+
+      # {is_allowed("key") ? ... : ...} in markup asks the page's permissions, which a navigation can change. The
+      # server's answer still decides which data is sent.
+      def live_permission(atom)
+        node = atom.node
+        return nil unless atom.owner && node.is_a?(Prism::CallNode) && node.receiver.nil? && %i[is_allowed isAllowed].include?(node.name)
+        key = node.arguments&.arguments
+        return nil unless key&.length == 1 && key.first.is_a?(Prism::StringNode)
+        use_rb("is_allowed")
+        "__pe.rb.is_allowed(#{JSON.generate(key.first.unescaped)})"
+      end
+
+      def emit_js_test(test)
+        if test.subject
+          v = fresh("__v")
+          tests = test.node.conditions.map { |c| when_test(c, v) }
+          return "((#{v}) => (#{tests.join(' || ')}))(#{emit_expr(test.subject)})"
+        end
+        use_rb("truthy")
+        node = test.node
+        node = node.value while node.is_a?(Prism::LocalVariableWriteNode) && @owner.nil? && @locals.empty?
+        "__pe.rb.truthy(#{@locals.empty? && @owner.nil? ? emit_leaf(node) : emit_expr(node)})"
+      end
+
+      def local_handler?(name)
+        return false if @locals[name]
+        @env.key?(name) ? @flow.handler?(@env[name]) : @local_handlers.key?(name)
+      end
+
+      # A lambda kept in a local (save = -> { ... }), also one chosen by an if: { code: "(s, p, e) => ...", async: }
+      def emit_local_handler(name, default_param)
+        value = @env[name]
+        return with_base(1) { emit_handler_fn(@local_handlers[name], default_param: default_param) } unless value
+        async = false
+        code = emit_handler_value(value, default_param) { async = true }
+        { code: code, async: async }
+      end
+
+      def emit_handler_value(value, default_param, &on_async)
+        return "null" if value.nil?
+        tree = value.tree
+        if tree.is_a?(Flow::Leaf)
+          return in_code_of(tree.stmt) do
+            res = emit_handler_fn(tree.node, default_param: default_param)
+            on_async.call if res[:async]
+            res[:code]
+          end
+        end
+        choice = emit_choice(tree.test, -> { emit_handler_value(tree.yes, default_param, &on_async) },
+                             -> { emit_handler_value(tree.no, default_param, &on_async) }, tree.stmt)
+        "(s, p, ...__a) => { const __h = #{choice}; return __h ? __h(s, p, ...__a) : null; }"
+      end
+
+      # (the browser has no code to render a component tag with: see docs/components.md)
+      def component_in_branch!(jnode)
+        raise CompileError.new("<#{jnode.name}> is in markup an if/else chooses by state, so the browser renders it, and it can't " \
+                               "render a component there: write its markup in this component, or keep <#{jnode.name}> on the page " \
+                               "in an element with hidden={...}", file: @file, line: jnode.line || @base_line, col: jnode.col || 1)
       end
 
       def use_rb(name)
@@ -802,10 +1201,21 @@ module Lyn
         value.to_s
       end
 
+      # Markup with permission="...": what it needs is only sent to who may see it
+      def emit_gated(jnode, perm)
+        saved = @gated
+        @gated = jnode
+        js, needs = with_needs { emit_jsx_vnode(jnode) }
+        @needs.choices << [[:allowed, perm], needs.to_a, [[], [], []]] unless needs.empty?
+        js
+      ensure
+        @gated = saved
+      end
+
       def emit_permission_attr_js(attr)
         case attr.kind
         when :string then JSON.generate(attr.value)
-        when :expr then with_base(attr.code_line || attr.line) { emit_expr(Prism.parse(attr.value).value) }
+        when :expr then with_code(attr, attr.code_line || attr.line) { emit_expr(Prism.parse(attr.value).value) }
         else '""'
         end
       end
@@ -822,10 +1232,10 @@ module Lyn
             @needs_async = prev_async
             @markup = prev_markup
             return "(s, p, #{default_param}) => s.__call(#{@call_runners[bname]})"
-          elsif (lh = @local_handlers[bname])
+          elsif local_handler?(bname)
             @needs_async = prev_async
             @markup = prev_markup
-            return with_base(1) { emit_inline_vnode_handler(lh, default_param) }
+            return emit_local_handler(bname, default_param)[:code]
           end
         end
 
@@ -881,7 +1291,7 @@ module Lyn
 
       def emit_var_ref(name)
         return jsid(name) if @locals[name]
-        return "s.#{name}" if @state_vars[name]
+        return state_ref(name) if @state_vars[name]
         return prop_read(name) if @prop_vars[name]
         @locals[name] = true
         jsid(name)
@@ -889,7 +1299,10 @@ module Lyn
 
       def emit_var_read(name, node = nil)
         return jsid(name) if @locals[name]
-        return "s.#{name}" if @state_vars[name]
+        return state_ref(name) if @state_vars[name]
+        if (value = @env[name]) && readable?(value)
+          return emit_local(value, node)
+        end
         if @derived_vars.key?(name)
           return with_base(1) { "(#{emit_expr(@derived_vars[name])})" }
         end
@@ -918,7 +1331,7 @@ module Lyn
       def emit_var_write(name, val_node)
         val = emit_expr(val_node)
         if @state_vars[name] && !@locals[name]
-          "(s.#{name} = #{val})"
+          "(#{state_ref(name)} = #{val})"
         else
           @locals[name] = true
           "(#{jsid(name)} = #{val})"
@@ -1054,6 +1467,11 @@ module Lyn
       end
 
       def emit_if_expr(node)
+        if (test = server_test(node.predicate))
+          rest = prism_subsequent(node)
+          rest = rest.statements if rest.is_a?(Prism::ElseNode)
+          return emit_choice(test, -> { emit_expr(node.statements) }, -> { emit_expr(rest) })
+        end
         use_rb("truthy")
         pred = emit_expr(node.predicate)
         cons = node.statements ? emit_expr(node.statements) : "null"
@@ -1069,28 +1487,32 @@ module Lyn
       end
 
       def emit_if_stmt(node, as_return: false)
-        use_rb("truthy")
-        pred = emit_expr(node.predicate)
-        body = if node.statements
-                 emit_statements(node.statements.body, return_last: as_return)
-               else
-                 as_return ? "return null;" : ""
-               end
-        tail = case prism_subsequent(node)
-               when Prism::IfNode
-                 " else #{emit_if_stmt(prism_subsequent(node), as_return: as_return)}"
-               when Prism::ElseNode
-                 els = prism_subsequent(node)
-                 stmts = if els.statements
-                           emit_statements(els.statements.body, return_last: as_return)
-                         else
-                           as_return ? "return null;" : ""
-                         end
-                 " else { #{stmts} }"
-               else
-                 as_return ? " else { return null; }" : ""
-               end
-        "if (__pe.rb.truthy(#{pred})) { #{body} }#{tail}"
+        emit_if_either(
+          node.predicate,
+          lambda {
+            if node.statements
+              emit_statements(node.statements.body, return_last: as_return)
+            else
+              as_return ? "return null;" : ""
+            end
+          },
+          lambda {
+            case prism_subsequent(node)
+            when Prism::IfNode
+              " else #{emit_if_stmt(prism_subsequent(node), as_return: as_return)}"
+            when Prism::ElseNode
+              els = prism_subsequent(node)
+              stmts = if els.statements
+                        emit_statements(els.statements.body, return_last: as_return)
+                      else
+                        as_return ? "return null;" : ""
+                      end
+              " else { #{stmts} }"
+            else
+              as_return ? " else { return null; }" : ""
+            end
+          }
+        )
       end
 
       # A `when` value against the case's subject in v: Ruby's === (a range covers it, a regex matches it, a class
@@ -1141,11 +1563,39 @@ module Lyn
 
       def emit_case_expr(node)
         case_in!(node)
+        if (tests = server_case(node))
+          step = lambda do |list|
+            next emit_expr(prism_else(node)&.statements) if list.empty?
+            test, when_node = list.first
+            emit_choice(test, -> { emit_expr(when_node.statements) }, -> { step.call(list.drop(1)) })
+          end
+          return step.call(tests)
+        end
         iife { emit_case_stmt(node, as_return: true) }
+      end
+
+      # The conditions of a case the server decides, or a part of them (else nil)
+      def server_case(node)
+        return nil unless can_decide?
+        tests = @flow.case_tests(node, @stmt, owner: @owner, blocked: @locals, block: repeats?, reach: @reach, early: true)
+        tests.any? { |t, _| @flow.partly_decided?(t) } ? tests : nil
       end
 
       def emit_case_stmt(node, as_return: false)
         case_in!(node)
+        if (tests = server_case(node))
+          empty = as_return ? "return null;" : ""
+          step = lambda do |list|
+            next emit_branch_body(prism_else(node)&.statements, as_return, empty) if list.empty?
+            test, when_node = list.first
+            js, code = emit_test(test, nil)
+            yes_js, yes = with_needs { emit_branch_body(when_node.statements, as_return, empty) }
+            no_js, no = with_needs { step.call(list.drop(1)) }
+            @needs.choices << [code, yes.to_a, no.to_a]
+            "if (#{js}) { #{yes_js} } else { #{no_js} }"
+          end
+          return step.call(tests)
+        end
         v = node.predicate ? fresh("__v") : nil
         branches = node.conditions.map do |when_node|
           conds = when_node.conditions.map do |c|
@@ -1173,6 +1623,10 @@ module Lyn
                end
         chain = branches.empty? ? tail.sub(/\A else /, "") : branches.join(" else ") + tail
         v ? "{ const #{v} = #{emit_expr(node.predicate)}; #{chain} }" : "{ #{chain} }"
+      end
+
+      def emit_branch_body(statements, as_return, empty)
+        statements ? emit_statements(statements.body, return_last: as_return) : empty
       end
 
       def case_in!(node)
@@ -1206,7 +1660,7 @@ module Lyn
         when Prism::LocalVariableTargetNode
           name = node.name.to_s
           if @state_vars[name] && !@locals[name]
-            "s.#{name}"
+            state_ref(name)
           else
             @locals[name] = true
             jsid(name)
@@ -1716,9 +2170,8 @@ module Lyn
             @needs_async = true
             js_args = args.map { |a| emit_expr(a) }
             return "await s.__call(#{[@call_runners[vname], *js_args].join(', ')})"
-          elsif vname && @local_handlers.key?(vname) && !@locals[vname]
-            lh = @local_handlers[vname]
-            res = with_base(1) { emit_handler_fn(lh) }
+          elsif vname && local_handler?(vname)
+            res = emit_local_handler(vname, "e")
             js_args = args.map { |a| emit_expr(a) }
             call_args = ["s", "p", *js_args].join(", ")
             return res[:async] ? "await (#{res[:code]})(#{call_args})" : "(#{res[:code]})(#{call_args})"
@@ -1733,7 +2186,7 @@ module Lyn
         end
         if node.receiver.is_a?(Prism::ConstantReadNode) || node.receiver.is_a?(Prism::ConstantPathNode)
           cname = node.receiver.slice.to_s
-          unless BROWSER_GLOBALS.include?(cname)
+          unless BROWSER_GLOBALS.include?(cname) && !(@folded && BROWSER_STATICS[cname]&.none?(m))
             unsupported!(node, "#{cname}.#{m} isn't available in the browser: compute it on the server, or use a " \
                                "browser object (Math, Date, JSON, ...)")
           end
@@ -1858,10 +2311,9 @@ module Lyn
           return "await s.__call(#{[@call_runners[m], *js_args].join(', ')})"
         end
 
-        if @local_handlers.key?(m) && !@locals[m]
+        if local_handler?(m)
           # Inline call to another local handler (preserving all arguments)
-          lh = @local_handlers[m]
-          res = with_base(1) { emit_handler_fn(lh) }
+          res = emit_local_handler(m, "e")
           js_args = args.map { |a| emit_expr(a) }
           call_args = ["s", "p", *js_args].join(", ")
           return res[:async] ? "await (#{res[:code]})(#{call_args})" : "(#{res[:code]})(#{call_args})"
@@ -1869,7 +2321,7 @@ module Lyn
 
         # Bare identifier without parens could be a local / state / prop read that Prism parsed as CallNode
         if args.empty? && !node.opening_loc && node.block.nil? &&
-           (@state_vars[m] || @prop_vars[m] || @derived_vars.key?(m) || @locals[m])
+           (@state_vars[m] || @prop_vars[m] || @derived_vars.key?(m) || @locals[m] || readable?(@env[m]))
           return emit_var_read(m, node)
         end
 
@@ -1983,7 +2435,7 @@ module Lyn
         name = bare_ident_name(node)
         return nil unless name
         return jsid(name) if @locals[name]
-        return "s.#{name}" if @state_vars[name]
+        return state_ref(name) if @state_vars[name]
         nil
       end
 

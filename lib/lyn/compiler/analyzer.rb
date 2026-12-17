@@ -7,6 +7,7 @@ require_relative "../permissions"
 require_relative "jsx_ast"
 require_relative "jsx_parser"
 require_relative "rb_to_js"
+require_relative "flow"
 
 module Lyn
   module Compiler
@@ -36,9 +37,6 @@ module Lyn
         data: "data", status: "status", error: "error", loading: "loading", progress: "progress",
         error_data: "errorData", code: "code"
       }.freeze
-      DerivedVar = Struct.new(:name, :expr_node, :expr_code, :line, keyword_init: true)
-      LocalHandler = Struct.new(:name, :lambda_node, :line, keyword_init: true)
-      PageBinding = Struct.new(:kind, :expr_node, :expr_code, :line, keyword_init: true)
 
       RouteAnnotation = Struct.new(:path, :methods, keyword_init: true)
       AuthAnnotation = Struct.new(:ability, keyword_init: true)
@@ -49,7 +47,7 @@ module Lyn
       ComponentDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
         :state_vars, :context_vars, :live_vars, :call_specs,
-        :derived_vars, :local_handlers, :page_bindings, :uses_page_path,
+        :flow, :uses_page_path,
         :is_interactive, :uses_blocks, :uses_server, :uses_nav,
         :route, :auth, :rate_limit, :permissions, :admin,
         keyword_init: true
@@ -113,6 +111,7 @@ module Lyn
         @module_name = nil
 
         body = prism_res.value.statements&.body || []
+        @def_names = body.grep(Prism::DefNode).map { |d| d.name.to_s }
         pending_route = nil
         pending_auth = nil
         pending_rate = nil
@@ -488,25 +487,17 @@ module Lyn
         context_vars = []
         live_vars = []
         call_specs = []
-        derived_vars = []
-        local_handlers = []
-        page_bindings = []
-        uses_page_path = false
-        uses_nav = false
-        reactive_names = {}
 
         stmts = def_node.body.is_a?(Prism::StatementsNode) ? def_node.body.body : []
 
         stmts.each do |stmt|
           # 1. `data, status, error, loading, run, progress, error_data, code = call(...)`
           if stmt.is_a?(Prism::MultiWriteNode) && call_invocation?(stmt.value)
-            spec = extract_call_spec(stmt)
-            call_specs << spec
-            spec.vars.each_value { |v| reactive_names[v] = true if v }
+            call_specs << extract_call_spec(stmt)
             next
           end
 
-          # 2. Single assignment: `x = state(...)`, `x = context(...)`, `x = live(...)`, `h = -> { ... }`, `d = expr`
+          # 2. Single assignment: `x = state(...)`, `x = context(...)`, `x = live(...)`
           if stmt.is_a?(Prism::LocalVariableWriteNode)
             vname = stmt.name.to_s
             val = stmt.value
@@ -517,7 +508,6 @@ module Lyn
                 init_node = args.first
                 init_code = init_node ? slice_node(init_node) : "nil"
                 state_vars << StateVar.new(name: vname, init_node: init_node, init_code: init_code, line: stmt.location.start_line)
-                reactive_names[vname] = true
                 next
               when :context
                 args = val.arguments&.arguments || []
@@ -532,7 +522,6 @@ module Lyn
                   default_node: def_node_arg,
                   line: stmt.location.start_line
                 )
-                reactive_names[vname] = true
                 next
               when :live
                 args = val.arguments&.arguments || []
@@ -554,41 +543,23 @@ module Lyn
                     line: stmt.location.start_line
                   )
                 end
-                reactive_names[vname] = true
                 next
               end
             end
-
-            # Local handler lambda: `inc = -> { count += 1 }`
-            if val.is_a?(Prism::LambdaNode) || (val.is_a?(Prism::CallNode) && val.receiver.nil? && val.name == :lambda && val.block)
-              local_handlers << LocalHandler.new(name: vname, lambda_node: val, line: stmt.location.start_line)
-              next
-            end
-
-            # Derived local reading any reactive variable or Page.path
-            if reads_any_var?(val, reactive_names) || contains_page_path?(val)
-              derived_vars << DerivedVar.new(name: vname, expr_node: val, expr_code: slice_node(val), line: stmt.location.start_line)
-              reactive_names[vname] = true
-              next
-            end
-          end
-
-          # 3. Top-level reactive `Page.title(...)`, `Page.head(...)`, `Page.redirect(...)`
-          if stmt.is_a?(Prism::CallNode) && page_call?(stmt)
-            kind = stmt.name.to_s
-            arg = stmt.arguments&.arguments&.first
-            if arg && %w[title head redirect].include?(kind) && (reads_any_var?(arg, reactive_names) || contains_page_path?(arg))
-              page_bindings << PageBinding.new(kind: kind, expr_node: arg, expr_code: slice_node(arg), line: stmt.location.start_line)
-            end
           end
         end
+
+        # 3. Every other statement: locals computed from state, handlers kept in locals, Page.* effects, and what the
+        # component returns, also when if/else decides them
+        flow = Flow.new(def_node: def_node, params: params, jsx_nodes: @jsx_nodes, file: @file,
+                        functions: @def_names).run
 
         uses_page_path = contains_page_path?(def_node)
         has_events = component_has_events?(def_node)
         uses_nav = uses_page_path || contains_navigate?(def_node)
 
         is_interactive = !state_vars.empty? || !context_vars.empty? || !live_vars.empty? ||
-                         !call_specs.empty? || !page_bindings.empty? || has_events || uses_page_path
+                         !call_specs.empty? || has_events || uses_page_path
 
         ComponentDef.new(
           name: name,
@@ -600,9 +571,7 @@ module Lyn
           context_vars: context_vars,
           live_vars: live_vars,
           call_specs: call_specs,
-          derived_vars: derived_vars,
-          local_handlers: local_handlers,
-          page_bindings: page_bindings,
+          flow: flow,
           uses_page_path: uses_page_path,
           is_interactive: is_interactive,
           uses_blocks: false,
@@ -683,17 +652,6 @@ module Lyn
         found
       end
 
-      def reads_any_var?(root, var_set)
-        return false if var_set.empty?
-        found = false
-        walk_prism(root) do |n|
-          if n.is_a?(Prism::LocalVariableReadNode) && var_set[n.name.to_s]
-            found = true
-          end
-        end
-        found
-      end
-
       def component_has_events?(def_node)
         jsx_ids = collect_jsx_ids(def_node)
         jsx_ids.any? { |id| jsx_has_events?(@jsx_nodes[id]) }
@@ -767,9 +725,7 @@ module Lyn
 
       def mark_handler_server_calls(comp, fn_by_name)
         # 1. Local handlers
-        comp.local_handlers.each do |lh|
-          scan_calls_for_server(lh.lambda_node, fn_by_name, comp)
-        end
+        comp.flow.handlers.each { |node| scan_calls_for_server(node, fn_by_name, comp) }
         # 2. call() callback targets
         comp.call_specs.each do |cs|
           scan_calls_for_server(cs.target_node, fn_by_name, comp) if cs.is_callback
