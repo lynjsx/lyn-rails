@@ -1,0 +1,9 @@
+def NotFound
+  Page.title("Page not found")
+  return (
+    <section class="card">
+      <h1>We could not find that page</h1>
+      <p id="nf-path">Nothing lives at <code>{Page.path}</code>.</p>
+    </section>
+  )
+end

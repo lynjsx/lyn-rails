@@ -1,0 +1,14 @@
+route "/go/:mode"
+def GoExternal(mode:)
+  target = case mode
+           when "abs" then "https://evil.example/x"
+           when "proto" then "//evil.example/x"
+           when "backslash" then "/\\evil.example/x"
+           when "js" then "javascript:alert(1)"
+           when "crlf" then "/ok\r\nset-cookie: pwn=1"
+           when "tab" then "/\t/evil.example"
+           else "/about"
+           end
+  Page.redirect(target)
+  return <p>never</p>
+end

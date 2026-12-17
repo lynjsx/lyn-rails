@@ -1,0 +1,13 @@
+def Step3
+  saved, status = call("/api/wizard")
+  _res, post_status, post_err, posting, post = call("/api/wizard/3", method: "POST")
+  return (
+    <section>
+      <h1>Step 3</h1>
+      <pre id="summary">{status == "success" ? JSON.generate(saved["data"]) : status}</pre>
+      <button id="finish" onClick={-> { post.call({ "agree" => "yes" }) }}>Finish</button>
+      <p id="pstatus">{post_status}</p>
+      {post_err ? <p id="perr">{post_err}</p> : nil}
+    </section>
+  )
+end

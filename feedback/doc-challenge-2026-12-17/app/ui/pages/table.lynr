@@ -1,0 +1,32 @@
+route "/table/:q/:sort/:dir/:page"
+def Table(q:, sort:, dir:, page:)
+  data = Dataset.query(q, sort, dir, page)
+  Page.title("Table #{data["page"]}/#{data["pages"]}")
+  base = "/table/#{q}"
+  return (
+    <section>
+      <h1 id="summary">{data["total"]} rows, page {data["page"]} of {data["pages"]}, qty sum {data["sum_qty"]}, price sum {format("%.2f", data["sum_price"])}</h1>
+      <table id="t">
+        <thead><tr>
+          {["id", "name", "city", "qty", "price"].map { |col|
+            <th key={col}><a href={"#{base}/#{col}/#{sort == col && dir == "asc" ? "desc" : "asc"}/1"}>{col}{sort == col ? (dir == "asc" ? " ▲" : " ▼") : ""}</a></th>
+          }}
+        </tr></thead>
+        <tbody>
+          {data["rows"].map { |row|
+            <tr key={row["id"]} class={row["active"] ? "on" : "off"}>
+              <td>{row["id"]}</td><td>{row["name"]}</td><td>{row["city"]}</td>
+              <td class={row["qty"] < 0 ? "neg" : (row["qty"] == 0 ? "zero" : "pos")}>{row["qty"]}</td>
+              <td>{format("%.2f", row["price"])}</td>
+            </tr>
+          }}
+        </tbody>
+      </table>
+      {data["rows"].empty? ? <p id="none">No rows match.</p> : nil}
+      <nav>
+        {data["page"] > 1 ? <a id="prev" href={"#{base}/#{sort}/#{dir}/#{data["page"] - 1}"}>Prev</a> : nil}
+        {data["page"] < data["pages"] ? <a id="next" href={"#{base}/#{sort}/#{dir}/#{data["page"] + 1}"}>Next</a> : nil}
+      </nav>
+    </section>
+  )
+end

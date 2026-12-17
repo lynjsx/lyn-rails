@@ -1,0 +1,105 @@
+def rpc_csv(text)
+  clean = validate({ text: text }, { text: "string|max:200000" })
+  begin
+    rows = Parsers.csv(clean["text"].to_s)
+  rescue Parsers::ParseError => err
+    raise Lyn::RpcError.new(err.message, 400, data: { "pos" => err.pos })
+  end
+  { "rows" => rows, "widths" => rows.map(&:length).uniq }
+end
+
+def rpc_expr(text)
+  begin
+    v = Parsers.eval_expr(text.to_s)
+  rescue Parsers::ParseError => err
+    raise Lyn::RpcError.new(err.message, 400, data: { "pos" => err.pos })
+  end
+  { "value" => v, "str" => v.to_s }
+end
+
+def rpc_md(text)
+  Parsers.markdown(text.to_s)
+end
+
+def rpc_json(text)
+  begin
+    data = JSON.parse(text.to_s, max_nesting: 2000)
+  rescue JSON::ParserError, JSON::NestingError => err
+    raise Lyn::RpcError.new("bad json: #{err.message[0, 80]}", 400)
+  end
+  { "depth" => Parsers.depth(data), "data" => data }
+end
+
+def rpc_echo(value)
+  value
+end
+
+def Parse
+  csv = state("name,qty,note\n\"Smith, J\",3,\"said \"\"hi\"\"\"\n\"multi\nline\",,x")
+  rows = state([])
+  widths = state([])
+  expr = state("2**3**2 - -(4+1)*3/2")
+  value = state("")
+  md = state("# Title <script>x</script>\n- **bold** and *em*\n- [link](javascript:alert(1))\n- `code <b>`")
+  md_html = state("")
+  jtext = state("")
+  jout = state("")
+  err = state("")
+
+  run_csv = -> do
+    err = ""
+    begin
+      res = rpc_csv(csv)
+      rows = res["rows"]
+      widths = res["widths"]
+    rescue => ex
+      err = "#{ex.status} #{ex.message} pos=#{ex.data ? ex.data["pos"] : "?"}"
+    end
+  end
+
+  run_expr = -> do
+    err = ""
+    begin
+      res = rpc_expr(expr)
+      value = res["str"]
+    rescue => ex
+      err = "#{ex.status} #{ex.message}"
+    end
+  end
+
+  run_json = -> do
+    err = ""
+    begin
+      res = rpc_json(jtext)
+      jout = "depth=#{res["depth"]}"
+      echoed = rpc_echo(res["data"])
+      jout = jout + " echo=" + (JSON.generate(echoed) == JSON.generate(res["data"]) ? "same" : "different")
+    rescue => ex
+      err = "#{ex.status} #{ex.message}"
+    end
+  end
+
+  return (
+    <section>
+      <h1>Parse</h1>
+      <textarea id="csv" value={csv} onInput={->(e) { csv = e.target.value }}></textarea>
+      <button id="run-csv" onClick={run_csv}>Parse CSV</button>
+      <p id="widths">widths: {widths.join(",")} rows: {rows.length}</p>
+      <table id="csv-out">
+        {rows.each_with_index.map { |row, ri|
+          <tr key={ri}>{row.each_with_index.map { |cell, ci| <td key={ci} title={cell}>{cell}</td> }}</tr>
+        }}
+      </table>
+      <input id="expr" value={expr} onInput={->(e) { expr = e.target.value }} />
+      <button id="run-expr" onClick={run_expr}>Eval</button>
+      <p id="value">{value}</p>
+      <textarea id="md" value={md} onInput={->(e) { md = e.target.value }}></textarea>
+      <button id="run-md" onClick={-> { md_html = rpc_md(md) }}>Render</button>
+      <div id="md-out" html={md_html}></div>
+      <textarea id="json" value={jtext} onInput={->(e) { jtext = e.target.value }}></textarea>
+      <button id="run-json" onClick={run_json}>JSON</button>
+      <p id="jout">{jout}</p>
+      {err != "" ? <p id="err" class="err">{err}</p> : nil}
+    </section>
+  )
+end

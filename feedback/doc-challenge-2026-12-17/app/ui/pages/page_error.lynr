@@ -1,0 +1,4 @@
+def PageError
+  raise "page exploded: secret=xyz"
+  return <p>never</p>
+end

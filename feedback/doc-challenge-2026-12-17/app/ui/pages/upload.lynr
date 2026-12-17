@@ -1,0 +1,17 @@
+def Upload
+  uploaded, status, err, uploading, do_upload, progress = call("/api/upload", method: "POST")
+  seen = state([])
+  return (
+    <section>
+      <input id="file" type="file" disabled={uploading} onChange={->(e) { do_upload.call(e.target.files[0]) if e.target.files[0] }} />
+      <p id="ustatus">{status}</p>
+      <p id="uprog" onMount={->(el) {
+        timer = setInterval(-> { seen = seen + [progress] if seen.last != progress }, 5)
+        -> { clearInterval(timer) }
+      }}>{progress}</p>
+      <p id="useen">{seen.join(",")}</p>
+      {status == "success" ? <p id="uok">{uploaded["filename"]} {uploaded["size"]}</p> : nil}
+      {err != nil ? <p id="uerr">{err}</p> : nil}
+    </section>
+  )
+end

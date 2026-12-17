@@ -1,0 +1,70 @@
+def parse_fail(err)
+  raise Lyn::RpcError.new(err.message, 400, data: { "pos" => err.pos })
+end
+
+route "/api/csv", methods: ["POST"]
+def api_csv(req)
+  begin
+    rows = Parsers.csv(req.raw_body.to_s.force_encoding("UTF-8"))
+  rescue Parsers::ParseError => err
+    parse_fail(err)
+  end
+  { "rows" => rows, "count" => rows.length, "widths" => rows.map(&:length).uniq }
+end
+
+route "/api/expr", methods: ["POST"]
+def api_expr(expr)
+  clean = validate({ expr: expr }, { expr: "required|string|max:100000" })
+  begin
+    value = Parsers.eval_expr(clean["expr"])
+  rescue Parsers::ParseError => err
+    parse_fail(err)
+  end
+  { "value" => value, "class" => value.class.name, "str" => value.to_s }
+end
+
+route "/api/md", methods: ["POST"]
+def api_md(text)
+  html = Parsers.markdown(text.to_s)
+  Lyn::Http::Response.html(html)
+end
+
+route "/api/json", methods: ["POST"]
+def api_json(req)
+  data = req.json
+  { "class" => data.class.name, "depth" => Parsers.depth(data), "raw_bytes" => req.raw_body.to_s.bytesize,
+    "echo_small" => req.raw_body.to_s.bytesize < 2000 ? data : nil }
+end
+
+route "/api/qs", methods: ["GET", "POST"]
+def api_qs(req, a = nil, tag = nil)
+  { "query" => req.query, "params" => req.params, "a" => a, "tag" => tag, "path" => req.path }
+end
+
+route "/api/unicode", methods: ["POST"]
+def api_unicode(text)
+  Parsers.describe(text)
+end
+
+route "/api/types", methods: ["POST"]
+def api_types(req, n = nil, flag = nil, list = nil)
+  { "n" => n, "n_class" => n.class.name, "flag" => flag, "flag_class" => flag.class.name,
+    "list_class" => list.class.name, "json" => req.json }
+end
+
+route "/api/echo/:word", methods: ["GET"]
+def api_echo(word)
+  { "word" => word, "length" => word.to_s.length, "bytes" => word.to_s.bytes.first(20) }
+end
+
+route "/api/boom", methods: ["GET"]
+def api_boom
+  raise "secret detail: token=abc123"
+end
+
+route "/api/upload", methods: ["POST"]
+def api_upload(file)
+  raise Lyn::RpcError.new("Missing file upload", 400) unless file.is_a?(Lyn::Http::UploadedFile)
+  file.validate!(max_bytes: 200_000, mimes: ["image/png", "text/plain"], extensions: %w[png txt])
+  file.to_h.merge("first_bytes" => file.bytes.byteslice(0, 8).unpack1("H*"))
+end

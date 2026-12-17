@@ -1,0 +1,22 @@
+def Step1
+  saved, status, err, loading = call("/api/wizard")
+  name = state("")
+  email = state("")
+  errors = state({})
+  _res, post_status, post_err, posting, post = call("/api/wizard/1", method: "POST")
+
+  return (
+    <section>
+      <h1>Step 1</h1>
+      <p id="loaded">{status == "success" ? "loaded: #{saved["data"]["name"] || "-"}" : status}</p>
+      <input id="name" value={name} onInput={->(e) { name = e.target.value }} />
+      <input id="email" value={email} onInput={->(e) { email = e.target.value }} />
+      <button id="next" disabled={posting} onClick={-> {
+        post.call({ "name" => name, "email" => email })
+      }}>Next</button>
+      <p id="pstatus">{post_status}</p>
+      {post_err ? <p id="perr" class="err">{post_err}</p> : nil}
+      {post_status == "success" ? <a id="go2" href="/wizard/step2">Continue</a> : nil}
+    </section>
+  )
+end

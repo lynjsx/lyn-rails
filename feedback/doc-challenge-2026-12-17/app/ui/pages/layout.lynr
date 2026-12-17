@@ -1,0 +1,20 @@
+def Layout(children:)
+  Page.head('<link rel="stylesheet" href="/style.css">')
+  return (
+    <div>
+      <header>
+        <strong>lyn-rails challenge</strong>
+        <a href="/">Home</a>
+        <a href="/deep">Deep</a>
+        <a href="/table/-/id/asc/1">Table</a>
+        <a href="/client">Client</a>
+        <a href="/parity">Parity</a>
+        <a href="/parse">Parse</a>
+        <a href="/wizard/step1">Wizard</a>
+        <a href="/board">Board</a>
+        <a href="/secret">Secret</a>
+      </header>
+      <main>{children}</main>
+    </div>
+  )
+end

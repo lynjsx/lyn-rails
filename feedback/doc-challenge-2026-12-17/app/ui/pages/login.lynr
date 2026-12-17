@@ -1,0 +1,10 @@
+def Login
+  Page.title("Log in")
+  return (
+    <form method="post">
+      <input type="email" name="email" />
+      <input type="password" name="password" />
+      <button type="submit">Log in</button>
+    </form>
+  )
+end

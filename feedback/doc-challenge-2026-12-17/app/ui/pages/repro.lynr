@@ -1,0 +1,21 @@
+def Repro
+  n = state(0)
+  return (
+    <ul>
+      <li id="r_fmt">{format("%.2f", 2.675 + n)} {format("%.0f", 0.5 + n)} {format("%.1f", 0.25 + n)}</li>
+      <li id="r_gsub">{"1234567.5".gsub(/(\d)(?=(\d{3})+\.)/, "\\1,") + n.to_s}</li>
+      <li id="r_next">{[1, 2, 3, 4].map { |x| next nil if x.odd?; "<#{x + n}>" }.join}</li>
+      <li id="r_ewi">{["a", "b"].each_with_index { |x, i| "#{i + n}:#{x} " }}</li>
+      <li id="r_sum">{[0.1, 0.2, 0.3].sum + n}</li>
+      <li id="r_big">{9007199254740993 + n}</li>
+      <li id="r_strip">{"[" + " x ".strip + "]" + n.to_s}</li>
+      <li id="r_interp">{"#{[1, nil, "x"]} #{{ "a" => n }}"}</li>
+      <li id="r_float">{1.0 * (n + 1)} {1e20 + n} {-0.0 * (n + 1)}</li>
+      <li id="r_split">{"a👍b".split("").length + n}</li>
+      <li id="r_sort">{["ｚ", "𝒳"].sort.join(",") + n.to_s}</li>
+      <li id="r_under">{("1_000".to_i + n).to_s}</li>
+      <li id="r_pow">{2**-1 + n}</li>
+      <li><button id="r_btn" onClick={-> { n += 1; n -= 1 }}>noop</button></li>
+    </ul>
+  )
+end

@@ -1,0 +1,6 @@
+route "/api/ticker", methods: ["POST"]
+def push_ticker(req)
+  payload = req.json
+  ev = live_notify("ticker", payload.is_a?(Hash) ? payload["value"] : nil)
+  { "event" => ev }
+end

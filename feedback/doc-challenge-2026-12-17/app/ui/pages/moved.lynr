@@ -1,0 +1,4 @@
+def Moved
+  Page.redirect("/about", status: 301)
+  return <p>moved</p>
+end

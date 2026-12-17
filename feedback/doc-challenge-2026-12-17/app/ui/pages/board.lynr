@@ -1,0 +1,61 @@
+def list_items
+  BoardStore.all
+end
+
+def add_item(text)
+  clean = validate({ text: text }, { text: "required|string|max:200" })
+  items = BoardStore.add(clean["text"])
+  live_notify("board", { "action" => "add" })
+  items
+end
+
+def vote_item(id)
+  clean = validate({ id: id }, { id: "required|integer|min:1" })
+  items = BoardStore.vote(clean["id"].to_i)
+  live_notify("board", { "action" => "vote", "id" => clean["id"].to_i })
+  items
+end
+
+def bump_counter
+  CounterStore.incr
+end
+
+def Board
+  items = live("board", list_items())
+  ticker = live("ticker", 0)
+  draft = state("")
+  err = state("")
+  clicks = state(0)
+  server_count = state(0)
+
+  return (
+    <section>
+      <h1>Board</h1>
+      <p id="ticker">ticker: {ticker}</p>
+      <form id="bform" onSubmit={->(e) {
+        e.preventDefault()
+        err = ""
+        begin
+          items = add_item(draft)
+          draft = ""
+        rescue => ex
+          err = ex.message
+        end
+      }}>
+        <input id="btext" value={draft} onInput={->(e) { draft = e.target.value }} />
+        <button id="badd" type="submit">Add</button>
+      </form>
+      {err != "" ? <p id="berr">{err}</p> : nil}
+      <ul id="items">
+        {items.sort_by { |item| [-item["votes"], item["id"]] }.map { |item|
+          <li key={item["id"]} data-id={item["id"]} title={item["text"]}>
+            <span class="txt">{item["text"]}</span> <b class="votes">{item["votes"]}</b>
+            <button class="vote" onClick={-> { items = vote_item(item["id"]) }}>+1</button>
+          </li>
+        }}
+      </ul>
+      <button id="rapid" onClick={-> { clicks += 1; server_count = bump_counter }}>rapid</button>
+      <p id="rapidv">{clicks} / {server_count}</p>
+    </section>
+  )
+end

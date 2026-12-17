@@ -1,0 +1,13 @@
+def recurse(n)
+  recurse(n + 1) + 1
+end
+
+route "/api/stack", methods: ["GET"]
+def api_stack
+  recurse(0)
+end
+
+route "/api/nomem", methods: ["GET"]
+def api_interrupt
+  raise Interrupt
+end
