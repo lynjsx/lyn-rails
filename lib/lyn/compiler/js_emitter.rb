@@ -119,7 +119,7 @@ module Lyn
         comp.context_vars.each { |c| state_vars[c.name] = true }
         comp.live_vars.each { |l| state_vars[l.name] = true }
         comp.call_specs.each do |cs|
-          %i[data status error loading progress].each do |slot|
+          Analyzer::CALL_STATE_SLOTS.each_key do |slot|
             state_vars[cs.vars[slot]] = true if cs.vars[slot]
           end
         end
@@ -254,8 +254,8 @@ module Lyn
 
       def emit_call_spec_js(cs, make_trans)
         vars_hash = {}
-        %i[data status error loading progress].each do |slot|
-          vars_hash[slot.to_s] = cs.vars[slot] if cs.vars[slot]
+        Analyzer::CALL_STATE_SLOTS.each do |slot, js_name|
+          vars_hash[js_name] = cs.vars[slot] if cs.vars[slot]
         end
 
         fields = ["vars: #{JSON.generate(vars_hash)}"]

@@ -122,6 +122,12 @@ Lyn reports as a compile error when you forget.
 Errors that browser code raises itself (`raise ArgumentError, "..."`, `Integer("12x")`) can be rescued by their class
 too; `rescue => e` and `rescue StandardError` catch everything.
 
+An error nothing rescues (in markup, a handler or `call()`) is logged to the console as
+`[Lyn] <Component> ... failed:` and sent as a `lyn:error` event on `window` (`e.detail` has `error`, `component` and
+`where`). Only what raised stops: the text, attribute or list that raised keeps what it showed, and the island's other
+markup and the other islands on the page go on working. An island whose markup raises while the page loads (a page
+cached before a change, say) doesn't stop the others from starting.
+
 ### Hashes Keep Their Order
 
 A hash keeps its keys in the order they were added, in the browser as on the server, also when its keys look like
@@ -191,10 +197,10 @@ The helpers follow Ruby, but JavaScript has one kind of number and no symbols. K
 | Ruby code | On the server | In the browser | What to do |
 | --- | --- | --- | --- |
 | `7 / 2` | `3` | `3.5` | Use `(a / b).floor` when you want whole numbers. |
-| `2.0.to_s` or `{price}` with `2.0`, `1e20.to_s` | `"2.0"`, `"1.0e+20"` | `"2"`, `"100000000000000000000"` | A whole-number float reaches the browser as the same number as the integer (JSON has one kind of number). Format numbers with `format("%.2f", price)`. Other floats print as Ruby prints them (`0.1 + 0.2` is `0.30000000000000004`, `1.0e-05`). |
+| `2.0.to_s` or `{price}` with `2.0`, `1e20.to_s` | `"2.0"`, `"1.0e+20"` | `"2"`, `"100000000000000000000"` | A whole-number float reaches the browser as the same number as the integer (JSON has one kind of number). The page keeps the server's `2.0` when it loads, also next to other text (`{price} kg`), and until `price` changes; a new value is written the browser's way (`3`, not `3.0`). Format numbers with `format("%.2f", price)`. Other floats print as Ruby prints them (`0.1 + 0.2` is `0.30000000000000004`, `1.0e-05`). |
 | `[1, 1.0].uniq`, `1.0.is_a?(Float)` | `[1, 1.0]`, `true` | `[1]`, `false` | The same: `1.0` is `1` in the browser. |
 | `2 ** -1` | `(1/2)` (a Rational) | `0.5` | Use `1.0 / 2`. |
-| `9007199254740993`, `2 ** 64` | exact | `9007199254740992`, `18446744073709552000` | Integers beyond ±(2^53 − 1) lose digits in the browser (JavaScript numbers are floats). Keep big IDs and amounts as strings, and do their arithmetic on the server. |
+| `9007199254740993`, `2 ** 64` | exact | `9007199254740992`, `18446744073709552000` | Integers beyond ±(2^53 − 1) lose digits in the browser (JavaScript numbers are floats). As with `2.0`, the page shows the server's digits when it loads, until the value changes. Keep big IDs and amounts as strings, and do their arithmetic on the server. |
 | `name.blank?`, `name.present?` | error outside Rails | works | Use `name.strip.empty?` in reactive markup. |
 | `nil.upcase`, `nil.length` | raises `NoMethodError` | `""`, `0` | The helpers treat `nil` as empty. Don't count on the error. |
 | `{ id: 1 }[:id]`, `:a.inspect` | `1`, `":a"` | `1` (all keys become strings), `"a"` | A symbol is a string in the browser. Use string keys everywhere (see [components](components.md#reactive-state--derived-locals)). |
@@ -337,8 +343,8 @@ value into a variable first.
 
 **2. Expecting integer division.** `count / 2` can be a fraction in the browser. Use `.floor`.
 
-**3. Showing floats without `format`.** The server prints `18.0`, the browser prints `18`. Use
-`format("%.2f", price)` for money.
+**3. Showing floats without `format`.** The server prints `18.0`, the browser prints `18` (the page keeps `18.0` when
+it loads, and shows the browser's way once the value changes). Use `format("%.2f", price)` for money.
 
 **4. Using `.blank?` / `.present?` in reactive markup in a standalone app.** The server render fails. Use
 `.strip.empty?`.

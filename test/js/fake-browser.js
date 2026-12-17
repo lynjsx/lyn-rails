@@ -112,7 +112,8 @@ class FakeDocument {
 
 /**
  * Installs a browser showing `pages[startUrl]`. `pages` maps a path (with query) to
- * { status, headers: {name: value}, body } as PHP rendered it; 3xx responses are followed.
+ * { status, headers: {name: value}, body } as PHP rendered it (or to a list of them, answered in turn); 3xx responses
+ * are followed.
  */
 function installBrowser(pages, startUrl, origin) {
   origin = origin || 'https://app.test';
@@ -181,7 +182,9 @@ function installBrowser(pages, startUrl, origin) {
     let target = new URL(url, loc().href);
     fetches.push({ url: target.pathname + target.search, headers: (opts && opts.headers) || {} });
     for (let hops = 0; hops < 5; hops++) {
-      const page = pages[target.pathname + target.search];
+      // (a list: the answers to give in turn, the last one again once the others are given)
+      const listed = pages[target.pathname + target.search];
+      const page = Array.isArray(listed) ? (listed.length > 1 ? listed.shift() : listed[0]) : listed;
       if (!page) throw new Error('fake-browser: no page rendered for ' + target.pathname + target.search);
       if (page.status >= 300 && page.status < 400 && page.headers.Location) {
         target = new URL(page.headers.Location, target.href);

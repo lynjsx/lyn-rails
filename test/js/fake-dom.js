@@ -59,6 +59,9 @@ class FakeNode {
   removeChild(node) {
     const idx = this.childNodes.indexOf(node);
     if (idx >= 0) {
+      // As in a browser: taking the focused element (or what holds it) out of the page, even to move it, blurs it
+      const doc = global.document;
+      if (doc && doc.activeElement && doc.activeElement !== doc.body && node.contains(doc.activeElement)) doc.activeElement = doc.body;
       this.childNodes.splice(idx, 1);
       node.parentNode = null;
     }
@@ -88,7 +91,16 @@ FakeNode.TEXT_NODE = 3;
 FakeNode.COMMENT_NODE = 8;
 FakeNode.DOCUMENT_FRAGMENT_NODE = 11;
 
-class FakeText extends FakeNode { constructor(v) { super(3); this.nodeValue = v; } }
+class FakeText extends FakeNode {
+  constructor(v) { super(3); this.nodeValue = v; }
+  // As in a browser: this node keeps the text before offset, a new one after it gets the rest
+  splitText(offset) {
+    const rest = new FakeText(this.nodeValue.slice(offset));
+    this.nodeValue = this.nodeValue.slice(0, offset);
+    if (this.parentNode) this.parentNode.insertBefore(rest, this.nextSibling);
+    return rest;
+  }
+}
 class FakeComment extends FakeNode { constructor(v) { super(8); this.nodeValue = v; } }
 class FakeFragment extends FakeNode { constructor() { super(11); } }
 

@@ -225,7 +225,7 @@ module Lyn
       end
 
       def emit_component_stmt(stmt, comp, plan, is_return_expr: false)
-        # 1. `data, status, error, loading, run, progress = call(...)`
+        # 1. `data, status, error, loading, run, progress, error_data, code = call(...)`
         if comp.is_interactive && stmt.is_a?(Prism::MultiWriteNode) &&
            stmt.value.is_a?(Prism::CallNode) && stmt.value.receiver.nil? && stmt.value.name == :call
           spec = comp.call_specs.find { |cs| cs.line == stmt.location.start_line }
@@ -253,6 +253,14 @@ module Lyn
             if spec.vars[:progress]
               lines << "#{spec.vars[:progress]} = 0"
               lines << "__lyn_state[#{spec.vars[:progress].inspect}] = 0"
+            end
+            if spec.vars[:error_data]
+              lines << "#{spec.vars[:error_data]} = nil"
+              lines << "__lyn_state[#{spec.vars[:error_data].inspect}] = nil"
+            end
+            if spec.vars[:code]
+              lines << "#{spec.vars[:code]} = 0"
+              lines << "__lyn_state[#{spec.vars[:code].inspect}] = 0"
             end
             return "#{line_mark(stmt.location.start_line, fixed: true)}\n#{lines.join("\n")}"
           end
