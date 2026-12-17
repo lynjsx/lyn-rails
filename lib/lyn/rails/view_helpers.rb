@@ -3,6 +3,7 @@
 require_relative "../runtime/component_context"
 require_relative "../runtime/browser_runtime"
 require_relative "../runtime/context_store"
+require_relative "controller_concern"
 
 module Lyn
   module Rails
@@ -14,7 +15,7 @@ module Lyn
       def lyn(component_name, **props)
         project = Lyn.project
         ensure_lyn_request_context!(project)
-        html = project.render_component(component_name.to_s, props).to_s
+        html = UserLookup.with(self) { project.render_component(component_name.to_s, props).to_s }
         html.respond_to?(:html_safe) ? html.html_safe : html
       end
       alias lyn_component lyn

@@ -128,6 +128,10 @@ module Lyn
           replaced_const_names << old_cf.module_name if old_cf
         end
 
+        if (err = new_compiled.values.filter_map { |cf| misplaced_rate_limit(cf) }.first)
+          raise err
+        end
+
         @compiled_files = new_compiled
         @modules = new_modules
         @mtimes = new_mtimes
@@ -142,7 +146,8 @@ module Lyn
       errors = []
       discover_files.each do |file|
         begin
-          Compiler::FileCompiler.compile_file(file)
+          err = misplaced_rate_limit(Compiler::FileCompiler.compile_file(file))
+          errors << err if err
         rescue CompileError => e
           errors << e
         end
@@ -197,7 +202,7 @@ module Lyn
                 end
 
       # Wrap inside nested Layout.lynr components (innermost -> outermost)
-      route.layouts.reverse_each do |layout_mod, layout_name|
+      route.layouts.reverse_each do |layout_mod, layout_name, _def|
         content = layout_mod.public_send(layout_name, children: content)
       end
 
@@ -350,7 +355,7 @@ module Lyn
         cf.components.each do |comp|
           @components[comp.name] = { mod: mod, name: comp.name, file: file, def: comp }
           if pages_dir && file.start_with?(pages_dir + File::SEPARATOR) && comp.name == "Layout"
-            layouts_by_dir[File.dirname(file)] = [mod, comp.name]
+            layouts_by_dir[File.dirname(file)] = [mod, comp.name, comp]
           end
         end
 
@@ -414,6 +419,20 @@ module Lyn
       # Static routes before parameterized routes
       @page_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
       @endpoint_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
+    end
+
+    # rate_limit counts requests, so it is for pages, endpoints and server functions. Above a component that is only
+    # part of a page it did nothing: a CompileError that says so, or nil.
+    def misplaced_rate_limit(compiled)
+      dir = @config.pages_path
+      in_pages = dir && compiled.file.start_with?(dir + File::SEPARATOR)
+      comp = compiled.components.find do |c|
+        next false if c.rate_limit.nil? || c.route
+        %w[Layout NotFound].include?(c.name) || !in_pages || derive_page_pattern(compiled.file, dir, c).nil?
+      end
+      return nil unless comp
+      CompileError.new("rate_limit above #{comp.name} does nothing, as #{comp.name} is not a page: put it above the page, " \
+                       "endpoint or server function", file: compiled.file, line: comp.line, col: comp.col)
     end
 
     def collect_layouts_for(file, pages_dir, layouts_by_dir)

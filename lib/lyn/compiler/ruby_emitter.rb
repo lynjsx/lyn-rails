@@ -181,6 +181,11 @@ module Lyn
         body_stmts = comp.prism_node.body.is_a?(Prism::StatementsNode) ? comp.prism_node.body.body : []
         compiled_lines = [line_mark(comp.prism_node.location.start_line, fixed: true)]
 
+        # `auth` above a component that isn't a page itself (a panel on a public page, a Layout, a component rendered
+        # from a Rails view) hides it, as permission does; for a page the request was refused before this
+        if comp.auth
+          compiled_lines << "return ::Lyn::Runtime::RawHtml.new(\"\") unless ::Lyn::Auth.passes?(#{comp.auth.ability ? JSON.generate(comp.auth.ability) : 'nil'})"
+        end
         Array(comp.permissions).each do |perm|
           next unless perm.enforce
           fb = JSON.generate(perm.fallback.to_s)
