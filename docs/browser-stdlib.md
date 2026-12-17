@@ -41,28 +41,86 @@ browser after every change), they must use methods that exist in both: the ones 
 ## Supported Ruby Methods in Reactive Expressions
 
 These methods work in all the places above. The browser versions follow Ruby's behaviour (for example `nil.to_s`
-is `""` and `"".empty?` is `true`).
+is `""`, `"".empty?` is `true` and `format("%.2f", 2.675)` is `"2.68"`); the few exceptions are listed in
+[Where the Browser Differs from Ruby](#where-the-browser-differs-from-ruby).
 
 | Category | Supported Ruby Methods & Idioms |
 | --- | --- |
-| **Strings** | `.upcase`, `.downcase`, `.capitalize`, `.strip`, `.lstrip`, `.rstrip`, `.chomp`, `.length`, `.size`, `.empty?`, `.include?`, `.start_with?`, `.end_with?`, `.split`, `.gsub`, `.sub`, `.chars`, `.lines`, `.reverse`, `.slice(start, length)`, `.index`, `.to_s`, `.to_i`, `.to_f`, `"#{interp}"`, `+` |
-| **Numbers** | `+ - * / % **`, `== != < <= > >=`, `.abs`, `.round`, `.round(digits)`, `.floor`, `.ceil`, `.clamp(min, max)`, `.between?(min, max)`, `.even?`, `.odd?`, `.zero?`, `.positive?`, `.negative?`, `.to_s`, `.to_i`, `.to_f` |
-| **Arrays** | `.map` / `.collect`, `.each_with_index` (like `map` with the index as second block variable), `.select` / `.filter`, `.reject`, `.find` / `.detect`, `.any?`, `.all?`, `.none?`, `.count` (with no argument, a value, or a block), `.sum` (with or without a block), `.min`, `.max`, `.uniq`, `.compact`, `.flatten`, `.sort`, `.sort_by`, `.group_by`, `.first`, `.first(n)`, `.last`, `.last(n)`, `.take(n)`, `.drop(n)`, `.concat`, `.include?`, `.reverse`, `.join`, `.slice(start, length)`, `.index`, `.length`, `.size`, `.empty?`, `.delete(value)`, `list[i]` and `list[i] = v` (negative too), `a + b`, `&:method` shorthand (`names.map(&:upcase)`) |
+| **Strings** | `.upcase`, `.downcase`, `.capitalize`, `.strip`, `.lstrip`, `.rstrip`, `.chomp`, `.ljust`, `.rjust`, `.center`, `.length`, `.size`, `.bytesize`, `.empty?`, `.include?`, `.start_with?`, `.end_with?`, `.match?`, `.split`, `.gsub`, `.sub` (with `"\\1"`, `"\\k<name>"` and `"\\0"` in the replacement, a hash, or a block), `.scan`, `.chars`, `.lines`, `.reverse`, `.slice(start, length)`, `str[i]`, `str[a, n]`, `str[a..b]`, `.index`, `.to_s`, `.to_i`, `.to_f`, `.inspect`, `=~`, `"#{interp}"` (arrays and hashes as Ruby writes them), `+`, `*`, `<<` |
+| **Numbers** | `+ - * / % **`, `== != < <= > >= <=>`, `.abs`, `.round`, `.round(digits)`, `.floor`, `.ceil`, `.clamp(min, max)`, `.between?(min, max)`, `.even?`, `.odd?`, `.zero?`, `.positive?`, `.negative?`, `.to_s`, `.to_i`, `.to_f`, `Integer("12")`, `Float("1.5")`, `Math::PI` |
+| **Arrays** | `.map` / `.collect`, `.flat_map`, `.filter_map`, `.each_with_index.map { |x, i| }` and `.map.with_index(1) { |x, i| }` (also after `each`, `select`, `reject`), `.select` / `.filter`, `.reject`, `.partition`, `.find` / `.detect`, `.find_index`, `.any?`, `.all?`, `.none?`, `.count` (with no argument, a value, or a block), `.tally`, `.sum` (with or without a block, Ruby's compensated float sum), `.inject` / `.reduce` (with a block or `:+`), `.min`, `.max`, `.min_by`, `.max_by`, `.uniq`, `.compact`, `.flatten`, `.sort`, `.sort_by`, `.group_by`, `.zip`, `.each_slice(n)`, `.take_while`, `.drop_while`, `.first`, `.first(n)`, `.last`, `.last(n)`, `.take(n)`, `.drop(n)`, `.concat`, `.include?`, `.reverse`, `.join`, `.slice(start, length)`, `.index`, `.length`, `.size`, `.empty?`, `.delete(value)`, `.dup`, `list[i]` and `list[i] = v` (negative too), `a + b`, `a - b`, `list << item`, `&:method` shorthand (`names.map(&:upcase)`) |
 | **Ranges** | `(1..5)` and `(1...5)` become arrays: `(1..pages).map { |n| ... }` |
-| **Hashes** | `h["key"]`, `h["key"] = value`, `.delete(key)`, `.keys`, `.values`, `.merge`, `.fetch(key, default)`, `.dig("a", "b")`, `.include?(key)`, `.length`, `.size`, `.empty?`, `.map` / `.select` / `.reject` with `|key, value|`, `.compact`, `{ **other, "k" => v }` |
+| **Hashes** | `h["key"]`, `h["key"] = value`, `h["key"] ||= []`, `h["n"] += 1`, `.delete(key)`, `.keys`, `.values`, `.merge`, `.fetch(key, default)`, `.dig("a", "b")`, `.include?(key)`, `.key?(key)`, `.length`, `.size`, `.empty?`, `.map` / `.select` / `.reject` / `.each` with `|key, value|`, `.compact`, `.to_a`, `.to_h`, `{ **other, "k" => v }` |
 | **Equality** | `==` and `!=` compare arrays and hashes by their contents, as in Ruby: `[1, 2] == [1, 2]` is `true`, and so is `{ "a" => 1, "b" => 2 } == { "b" => 2, "a" => 1 }` |
 | **JSON** | `JSON.generate(value)`, `JSON.pretty_generate(value)`, `JSON.parse(text)` (and JavaScript's `JSON.stringify` / `JSON.parse`), keeping each hash's key order |
-| **Truthiness & Nil** | Ruby truthiness (`false` and `nil` are falsy; `0` and `""` are truthy!), `.nil?`, `.present?`, `.blank?`, `||`, `&&`, `!`, `||=`, ternary `a ? b : c` |
-| **Control flow** | `if` / `elsif` / `else`, `unless`, modifier `if` / `unless`, `case` / `when`, `begin` / `rescue => err` / `ensure`, `raise "message"`, local variables, lambdas (`-> { }`, `lambda { }`) |
-| **Formatting** | `format(...)` / `sprintf(...)` with `%s`, `%d`, `%f` and `%.2f`-style precision |
+| **Truthiness & Nil** | Ruby truthiness (`false` and `nil` are falsy; `0` and `""` are truthy!), `.nil?`, `.present?`, `.blank?`, `||`, `&&`, `!`, `||=`, `&.`, ternary `a ? b : c` |
+| **Control flow** | `if` / `elsif` / `else`, `unless`, modifier `if` / `unless` / `while` / `until`, `case` / `when` (values, ranges, regexes, classes), `while`, `until`, `loop do`, `for x in list`, `.each` / `.each_pair` / `.each_with_index` / `.times` / `.upto` / `.downto` as statements, `next` and `break`, `begin` / `rescue` (several clauses) / `else` / `ensure`, `x = y rescue z`, `raise`, local variables, multiple assignment (`a, b = b, a`, `first, *rest = list`), lambdas (`-> { }`, `lambda { }`) and `.call` / `.()`, `.is_a?(Integer)` |
+| **Formatting** | `format(...)` / `sprintf(...)` / `"..." % args`, as Ruby's: `%s %d %i %f %e %g %x %o %b %c %p %%`, flags `- + 0 #` and space, widths, precisions, `%<name>s` and `%{name}` |
 | **Z-Index** | `z_index(:modal, 0)`, `z_index_next(:modal)`, `z_index_release(:modal, z)` |
 | **Navigation** | `navigate(url, shallow:, replace:, reload:, title:)`, `Page.title(...)`, `Page.head(...)`, `Page.path`, `Page.redirect(url)` |
 
 Truthiness is Ruby's, not JavaScript's: in browser code `0` and `""` are still truthy, so `{count ? "yes" : "no"}`
 shows "yes" for `0`, exactly as on the server.
 
-So are `%` (`-7 % 3` is `2`, and `"%.1f" % x` formats), `.round` (halves away from zero: `(-2.5).round` is `-3`), and
-a string's `.length`, `.slice` and `.index`, which count characters (an emoji is one).
+So are `%` (`-7 % 3` is `2`, and `"%.1f" % x` formats), `.round` (halves away from zero: `(-2.5).round` is `-3`),
+`format` (it rounds the exact value of the float, like Ruby: `format("%.2f", 2.675)` is `"2.68"`, `format("%.0f", 0.5)`
+is `"0"` and `format("%.2f", -0.0)` is `"-0.00"`), and a string's `.length`, `.slice`, `.index`, `.split("")` and
+`<`, which count and compare characters (an emoji is one). `.strip` and `.split` remove the whitespace Ruby does
+(spaces, tabs, line breaks, and for `.strip` also `"\0"`), not a non-breaking space.
+
+### Loops, `next` and `break`
+
+Loops work as in Ruby, also in event handlers and pure helpers: `next` skips to the next item (in a `.map` block,
+`next nil` gives `nil` for that item) and `break` leaves a loop.
+
+```ruby
+def total_until_stop(items)
+  total = 0
+  items.each do |x|
+    next if x.nil?
+    break if x == "stop"
+    total += x
+  end
+  total
+end
+
+def LoopDemo
+  items = state([1, nil, 2, "stop", 5])
+  evens = state([1, 2, 3, 4])
+  return (
+    <div>
+      <p>{total_until_stop(items)}</p>
+      <p>{evens.map { |n| next "-" if n.odd?; n * 10 }.join(" ")}</p>
+      <button onClick={-> { items = items + [3] }}>More</button>
+    </div>
+  )
+end
+```
+
+The page shows "3" and "- 20 - 40", on the server and after each click. `.each { ... }` gives back the list itself,
+as in Ruby, so markup inside its block is never shown: build markup with `.map` (or `.each_with_index.map`), which
+Lyn reports as a compile error when you forget.
+
+### Errors in the Browser
+
+`rescue` works in browser code. A failed server function call raises `Lyn::RpcError` there (`e.status`, `e.data`), and
+`Lyn::ValidationError` when the server raised one, so a handler can show each field's message:
+
+```ruby
+<button onClick={-> {
+  begin
+    save_profile(form)
+    errors = {}
+  rescue Lyn::ValidationError => e
+    errors = e.data["errors"]
+  rescue Lyn::RpcError => e
+    flash = "Could not save (#{e.status})"
+  end
+}}>Save</button>
+```
+
+Errors that browser code raises itself (`raise ArgumentError, "..."`, `Integer("12x")`) can be rescued by their class
+too; `rescue => e` and `rescue StandardError` catch everything.
 
 ### Hashes Keep Their Order
 
@@ -99,70 +157,72 @@ Clicking shows the browser's "OK / Cancel" box; `items` is emptied only after "O
 
 ## Not Supported in the Browser
 
-Any method that is not in the lists above is **not translated**. Lyn writes it into the JavaScript as is, which
-usually fails at runtime (`undefined`, or "is not a function"), and a method name ending in `?` (like `.key?`) is not
-even valid JavaScript: it breaks the script of **every** component in the same file. `lynr check` does not catch
-these, so watch the browser console for `[Lyn]` errors after a change.
+Ruby that Lyn can't translate is a **compile error**, with the file and line: `lynr check`, `lynr compile` and
+`lynr serve` all report it, and nothing reaches the browser. (Before, it was written into the JavaScript as is, and
+failed in the browser, or broke the script of every component in the file.) For example:
+
+```text
+ui/pages/report.lynr:14:1: the method tr isn't available in the browser: use gsub instead (in browser code)
+ui/pages/report.lynr:20:1: MAX_ITEMS isn't available in the browser: ... (in browser code)
+```
 
 | Not available | Use instead |
 | --- | --- |
-| `.each { ... }` | `.map { ... }` (or `.select`, `.find`, `.count`) |
-| `.times { |i| ... }` | `(0...n).map { |i| ... }` |
-| `list << item` | `list = list + [item]` |
-| `.key?(k)`, `.has_key?(k)` | `h.include?(k)` or `h[k] != nil` |
-| `.min_by`, `.max_by` | `.sort_by { ... }.first`, `.sort_by { ... }.last` |
-| `.inject`, `.reduce` | `.sum { ... }`, or a `.map` followed by `.sum` |
-| `.flat_map` | `.map { ... }.flatten` |
-| `.to_sym`, `.tr`, `.ljust`, `.rjust`, `.zip`, `.each_slice`, `.sample`, `.shuffle` | compute on the server, in a server function or before the first render |
+| `.tr`, `.squeeze` | `.gsub` |
+| `.sample`, `.shuffle`, `.cycle`, `.step` | compute on the server, or a loop |
 | `.strftime`, `Time.now`, `Date.today` | format dates on the server, and keep the formatted string in state |
 | Constants (`MAX_ITEMS`, `LABELS`) | a literal value, a state variable, or a pure helper method that returns it |
-| Bare `window`, `document`, `location` | `e.target`, `el`, or `el.ownerDocument` (bare browser globals are compiled as function calls in this version) |
+| `@instance` and `$global` variables, `self` | state, props, or locals |
+| Methods ending in `?` or `!` not listed above (`.frozen?`, `.map!`) | the listed form (`.map`, then assign) |
+| `case ... in` (pattern matching), `return` and `break` inside a block | `case ... when`; `next`, or a loop |
+| A server function in reactive markup (`{fetch_total(id)}`) | call it from an event handler and keep the result in state, or use `call()` |
+| Regex syntax JavaScript lacks (`(?i)` inline options, atomic groups, possessive `++`, `\G`, `\K`, `\p{...}`, the `x` flag) | a plain regex: `\A`, `\z`, `\Z`, `\h` and `/m` are translated |
 
 A few JavaScript array methods happen to share their Ruby name (`.push`, `.pop`, `.shift`) and pass through to the
-browser unchanged. They change the array in place; prefer `list = list + [item]` and `list.reject { ... }`, which
-read the same way on the server and in the browser.
+browser unchanged. They change the array in place; prefer `list << item` or `list = list + [item]` and
+`list.reject { ... }`, which read the same way on the server and in the browser.
 
 ---
 
 ## Where the Browser Differs from Ruby
 
-The helpers follow Ruby, but a few operators come straight from JavaScript. Know these before they surprise you:
+The helpers follow Ruby, but JavaScript has one kind of number and no symbols. Know these before they surprise you:
 
 | Ruby code | On the server | In the browser | What to do |
 | --- | --- | --- | --- |
 | `7 / 2` | `3` | `3.5` | Use `(a / b).floor` when you want whole numbers. |
-| `2.0.to_s` or `{price}` with `2.0` | `"2.0"` | `"2"` | Format numbers with `format("%.2f", price)`. |
-| `"abc".gsub(/\Aa/, "X")` | `"Xbc"` | `"abc"` | Regular expressions run as JavaScript regexes: use `^` and `$`, not `\A` and `\z`. |
-| `format("%05d", n)` | `"00042"` | not supported | Only `%s`, `%d`, `%f`, `%.Nf` are supported in the browser. |
+| `2.0.to_s` or `{price}` with `2.0`, `1e20.to_s` | `"2.0"`, `"1.0e+20"` | `"2"`, `"100000000000000000000"` | A whole-number float reaches the browser as the same number as the integer (JSON has one kind of number). Format numbers with `format("%.2f", price)`. Other floats print as Ruby prints them (`0.1 + 0.2` is `0.30000000000000004`, `1.0e-05`). |
+| `[1, 1.0].uniq`, `1.0.is_a?(Float)` | `[1, 1.0]`, `true` | `[1]`, `false` | The same: `1.0` is `1` in the browser. |
+| `2 ** -1` | `(1/2)` (a Rational) | `0.5` | Use `1.0 / 2`. |
+| `9007199254740993`, `2 ** 64` | exact | `9007199254740992`, `18446744073709552000` | Integers beyond ±(2^53 − 1) lose digits in the browser (JavaScript numbers are floats). Keep big IDs and amounts as strings, and do their arithmetic on the server. |
 | `name.blank?`, `name.present?` | error outside Rails | works | Use `name.strip.empty?` in reactive markup. |
-| `{ id: 1 }[:id]` | `1` | `1` (all keys become strings) | Use string keys everywhere (see [components](components.md#reactive-state--derived-locals)). |
+| `nil.upcase`, `nil.length` | raises `NoMethodError` | `""`, `0` | The helpers treat `nil` as empty. Don't count on the error. |
+| `{ id: 1 }[:id]`, `:a.inspect` | `1`, `":a"` | `1` (all keys become strings), `"a"` | A symbol is a string in the browser. Use string keys everywhere (see [components](components.md#reactive-state--derived-locals)). |
 | `{ 1 => "a" }.keys`, `{ 1 => "a" }["1"]` | `[1]`, `nil` | `["1"]`, `"a"` | A key is a string in the browser, as JSON makes it: an integer or symbol key becomes its string. The order is kept. |
 | `{ 1 => "a", "1" => "b" }`, `{ a: 1, "a" => 2 }` | two keys | one key (`"1" => "b"`, `"a" => 2`) | Don't mix `1` and `"1"` (or `:a` and `"a"`) as keys of one hash. |
 | `[3, 1].group_by(&:odd?)` | keys `true`, `false` | keys `"true"`, `"false"` | Group by a string. |
 | `"a" < 1`, `[3, "a"].sort`, `nil > 0` | raises | `false`, `[3, "a"]`, `false` | Compare values of one type. |
-
-`.blank?` and `.present?` come from Rails (ActiveSupport). In a standalone Lyn app the server render fails with
-`undefined method 'blank?'` when reactive markup uses them, because that markup also runs on the server. Inside
-event handlers, which only run in the browser, they are safe.
+| `"#{ { "a" => 1 } }"` on Ruby 3.3 | `{"a"=>1}` | `{"a" => 1}` | The browser writes hashes as Ruby 3.4 does. |
+| `rescue TypeError` around `nil + 1` | caught | not caught (`nil + 1` doesn't raise in the browser) | Rescue `StandardError`, or check for `nil` first. |
 
 ### Ruby Methods on Browser Values
 
-Methods are translated by looking at the value they are called on. Values that come from the browser (anything
-reached through a variable named `e`, `ev`, `event`, `el`, `elem`, `target`, `doc` or `win`, or through `Math`,
-`JSON` and the other browser objects) are left to the browser, so Ruby methods on them are **not** translated:
+Values that come from the browser (anything reached through a variable named `e`, `ev`, `event`, `el`, `elem`,
+`target`, `doc` or `win`, or through `Math`, `JSON` and the other browser objects) are the browser's: their
+properties and methods are passed through as written (`e.target.value`, `e.preventDefault()`, `Math.max(a, b)`).
+
+The Ruby methods listed above work on them too: `e.target.value.strip`, `e.key.downcase` and
+`e.dataTransfer.getData("text/plain").to_i` do what they do in Ruby. The exceptions are the names JavaScript has as
+well (`length`, `slice`, `split`, `join`, `map`, `concat`, `reverse`, `filter`, `find`, `sort`, `keys`, `values`,
+`delete`), which call JavaScript's own, and the methods of a browser object itself (`Math.round(x)` is JavaScript's
+`Math.round`). When you want Ruby's, copy the value into a variable first:
 
 ```ruby
-# Wrong: the browser has no "strip" property on strings, so name becomes nil
-onInput={->(e) { name = e.target.value.strip }}
-
-# Right: copy the value into a variable first, then use Ruby methods on it
 onInput={->(e) {
   raw = e.target.value
-  name = raw.strip
+  words = raw.split            # Ruby's split: on runs of whitespace
 }}
 ```
-
-For the same reason, do not name your own variables `target`, `event` or `el`.
 
 ---
 
@@ -213,19 +273,25 @@ server for the first render and in the browser after the change.
 
 A method is **not** pure, and stays on the server, when it:
 
-- uses any constant (`Time`, `File`, `Db`, `MAX`, your own classes), an `@instance` or `$global` variable;
-- calls a method without a receiver (like `format(...)` or `my_helper(...)`) that is neither one of the supported
-  methods above nor another method of the same file;
-- has a `route` or `auth` line above it;
+- uses a constant other than `JSON`, `Math` and the browser objects (`Time`, `File`, `Db`, `MAX`, your own
+  classes), an `@instance` or `$global` variable;
+- calls a method without a receiver that is neither one of the supported methods above (`format`, `Integer`,
+  `puts`, ...) nor another method of the same file;
+- uses Ruby the browser compiler can't translate (see [Not Supported](#not-supported-in-the-browser)), or calls a
+  method that isn't pure;
+- has a `route`, `auth`, `admin`, `rate_limit` or `permission` line above it;
 - is called from an event handler, a `call()` lambda or `live()` anywhere in the file: then it is a **server
   function**, even if it is pure.
 
-Two consequences:
+Using a helper that is not pure in reactive markup is a compile error that says why it can't run in the browser:
 
-- A helper that is **not** pure must not be used in reactive markup: the browser has no copy of it, and the update
-  fails (`ReferenceError`). Keep the computed value in state instead.
-- A helper used **both** in a handler (so it is a server function) and in reactive markup breaks the file's
-  JavaScript. Use two helpers.
+```text
+ui/pages/report.lynr:12:1: label() can't run in the browser (it uses Time, which only the server has), and this
+code runs there (in browser code)
+```
+
+Keep the computed value in state instead. A helper used **both** in a handler (so it is a server function) and in
+reactive markup is a compile error too: use two helpers.
 
 Pure helpers of a file are sent to the browser whenever one of that file's components is on the page, even helpers
 only the server uses. They contain code, never data, but do not put secrets in them.
@@ -265,23 +331,19 @@ arguments. Remember that the arguments come from the browser, so validate them (
 
 ## Common Mistakes
 
-**1. Using a method from the "Not supported" table in a handler or reactive markup.** The component, and often
-every other component in the same file, stops reacting. Check the browser console.
+**1. Expecting Ruby's `split`, `slice` or `length` on `e.target.value`.** These call JavaScript's own. Copy the
+value into a variable first.
 
-**2. Calling Ruby methods directly on `e.target.value`.** Copy it into a variable first.
+**2. Expecting integer division.** `count / 2` can be a fraction in the browser. Use `.floor`.
 
-**3. Expecting integer division.** `count / 2` can be a fraction in the browser. Use `.floor`.
-
-**4. Showing floats without `format`.** The server prints `18.0`, the browser prints `18`. Use
+**3. Showing floats without `format`.** The server prints `18.0`, the browser prints `18`. Use
 `format("%.2f", price)` for money.
 
-**5. Using `.blank?` / `.present?` in reactive markup in a standalone app.** The server render fails. Use
+**4. Using `.blank?` / `.present?` in reactive markup in a standalone app.** The server render fails. Use
 `.strip.empty?`.
 
-**6. Using `\A` and `\z` in regexes in browser code.** Use `^` and `$`.
-
-**7. Using constants in browser code.** A constant becomes its own name as a string (`"MAX_ITEMS"`). Use a literal
-or state.
+**5. Building markup with `.each`.** `.each` gives back the list, so its markup is never shown (a compile error in a
+block). Use `.map`.
 
 ---
 

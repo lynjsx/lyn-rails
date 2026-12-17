@@ -265,7 +265,8 @@ end
 
 `/cart` first shows "Subtotal: $41.00" and "Total: $49.20". Click "+1" next to Stickers and both lines change to
 $46.00 and $55.20. `subtotal` and `total` are derived: you never assign them in a handler. `format("%.2f", ...)`
-prints money the same way on the server and in the browser (see
+prints money the same way on the server and in the browser: the browser rounds as Ruby does, so
+`format("%.2f", 2.675)` is `"2.68"` in both (see
 [where the browser differs from Ruby](browser-stdlib.md#where-the-browser-differs-from-ruby)).
 
 A derived local must be a single `name = expression` line. A value built up with `if` statements or several
@@ -839,13 +840,18 @@ data, status, error, loading, run, progress = call(target, initial: nil, method:
 | --- | --- | --- | --- |
 | `0` | `data` | `initial:` (`nil`) | Parsed JSON, text, or the value the lambda returned |
 | `1` | `status` | `"idle"` | `"idle"`, `"loading"`, `"success"`, `"error"` |
-| `2` | `error` | `nil` | `nil` or error message string |
+| `2` | `error` | `nil` | `nil` or error message string (only the message: see below for each field's errors) |
 | `3` | `loading` | `false` | `true` while request is in flight |
 | `4` | `run` | no-op | Trigger for handlers (`onClick={run}` or `run.call(payload)`) |
 | `5` | `progress` | `0` | `0`–`100` upload progress via `XMLHttpRequest` for `File`/`Blob`/`FormData` |
 
 You can stop early: `data, status = call(...)` is fine. Name a slot with a leading underscore (`_err`) to skip it.
 `credentials: "include"` is also accepted, for cross-site APIs that need cookies.
+
+`error` holds only the message (`"Validation failed"`). For each field's message (the `data.errors` of a `422`), call
+the server function from an event handler and rescue `Lyn::ValidationError`: `err.data["errors"]` is
+`{"email" => ["is invalid"]}` (see [Errors in the Browser](browser-stdlib.md#errors-in-the-browser)). A URL target
+(`call("/api/...")`) gives no way to reach the body of an error yet.
 
 **The target** is either a URL string or a lambda:
 
@@ -1238,8 +1244,8 @@ Use `lynr compile ui/pages/todos.lynr` to see the exact Ruby and JavaScript Lyn 
 
 **1. Using a plain local variable or a constant in reactive markup.**
 Only state, props and derived locals reach the browser. A plain local or a constant that is read by markup that
-updates in the browser is missing there: the update fails with an error such as
-`ReferenceError: columns is not defined` in the browser console, and a constant turns into its own name as a string.
+updates in the browser is missing there, so it is a compile error (`columns isn't available in the browser: ...`,
+with the file and line), from `lynr check`, `lynr compile` and `lynr serve`.
 
 ```ruby
 # Wrong: `columns` exists only on the server
@@ -1263,24 +1269,25 @@ and so is everything returned by server functions.
 `call()`) variables can be changed. Assigning to a prop or a plain local creates a temporary variable and nothing
 updates. Copy props into state when they need to change.
 
-**5. Calling Ruby methods directly on browser values.** Methods on `e.target.value` and other values read from the
-browser are not translated: `e.target.value.strip` gives `nil`. Store the value first, then use Ruby methods:
+**5. Expecting Ruby's `split`, `slice` or `length` on browser values.** On `e.target.value` and other values read
+from the browser, the methods JavaScript has under the same name (`split`, `slice`, `length`, `join`, `map`, ...) are
+JavaScript's. Other Ruby methods (`.strip`, `.to_i`, `.empty?`) work as in Ruby. Store the value first to get Ruby's:
 
 ```ruby
-# Wrong
-onInput={->(e) { name = e.target.value.strip }}
+# JavaScript's split: "a  b".split(" ") gives ["a", "", "b"]
+onInput={->(e) { words = e.target.value.split(" ") }}
 
-# Right
+# Ruby's split: ["a", "b"]
 onInput={->(e) {
   raw = e.target.value
-  name = raw.strip
+  words = raw.split(" ")
 }}
 ```
 
-**6. Using a Ruby method the browser does not have.** `.each`, `<<`, `.key?`, `.times` and many others are not
-available in browser code. Use `.map`/`.select`, `list + [item]` and `hash[key] != nil` instead. The full list is in
-[Ruby Functions in the Browser](browser-stdlib.md). An unsupported method can stop every component in the same file
-from working, so check the browser console for `[Lyn]` errors and syntax errors.
+**6. Using a Ruby method the browser does not have.** Most of Ruby's string, number, array and hash methods work in
+browser code, and so do loops, `next`, `break` and `rescue`; the full list is in
+[Ruby Functions in the Browser](browser-stdlib.md). One it doesn't have (`.tr`, `.strftime`, `.sample`) is a compile
+error that names it and says what to use instead.
 
 **7. Using `.blank?` or `.present?` in markup outside Rails.** They exist in the browser, but plain Ruby has no such
 methods, so the server render fails with `undefined method 'blank?'`. Use `.strip.empty?` or `== ""`.
@@ -1294,13 +1301,13 @@ state is lost.
 **10. Missing or repeated `key` in lists.** Typed text, checkbox state and focus can jump to the wrong row. Use a
 stable, unique id.
 
-**11. Naming block variables `it`, `s`, `p` or `e`.** `it` is a special name in Ruby 3.4+ and is not translated in
-browser code. `s` and `p` are used by the generated JavaScript for state and props, and every event handler gets
-the event as `e`, so a list variable called `e` is replaced by the event inside the row's handlers. Use descriptive
-names (`item`, `person`, `post`).
+**11. Naming a block variable `e` and using the event in a row's handler.** Any name works for a variable, also
+`s`, `p`, `it` and JavaScript's reserved words (`new`, `default`). But inside a handler, `e` is the event only when
+nothing around it is called `e`: in `items.map { |e| <button onClick={-> { pick(e) }}> }`, `e` is the item, as in
+Ruby. Name the handler's parameter to get the event there (`->(ev) { ... }`), or use descriptive names (`item`).
 
 **12. Using the same helper in a handler and in reactive markup.** A helper called from any handler in the file
-becomes a server function, and then it cannot run in the browser for markup: the file's JavaScript breaks. Write two
+becomes a server function, and then it cannot run in the browser for markup: that is a compile error. Write two
 helpers, one for each use.
 
 **13. Putting reactive text inside `<textarea>`.** Use the `value` attribute instead:

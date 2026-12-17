@@ -97,9 +97,9 @@ The **About** page is fully static: its component sends no JavaScript.
 background jobs, live channels, and your environment variables with secrets hidden. It is only available while
 hot reload is on, and only from `localhost`/`127.0.0.1`.
 
-**Hot reload** is on by default with `lynr serve`: on each request the server checks your `.lynr` files and
-recompiles the ones you changed. Save a file, refresh the browser, and you see the change without restarting the
-server. Keep the server running while you work through the rest of this guide. Stop it with `Ctrl+C`.
+**Hot reload** is on by default with `lynr serve`: when you save a `.lynr` file, the server recompiles it and the
+open page updates by itself, keeping what you typed and the islands' state (see
+[Hot Module Replacement](cli.md#hot-module-replacement-hmr)). No restart and no refresh needed. Keep the server running while you work through the rest of this guide. Stop it with `Ctrl+C`.
 
 ## Your first page
 
@@ -471,7 +471,9 @@ server instead of shipping a `.env` file.
   `lynr serve --port 3001`.
 
 **My change does not show up**
-: Refresh the browser: the page does not reload by itself. Check that the server was started without `--no-hot`.
+: The page updates by itself within a second of saving. If it doesn't, check that the server was started without
+  `--no-hot`, and look for a compile error (a red box on the page, or in the terminal); refreshing the browser does
+  no harm.
   `bootstrap.rb` and other plain Ruby files are only read at startup, so restart the server after changing them.
 
 ## Next steps

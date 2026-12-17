@@ -342,7 +342,11 @@ is shown for unknown URLs. Run `lynr list` to see every route. Details: [Pages, 
 
 **Hydration**
 : The moment, right after the page loads, when the browser code finds each island in the server's HTML and attaches
-  its event handlers and state. The HTML is not rebuilt; it is reused.
+  its event handlers and state. The elements are reused, not rebuilt. Lists and conditionals (`{items.map { ... }}`,
+  `{done ? ... : nil}`) are computed once more in the browser from the state the server sent, and their text replaces
+  the server's where they differ, so a difference between Ruby and the browser (see
+  [Where the Browser Differs from Ruby](browser-stdlib.md#where-the-browser-differs-from-ruby)) shows as the page
+  loads. Plain text and attributes keep the server's text until the state changes.
 
 **Island**
 : An interactive component on a page: one with state, event handlers, `live()`, `call()` and so on. The rest of
