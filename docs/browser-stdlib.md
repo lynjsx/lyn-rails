@@ -203,6 +203,7 @@ The helpers follow Ruby, but JavaScript has one kind of number and no symbols. K
 | `[3, 1].group_by(&:odd?)` | keys `true`, `false` | keys `"true"`, `"false"` | Group by a string. |
 | `"a" < 1`, `[3, "a"].sort`, `nil > 0` | raises | `false`, `[3, "a"]`, `false` | Compare values of one type. |
 | `"#{ { "a" => 1 } }"` on Ruby 3.3 | `{"a"=>1}` | `{"a" => 1}` | The browser writes hashes as Ruby 3.4 does. |
+| `"1.e3".to_f` on Ruby 3.3 | `1.0` | `1000.0` | The browser reads a number with nothing after the dot as Ruby 3.4 does. Write `"1.0e3"`. |
 | `rescue TypeError` around `nil + 1` | caught | not caught (`nil + 1` doesn't raise in the browser) | Rescue `StandardError`, or check for `nil` first. |
 
 ### Ruby Methods on Browser Values

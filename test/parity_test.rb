@@ -154,7 +154,9 @@ class ParityTest < Minitest::Test
     { code: '[1, 2].map { |s| s * 2 } + [3].map { |p| p + 1 } + [4].map { |function| function }' },
     # Numbers as Ruby writes them (DC-09)
     { code: '[1.5.to_s, 0.1 + 0.2, 1e-5.to_s, 1234567.891.to_s, 1234567890123456.7.to_s, 2.5e-5.to_s, -0.0.to_s, 1.0e-100.to_s, (10**20).to_s, (10**25).to_s, -1.5e-300.to_s]' },
-    { code: '["1_000".to_i, " -12".to_i, "1e3".to_i, "0b101".to_i, "ff".to_i(16), "z".to_i(36), "1.e3".to_f, "1_000.5".to_f, "-.5".to_f, "+3".to_i]' },
+    { code: '["1_000".to_i, " -12".to_i, "1e3".to_i, "0b101".to_i, "ff".to_i(16), "z".to_i(36), "1_000.5".to_f, "-.5".to_f, "+3".to_i]' },
+    # (Ruby 3.4 reads "1." and "1.e3" with to_f as 1.0 and 1000.0; 3.3 stops at the dot. The browser reads them as 3.4 does)
+    *(RUBY_VERSION >= "3.4" ? [{ code: '["1.e3".to_f, "1.".to_f, "2.e-1".to_f]' }] : []),
     { code: '[[0.1, 0.2, 0.3].sum, [0.1] * 10, ([0.1] * 10).sum, [1e100, 1.0, -1e100].sum, [3, 0.1].sum, [1, 2].sum(0.0)]' },
     { code: '[[1, 2, 3].inject(:+), [1, 2, 3].reduce(10) { |a, b| a + b }, [2, 3].inject(:*), ["a", "b"].inject(:+), [[1], [2]].sum([])]' },
     { code: '["#{1.5}", "#{0.1 + 0.2}", "#{1e-7}", "#{-2.5}", "#{12.0 / 5}", "#{[1, "a", nil, 2.5]}", "#{nil}|#{true}"]' },
