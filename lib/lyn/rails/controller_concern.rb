@@ -4,6 +4,7 @@ require_relative "../runtime/component_context"
 require_relative "../runtime/page"
 require_relative "../runtime/z_index"
 require_relative "../runtime/context_store"
+require_relative "../http/app"
 
 module Lyn
   module Rails
@@ -60,7 +61,8 @@ module Lyn
       def _with_lyn_request_context
         Thread.current[:lyn_rails_ctx_initialized] = false
         Lyn::Runtime::ContextStore.reset!
-        yield
+        # A user signed in with Lyn::Auth.login during this request isn't the next one's (the thread serves both)
+        Lyn::Http::App.isolate_auth { yield }
       ensure
         Thread.current[:lyn_rails_ctx_initialized] = false
         Lyn::Runtime::ContextStore.reset!

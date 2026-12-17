@@ -74,6 +74,9 @@ module Lyn
         nil
       end
 
+      # Longer digit strings aren't numbers to validate: converting one takes time quadratic in its length
+      MAX_DIGITS = 400
+
       # Lightweight built-in validator matching Lyn's `validate(data, rules)` returning validated keys
       # or raising Lyn::ValidationError (HTTP 422).
       def validate(data, rules)
@@ -97,11 +100,11 @@ module Lyn
             when "string"
               field_errs << "must be a string" unless val.nil? || val.is_a?(String)
             when "integer", "int"
-              unless val.nil? || val.is_a?(Integer) || (val.is_a?(String) && val.match?(/\A-?\d+\z/))
+              unless val.nil? || val.is_a?(Integer) || (val.is_a?(String) && val.match?(/\A-?\d{1,#{MAX_DIGITS}}\z/))
                 field_errs << "must be an integer"
               end
             when "numeric"
-              unless val.nil? || val.is_a?(Numeric) || (val.is_a?(String) && val.match?(/\A-?\d+(?:\.\d+)?\z/))
+              unless val.nil? || val.is_a?(Numeric) || (val.is_a?(String) && val.length <= MAX_DIGITS && val.match?(/\A-?\d+(?:\.\d+)?\z/))
                 field_errs << "must be a number"
               end
             when "email"
@@ -153,7 +156,7 @@ module Lyn
 
       def numeric_value(val)
         return val if val.is_a?(Numeric)
-        return nil unless val.is_a?(String) && val.strip.match?(/\A-?\d+(?:\.\d+)?\z/)
+        return nil unless val.is_a?(String) && val.length <= MAX_DIGITS && val.strip.match?(/\A-?\d+(?:\.\d+)?\z/)
         val.include?(".") ? val.to_f : val.to_i
       end
       private :numeric_value

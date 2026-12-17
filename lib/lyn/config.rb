@@ -51,7 +51,8 @@ module Lyn
       @security_headers = DEFAULT_SECURITY_HEADERS.dup
       @error_logger = lambda do |err, req|
         frames = Lyn::SourceMap.app_frames(err).map { |f| "    #{f}" }
-        warn(["[lyn-rails] #{req&.method} #{req&.path}: #{err.class}: #{err.message}", *frames].join("\n"))
+        warn(["[lyn-rails] #{Config.log_safe(req&.method)} #{Config.log_safe(req&.path)}: #{err.class}: " \
+              "#{Config.log_message(err.message)}", *frames].join("\n"))
       end
       @service_secret = nil
       @require_service_signature = false
@@ -66,6 +67,20 @@ module Lyn
     # Whether error details may be shown to the client: hot-reload / development only, never in production
     def debug?
       !!@hot_reload && !Lyn::Config.production?
+    end
+
+    # Text from a request as one log line may hold it: line breaks and other control characters as \xNN, so a
+    # visitor can't start a line that looks like the app's own, or send escape sequences to the terminal that shows
+    # the log.
+    def self.log_safe(text)
+      str = text.to_s.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD")
+      str.gsub(/[\x00-\x1F\x7F\u0080-\u009F\u2028\u2029]/) { |c| c.ord < 256 ? format("\\x%02X", c.ord) : format("\\u%04X", c.ord) }
+    end
+
+    # As log_safe, for messages that may rightly have several lines (compile errors): the lines after the first are
+    # marked, so none of them can pass for a log entry
+    def self.log_message(text)
+      text.to_s.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD").split(/\r?\n/).map { |l| log_safe(l) }.join("\n    | ")
     end
 
     # LYN_ENV / APP_ENV / RAILS_ENV / RACK_ENV says production

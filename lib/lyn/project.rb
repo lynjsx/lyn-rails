@@ -225,9 +225,8 @@ module Lyn
       clean = normalize_path(path)
       @page_routes.each do |r|
         if (m = r.regex.match(clean))
-          params = {}
-          r.param_names.each_with_index { |name, i| params[name] = URI.decode_www_form_component(m[i + 1]) }
-          return [r, params]
+          params = decode_route_params(r.param_names, m)
+          return [r, params] if params
         end
       end
       nil
@@ -239,13 +238,25 @@ module Lyn
       @endpoint_routes.each do |r|
         next unless r.methods.include?(up_method) || r.methods.include?("ANY")
         if (m = r.regex.match(clean))
-          params = {}
-          r.param_names.each_with_index { |name, i| params[name] = URI.decode_www_form_component(m[i + 1]) }
-          return [r, params]
+          params = decode_route_params(r.param_names, m)
+          return [r, params] if params
         end
       end
       nil
     end
+
+    # The route's parameters, or nil (no match, so a 404) when one isn't %-encoded UTF-8 text ("/user/%zz", "/user/%ff",
+    # "/user/%00"): those raised, so anyone could fill the error log with 500s
+    def decode_route_params(names, match)
+      names.each_with_index.to_h do |name, i|
+        value = URI.decode_www_form_component(match[i + 1])
+        return nil if !value.valid_encoding? || value.include?("\0")
+        [name, value]
+      end
+    rescue ArgumentError
+      nil
+    end
+    private :decode_route_params
 
     def resolve_component(name)
       clean = name.to_s.split("::").last

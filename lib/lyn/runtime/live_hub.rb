@@ -64,6 +64,13 @@ module Lyn
           end
           queues.each do |q|
             begin
+              # A client that doesn't read its stream must not make its queue grow without end
+              if q.length >= MAX_EVENTS
+                unregister_sse_queue(q)
+                q.clear
+                q.close
+                next
+              end
               q.push(ev)
             rescue StandardError
               nil

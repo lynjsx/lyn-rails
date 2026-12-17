@@ -18,7 +18,7 @@ module Lyn
         404 => "Not Found", 408 => "Request Timeout", 413 => "Payload Too Large",
         415 => "Unsupported Media Type", 419 => "Page Expired",
         422 => "Unprocessable Entity", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
-        500 => "Internal Server Error", 503 => "Service Unavailable"
+        500 => "Internal Server Error", 501 => "Not Implemented", 503 => "Service Unavailable"
       }.freeze
 
       def initialize(app, host: "127.0.0.1", port: 8080, hmr_interval: 0.15)
@@ -30,6 +30,8 @@ module Lyn
         @server = nil
         @sse_mutex = Mutex.new
         @sse_sockets = []
+        @connections = 0
+        @connections_mutex = Mutex.new
       end
 
       attr_reader :host, :port
@@ -54,9 +56,14 @@ module Lyn
         while @running
           begin
             client = @server.accept
-            Thread.new(client) { |sock| serve_client(sock) }
+            accept_client(client)
           rescue IOError, Errno::EBADF
             break
+          rescue Errno::EMFILE, Errno::ENFILE, Errno::ENOBUFS, Errno::ENOMEM, Errno::ECONNABORTED, ThreadError => e
+            # Out of file descriptors or threads, or a client that left while waiting: ending the server here let
+            # anyone stop it by opening connections. Those being served end, and then there is room again.
+            warn "[lyn-rails] dev server: #{e.class}: waiting for connections to close"
+            sleep 0.1
           end
         end
       end
@@ -74,9 +81,40 @@ module Lyn
 
       private
 
+      # Serves the connection on a thread of its own, if there is room for one
+      def accept_client(client)
+        admitted = @connections_mutex.synchronize { @connections < MAX_CONNECTIONS && (@connections += 1) }
+        unless admitted
+          client.timeout = 1
+          write_error(client, 503, "Too many connections")
+          client.close rescue nil
+          return
+        end
+        Thread.new(client) do |sock|
+          serve_client(sock)
+        ensure
+          @connections_mutex.synchronize { @connections -= 1 }
+        end
+      end
+
       MAX_LINE = 8 * 1024
       MAX_HEADERS = 100
+      # Seconds without a byte from the client, and for the whole request head however it is sent
       READ_TIMEOUT = 15
+      # A body may take this long, plus a second for each MIN_BODY_RATE bytes
+      BODY_TIMEOUT = 30
+      MIN_BODY_RATE = 10 * 1024
+      # Seconds one write may wait for a client that has stopped reading
+      WRITE_TIMEOUT = 30
+      # Connections served at once (each has its thread); more get 503. At most half the file descriptors this process
+      # may open, since pages need some too (files, sqlite3)
+      MAX_CONNECTIONS = if Process.respond_to?(:getrlimit) # not on Windows
+                          [1024, [Process.getrlimit(:NOFILE).first / 2, 16].max].min
+                        else
+                          256
+                        end
+      # Headers a request can have only once: which of two counts is a guess, and a proxy in front may guess otherwise
+      SINGLE_HEADERS = %w[host content-length content-type transfer-encoding authorization].freeze
 
       class BadRequest < StandardError
         attr_reader :status
@@ -87,24 +125,89 @@ module Lyn
         end
       end
 
-      # One line of the request head: at most MAX_LINE bytes, within READ_TIMEOUT (a client that sends nothing,
-      # or a byte a minute, must not hold its thread forever)
-      def read_line(sock)
-        raise BadRequest.new("Request Timeout", 408) unless sock.wait_readable(READ_TIMEOUT)
-        line = sock.gets("\n", MAX_LINE + 1)
-        raise BadRequest.new("Request Header Fields Too Large", 431) if line && line.bytesize > MAX_LINE && !line.end_with?("\n")
-        line
+      def now
+        Process.clock_gettime(Process::CLOCK_MONOTONIC)
       end
 
-      def read_body(sock, len)
-        buf = +""
-        while buf.bytesize < len
-          raise BadRequest.new("Request Timeout", 408) unless sock.wait_readable(READ_TIMEOUT)
-          chunk = sock.readpartial([len - buf.bytesize, 64 * 1024].min)
+      # At most max bytes, as soon as there are any; nil at the end of the stream. Never blocks past the idle timeout
+      # or the deadline, also when the client stops in the middle of a line.
+      def read_some(sock, max, deadline)
+        loop do
+          chunk = sock.read_nonblock(max, exception: false)
+          return chunk unless chunk == :wait_readable
+          wait = [READ_TIMEOUT, deadline - now].min
+          raise BadRequest.new("Request Timeout", 408) if wait <= 0 || !sock.wait_readable(wait)
+        end
+      end
+
+      # The lines of the request head (without their line ends) and the bytes read after it; nil when the client
+      # closed the connection without sending one. The whole head has one deadline: a timeout for each read alone let
+      # a client that sends a byte now and then hold its thread for ever.
+      def read_head(sock)
+        deadline = now + READ_TIMEOUT
+        buf = "".b
+        lines = []
+        pos = 0
+        loop do
+          while (nl = buf.index("\n", pos))
+            raise BadRequest.new("Request Header Fields Too Large", 431) if nl - pos > MAX_LINE
+            line = buf.byteslice(pos, nl - pos).delete_suffix("\r")
+            pos = nl + 1
+            return [lines, buf.byteslice(pos..)] if line.empty? && !lines.empty?
+            next if line.empty? # blank lines before the request line are allowed
+            lines << line
+            raise BadRequest.new("Request Header Fields Too Large", 431) if lines.length > MAX_HEADERS + 1
+          end
+          raise BadRequest.new("Request Header Fields Too Large", 431) if buf.bytesize - pos > MAX_LINE
+          chunk = read_some(sock, 16 * 1024, deadline)
+          if chunk.nil?
+            return nil if lines.empty?
+            raise BadRequest.new("Bad Request")
+          end
           buf << chunk
         end
-        buf
-      rescue EOFError
+      end
+
+      # Header lines as a Hash. Refused rather than guessed at: names that aren't tokens ("Host :", a folded line), and
+      # a NUL or bare CR in a value.
+      def parse_headers(lines)
+        lines.each_with_object({}) do |line, headers|
+          name, value = line.split(":", 2)
+          raise BadRequest.new("Bad Request") if value.nil? || !Response::HEADER_NAME.match?(name)
+          value = value.gsub(/\A[ \t]+|[ \t]+\z/n, "")
+          raise BadRequest.new("Bad Request") if value.match?(/[\x00\r]/n)
+          key = name.downcase
+          # X_Forwarded_For would become the same CGI variable as X-Forwarded-For, the one a proxy sets: dropped, as
+          # nginx and Apache do
+          next if key.include?("_")
+          value = value.force_encoding(Encoding::UTF_8)
+          if !headers.key?(key)
+            headers[key] = value
+          elsif SINGLE_HEADERS.include?(key)
+            raise BadRequest.new("Bad Request")
+          else
+            headers[key] = "#{headers[key]}#{key == 'cookie' ? '; ' : ', '}#{value}"
+          end
+        end
+      end
+
+      # The body's length. Chunked bodies aren't supported, and saying so beats dropping them: with both headers, a
+      # proxy that reads the other one would see a different request than this server does.
+      def body_length(headers)
+        raise BadRequest.new("Not Implemented", 501) if headers.key?("transfer-encoding")
+        raw = headers["content-length"]
+        return 0 if raw.nil?
+        raise BadRequest.new("Bad Request") unless raw.match?(/\A\d{1,18}\z/)
+        raw.to_i
+      end
+
+      def read_body(sock, len, buf = +"")
+        deadline = now + BODY_TIMEOUT + (len / MIN_BODY_RATE)
+        while buf.bytesize < len
+          chunk = read_some(sock, [len - buf.bytesize, 64 * 1024].min, deadline)
+          break if chunk.nil?
+          buf << chunk
+        end
         buf
       end
 
@@ -124,27 +227,21 @@ module Lyn
       end
 
       def serve_client(sock)
-        req_line = read_line(sock)
-        return unless req_line
+        sock.timeout = WRITE_TIMEOUT
+        lines, rest = read_head(sock)
+        return unless lines
 
-        method, raw_target, _proto = req_line.strip.split(" ", 3)
-        return unless method && raw_target
+        method, raw_target, _proto = lines.shift.split(" ", 3)
+        return write_error(sock, 400, "Bad Request") unless method && raw_target && method.match?(/\A[A-Za-z]{1,20}\z/)
+        raw_target.force_encoding(Encoding::UTF_8)
+        raise BadRequest.new("Bad Request") unless raw_target.valid_encoding?
 
-        headers = {}
-        count = 0
-        while (line = read_line(sock))
-          break if line == "\r\n" || line == "\n"
-          count += 1
-          raise BadRequest.new("Request Header Fields Too Large", 431) if count > MAX_HEADERS
-          k, v = line.split(":", 2)
-          headers[k.strip.downcase] = v.strip if k && v
-        end
-
-        len = headers["content-length"].to_i
-        raise BadRequest.new("Bad Request") if len.negative?
+        headers = parse_headers(lines)
+        len = body_length(headers)
         limit = @app.project.config.max_body_bytes
         raise BadRequest.new("Payload Too Large", 413) if limit && len > limit
-        body = len > 0 ? read_body(sock, len) : ""
+        body = len > 0 ? read_body(sock, len, rest.byteslice(0, len)) : ""
+        raise BadRequest.new("Bad Request") if body.bytesize < len
 
         path, qs = raw_target.split("?", 2)
         env = {
@@ -198,11 +295,15 @@ module Lyn
         end
       rescue BadRequest => e
         write_error(sock, e.status, e.message)
+      rescue Errno::EPIPE, Errno::ECONNRESET, IO::TimeoutError
+        nil # the client went away, or stopped reading
       rescue StandardError => e
         frames = Lyn::SourceMap.app_frames(Lyn::SourceMap.remap!(e)).map { |f| "    #{f}" }
-        warn(["[lyn-rails] dev server: #{e.class}: #{e.message}", *frames].join("\n"))
+        warn(["[lyn-rails] dev server: #{e.class}: #{Lyn::Config.log_message(e.message)}", *frames].join("\n"))
         write_error(sock, 500, "Internal Server Error")
       ensure
+        # Rack: a body is closed when the response is over, also when the client left before it was sent
+        (res_body.close rescue nil) if res_body.respond_to?(:close)
         sock.close rescue nil
       end
 
