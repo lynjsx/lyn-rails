@@ -129,7 +129,7 @@ class RuntimeSyncTest < Minitest::Test
   # --- Hydration keeps the server's text ---
 
   # Ruby writes 2.0 and 9007199254740993; the browser holds 2 and 9007199254740992. Hydration keeps what the server
-  # wrote (a text binding, and a row of a list) without lyn.keepServerText
+  # wrote (a text binding, and a row of a list) without lyn.keepServerText, also after an update that doesn't change it
   def test_hydration_keeps_whole_floats_and_big_integers
     skip "node not installed" unless node?
     write("ui/pages/nums.lynr", <<~'LYNR')
@@ -149,12 +149,55 @@ class RuntimeSyncTest < Minitest::Test
       end
     LYNR
     texts = browse("/nums", watch: ["p.price", "p.big", "li.row"], actions: [{ selector: "button", type: "click" }])
-    assert_equal ["2.0", "2.0"], texts["p.price"].first(2)
-    assert_equal ["9007199254740993", "9007199254740993"], texts["p.big"].first(2)
+    # (the click changes n, which none of them reads)
+    assert_equal ["2.0"] * 3, texts["p.price"]
+    assert_equal ["9007199254740993"] * 3, texts["p.big"]
     # A list's rows keep it until their values change
     assert_equal ["2.0|9007199254740993|1.5"] * 3, texts["li.row"]
     # The page never asks to keep all text: the runtime doesn't need it for Rails
     refute_match(/keepServerText\s*=/, render("/nums"))
+  end
+
+  RUNS = <<~'LYNR'
+    def Runs
+      n = state(0)
+      m = state(0)
+      price = state(2.0)
+      big = state(9007199254740993)
+      return (
+        <main>
+          {n >= 0 ? <p class="zeros">{n}{n}</p> : nil}
+          {n >= 0 ? <p class="mixed">{price}/{big}</p> : nil}
+          {n >= 0 ? <p class="joined">{n}{price} and {m}</p> : nil}
+          <p class="plain">{price} {big}</p>
+          <p class="other">{m}</p>
+          <button class="other" onClick={-> { m += 1 }}>other</button>
+          <button class="value" onClick={-> { price = 3.5 }}>value</button>
+        </main>
+      )
+    end
+  LYNR
+
+  # The server writes the values next to each other in a block as one text node ("00" for {n}{n}); hydration matches
+  # each value with its piece of that text, so nothing is written twice, with lyn.keepServerText off and on
+  def test_hydration_of_values_written_as_one_text
+    skip "node not installed" unless node?
+    write("ui/pages/runs.lynr", RUNS)
+    watch = ["p.zeros", "p.mixed", "p.joined", "p.plain", "p.other"]
+    actions = [{ selector: "button.other", type: "click" }, { selector: "button.value", type: "click" }]
+    keep_all = ->(html) { html.sub("<script data-lyn-components>", "<script data-lyn-components>__lyn.keepServerText = true;</script>\\0") }
+    [nil, keep_all].each do |edit|
+      how = edit ? "with keepServerText" : "without keepServerText"
+      texts = browse("/runs", watch: watch, actions: actions, edit: edit)
+      # [server, hydrated, after m changed, after price changed]
+      assert_equal ["00"] * 4, texts["p.zeros"], how
+      assert_equal ["2.0/9007199254740993"] * 3 + ["3.5/9007199254740993"], texts["p.mixed"], how
+      assert_equal ["02.0 and 0", "02.0 and 0", "02.0 and 1", "03.5 and 1"], texts["p.joined"], how
+      # A plain text binding keeps the server's numbers through an update that doesn't change them (big, also when
+      # price changes)
+      assert_equal ["2.0 9007199254740993"] * 3 + ["3.5 9007199254740993"], texts["p.plain"], how
+      assert_equal %w[0 0 1 1], texts["p.other"], how
+    end
   end
 
   # --- Focus on keyed moves ---
