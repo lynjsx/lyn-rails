@@ -560,4 +560,81 @@ class AlignFeaturesTest < Minitest::Test
     Lyn::Storage.reset!
     Lyn::Auth.secret = nil
   end
+
+  # --- F42 / F21 / F26: CLI presets, migrations, make:*, queue and schedule commands -----------------------------------
+
+  def cli(*args)
+    require_relative "../lib/lyn/cli"
+    code = nil
+    out, err = capture_io { code = Lyn::Cli.run(args) }
+    [code, out, err]
+  end
+
+  def test_new_saas_preset_migrates_and_signs_up
+    app_dir = File.join(@dir, "shop")
+    code, out, = cli("new", app_dir, "--preset=saas")
+    assert_equal 0, code
+    assert_includes out, "preset: saas"
+    assert_equal 1, cli("new", File.join(@dir, "x"), "--saaas")[0], "an unknown option is an error, not ignored"
+    assert_equal 0, cli("check", app_dir)[0]
+    code, out, = cli("migrate", app_dir)
+    assert_equal 0, code
+    assert_match(/Migrated: \d+_create_users/, out)
+    assert_includes cli("migrate", app_dir)[1], "Nothing to migrate."
+    assert_match(/ran .*create_users.*batch 1/, cli("migrate:status", app_dir)[1])
+
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    app = Lyn::Http::App.from_config(app_dir)
+    res = form_post(app, "/signup", "email=new@x.io&password=longenough1")
+    assert_equal 302, res.status
+    cookie = Array(res.headers["set-cookie"]).first.to_s[/\Alyn_session=[^;]+/]
+    dash = app.handle(Lyn::Http::Request.build(method: "GET", path: "/dashboard", headers: { "Cookie" => cookie }))
+    assert_includes dash.body_string, "Hello new@x.io"
+    assert_includes get(app, "/auth/login?error=1").body_string, "Wrong email or password."
+
+    assert_match(/Rolled back: \d+_create_users/, cli("migrate:rollback", app_dir)[1])
+    refute Lyn::Db.table_exists?("users")
+  ensure
+    Lyn::Auth.secret = nil
+    Lyn::Queue.reset!
+    Lyn::Live.reset!
+  end
+
+  def test_make_commands_write_files
+    app_dir = File.join(@dir, "mk")
+    cli("new", app_dir)
+    assert_equal 0, cli("make:page", "admin/Reports", app_dir)[0]
+    assert_includes File.read(File.join(app_dir, "ui/pages/admin/reports.lynr")), "def Reports"
+    cli("make:component", "PriceTag", app_dir)
+    assert File.exist?(File.join(app_dir, "ui/components/price_tag.lynr"))
+    cli("make:model", "Invoice", app_dir)
+    assert_includes File.read(File.join(app_dir, "app/models/invoice.rb")), "class Invoice < Lyn::Db::Model"
+    cli("make:migration", "create_invoices", app_dir)
+    file = Dir[File.join(app_dir, "db/migrations/*_create_invoices.sql")].first
+    assert_includes File.read(file), "-- down\nDROP TABLE invoices;"
+    assert_equal 0, cli("check", app_dir)[0]
+    assert_equal 1, cli("make:page", "", app_dir)[0]
+  end
+
+  def test_scheduler_timezones_overlap_locks_job_tasks_and_listing
+    Lyn::Schedule.reset!
+    Lyn::Cache.use(Lyn::Cache::MemoryStore.new) if defined?(Lyn::Cache::MemoryStore)
+    ran = []
+    Lyn::Schedule.daily_at("tokyo", "09:00", timezone: "+09:00") { |t| ran << [:tokyo, t.hour] }
+    Lyn::Schedule.every_minute("busy", without_overlapping: true) { ran << :busy; Lyn::Schedule.run_due!(Time.utc(2026, 1, 1, 0, 0)) }
+    Lyn::Schedule.every_minute("boom") { raise "broken task" }
+    Lyn::Queue.reset!
+    Lyn::Schedule.job("report", "0 0 * * *", "nightly_report", { "x" => 1 })
+    _o, err = capture_io { Lyn::Schedule.run_due!(Time.utc(2026, 1, 1, 0, 0)) }
+    assert_equal [:tokyo, 9], ran.first, "09:00 in Tokyo is 00:00 UTC"
+    assert_equal 1, ran.count(:busy), "a run that starts while the task is still running skips it"
+    assert_includes err, "boom failed: RuntimeError: broken task", "one failing task doesn't stop the others"
+    assert_operator Lyn::Queue.stats["queued"], :>=, 1, "the job task dispatched its job"
+    nxt = Lyn::Schedule.next_runs(Lyn::Schedule.tasks.first, from: Time.utc(2026, 1, 1, 1, 0)).first
+    assert_equal Time.utc(2026, 1, 2, 0, 0), nxt.utc
+    assert_raises(ArgumentError) { Lyn::Schedule.cron("bad", "* * *") {} }
+  ensure
+    Lyn::Schedule.reset!
+    Lyn::Queue.reset!
+  end
 end

@@ -26,7 +26,17 @@ module Lyn
       when "cache" then cmd_cache
       when "clear" then cmd_clear
       when "queue:work" then cmd_queue_work
+      when "queue:status" then cmd_queue_status
+      when "queue:failed" then cmd_queue_failed
+      when "queue:retry" then cmd_queue_retry
       when "schedule:run" then cmd_schedule_run
+      when "schedule:work" then cmd_schedule_work
+      when "schedule:list" then cmd_schedule_list
+      when "migrate" then cmd_migrate
+      when "migrate:rollback" then cmd_migrate_rollback
+      when "migrate:status" then cmd_migrate_status
+      when "make:migration" then cmd_make_migration
+      when "make:page", "make:component", "make:model" then cmd_make(cmd.split(":", 2).last)
       when "lsp" then cmd_lsp
       when "version", "-v", "--version"
         puts "lyn-rails #{Lyn::VERSION} (Ruby #{RUBY_VERSION})"
@@ -63,11 +73,19 @@ module Lyn
       [pos, opts]
     end
 
+    PRESETS = %w[minimal api saas].freeze
+
     def cmd_new
-      pos, _opts = parse_opts(@argv)
+      pos, opts = parse_opts(@argv)
       dir = pos.first
       unless dir
-        warn "Usage: lynr new <directory>"
+        warn "Usage: lynr new <directory> [--preset=minimal|api|saas]"
+        return 1
+      end
+      preset = (opts["preset"] || PRESETS.find { |p| opts[p] } || "minimal").to_s
+      unknown = opts.keys - ["preset", *PRESETS]
+      unless PRESETS.include?(preset) && unknown.empty?
+        warn "Unknown #{unknown.empty? ? "preset '#{preset}'" : "option --#{unknown.first}"}: presets are #{PRESETS.join(', ')}"
         return 1
       end
 
@@ -150,8 +168,196 @@ module Lyn
         end
       LYNR
 
-      puts "Created lyn-rails app in #{target}"
-      puts "Run: lynr serve #{dir}"
+      write_preset(target, preset)
+      puts "Created lyn-rails app in #{target} (preset: #{preset})"
+      puts "Run: #{preset == 'saas' ? "lynr migrate #{dir} && " : ''}lynr serve #{dir}"
+      0
+    end
+
+    def write_preset(target, preset)
+      return if preset == "minimal"
+      if preset == "api"
+        write_new(File.join(target, "ui/api.lynr"), <<~'LYNR')
+          route "/api/health", method: "GET"
+          def health
+            { "ok" => true, "time" => Time.now.utc.iso8601 }
+          end
+
+          route "/api/echo/:id", method: "GET"
+          def echo(id: Integer, q: "")
+            { "id" => id, "q" => q }
+          end
+        LYNR
+        return
+      end
+      # saas: a database, migrations, sign-up / sign-in / sign-out and a page only signed-in users see
+      FileUtils.mkdir_p(File.join(target, "db/migrations"))
+      FileUtils.mkdir_p(File.join(target, "ui/pages/auth"))
+      json = JSON.parse(File.read(File.join(target, "lyn.json")))
+      json["bootstrap"] = "bootstrap.rb"
+      File.write(File.join(target, "lyn.json"), JSON.pretty_generate(json) + "\n")
+      write_new(File.join(target, "bootstrap.rb"), <<~'RUBY')
+        # Runs once per process (lynr serve, lynr migrate, lynr queue:work)
+        Lyn::Env.load(File.join(__dir__, ".env")) if File.exist?(File.join(__dir__, ".env"))
+        Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+        Lyn::Queue.use_database
+        Lyn::Live.use_database
+      RUBY
+      write_new(File.join(target, "db/migrations/#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_users.sql"), <<~SQL)
+        CREATE TABLE users (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          email TEXT NOT NULL UNIQUE,
+          password_hash TEXT NOT NULL,
+          role TEXT NOT NULL DEFAULT 'member',
+          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        -- down
+        DROP TABLE users;
+      SQL
+      write_new(File.join(target, "ui/api_auth.lynr"), <<~'LYNR')
+        rate_limit max: 5, per: 60
+        route "/signup", method: "POST"
+        def signup(email, password)
+          clean = validate({ "email" => email, "password" => password }, { "email" => "required|email|max:254", "password" => "required|min:8|max:200" })
+          Db.table("users").insert("email" => clean["email"].downcase, "password_hash" => Lyn::Auth.hash_password(clean["password"]))
+          Lyn::Auth.attempt(email: clean["email"].downcase, password: clean["password"])
+          Lyn::Http::Response.redirect("/dashboard")
+        end
+
+        rate_limit max: 5, per: 60
+        route "/login", method: "POST"
+        def login(email, password)
+          return Lyn::Http::Response.redirect("/auth/login?error=1") unless Lyn::Auth.attempt(email: email.to_s.downcase, password: password.to_s)
+          Lyn::Http::Response.redirect("/dashboard")
+        end
+
+        route "/logout", method: "POST"
+        def logout
+          Lyn::Auth.logout
+          Lyn::Http::Response.redirect("/")
+        end
+      LYNR
+      write_new(File.join(target, "ui/pages/auth/login.lynr"), <<~'LYNR')
+        def Login(error: false)
+          Page.title("Sign in")
+          return (
+            <form method="post" action="/login" class="card">
+              <h1>Sign in</h1>
+              {error ? <p>Wrong email or password.</p> : nil}
+              <input name="email" type="email" placeholder="Email" />
+              <input name="password" type="password" placeholder="Password" />
+              <button type="submit">Sign in</button>
+              <p><a href="/auth/signup">Create an account</a></p>
+            </form>
+          )
+        end
+      LYNR
+      write_new(File.join(target, "ui/pages/auth/signup.lynr"), <<~'LYNR')
+        def Signup
+          Page.title("Create an account")
+          return (
+            <form method="post" action="/signup" class="card">
+              <h1>Create an account</h1>
+              <input name="email" type="email" placeholder="Email" />
+              <input name="password" type="password" placeholder="Password (8+ characters)" />
+              <button type="submit">Sign up</button>
+            </form>
+          )
+        end
+      LYNR
+      write_new(File.join(target, "ui/pages/dashboard.lynr"), <<~'LYNR')
+        auth
+        def Dashboard
+          Page.title("Dashboard")
+          return (
+            <section class="card">
+              <h1>Hello {Lyn::Auth.current_user["email"]}</h1>
+              <form method="post" action="/logout"><button type="submit">Sign out</button></form>
+            </section>
+          )
+        end
+      LYNR
+    end
+
+    def migrations_dir(target)
+      Config.load_file(target).migrations_path
+    end
+
+    def cmd_migrate
+      pos, _opts = parse_opts(@argv)
+      target = pos.first || Dir.pwd
+      Project.from_config(target)
+      ran = Db::Migrator.new.run_dir(migrations_dir(target))
+      puts ran.empty? ? "Nothing to migrate." : ran.map { |n| "Migrated: #{n}" }
+      0
+    end
+
+    def cmd_migrate_rollback
+      pos, opts = parse_opts(@argv)
+      target = pos.first || Dir.pwd
+      Project.from_config(target)
+      undone = Db::Migrator.new.rollback(migrations_dir(target), steps: (opts["steps"] || 1).to_i)
+      puts undone.empty? ? "Nothing to roll back." : undone.map { |n| "Rolled back: #{n}" }
+      0
+    end
+
+    def cmd_migrate_status
+      pos, _opts = parse_opts(@argv)
+      target = pos.first || Dir.pwd
+      Project.from_config(target)
+      Db::Migrator.new.status(migrations_dir(target)).each do |name, at, batch|
+        puts format("%-8s %-45s %s", at ? "ran" : "pending", name, at ? "batch #{batch}, #{at}" : "")
+      end
+      0
+    end
+
+    def cmd_make_migration
+      pos, _opts = parse_opts(@argv)
+      name = pos.first.to_s.strip.downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_|_\z/, "")
+      if name.empty?
+        warn "Usage: lynr make:migration <name> [target]"
+        return 1
+      end
+      dir = migrations_dir(pos[1] || Dir.pwd)
+      FileUtils.mkdir_p(dir)
+      path = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_#{name}.sql")
+      table = name[/\Acreate_(\w+)\z/, 1]
+      body = if table
+               "CREATE TABLE #{table} (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n-- down\nDROP TABLE #{table};\n"
+             else
+               "-- SQL that makes the change\n\n-- down\n-- SQL that undoes it\n"
+             end
+      write_new(path, body)
+      puts "Created #{path}"
+      0
+    end
+
+    def cmd_make(kind)
+      pos, _opts = parse_opts(@argv)
+      raw = pos.first.to_s
+      name = raw.split(%r{[/_\-\s]+}).last.to_s.sub(/\A./, &:upcase).gsub(/[^A-Za-z0-9]/, "")
+      unless name.match?(/\A[A-Z][A-Za-z0-9]*\z/)
+        warn "Usage: lynr make:#{kind} <Name> [target]"
+        return 1
+      end
+      root = File.expand_path(pos[1] || Dir.pwd)
+      cfg = Config.load_file(root)
+      snake = name.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
+      path, body = case kind
+                   when "page"
+                     dir = File.join(cfg.pages_path || File.join(root, "ui/pages"), *raw.split("/")[0...-1])
+                     [File.join(dir, "#{snake}.lynr"), "def #{name}\n  Page.title(\"#{name}\")\n  return <section><h1>#{name}</h1></section>\nend\n"]
+                   when "component"
+                     [File.join(root, cfg.sources.first.to_s, "components", "#{snake}.lynr"),
+                      "def #{name}(children: nil)\n  return <div class=\"#{snake.tr('_', '-')}\">{children}</div>\nend\n"]
+                   when "model"
+                     [File.join(root, "app/models/#{snake}.rb"),
+                      "class #{name} < Lyn::Db::Model\n  table_name \"#{snake}s\"\n  fillable # :title, :body\n  hidden # :secret_token\nend\n"]
+                   end
+      FileUtils.mkdir_p(File.dirname(path))
+      write_new(path, body)
+      puts "Created #{path}"
+      puts "Require it from bootstrap.rb: require_relative \"app/models/#{snake}\"" if kind == "model"
       0
     end
 
@@ -208,6 +414,58 @@ module Lyn
         job = Queue.work_next
         sleep(job ? 0.05 : 0.5)
       end
+    end
+
+    def cmd_queue_status
+      pos, _opts = parse_opts(@argv)
+      Project.from_config(pos.first || Dir.pwd)
+      st = Queue.stats
+      puts %w[queued running completed failed].map { |k| "#{k}: #{st[k]}" }.join("  ")
+      0
+    end
+
+    def cmd_queue_failed
+      pos, _opts = parse_opts(@argv)
+      Project.from_config(pos.first || Dir.pwd)
+      failed = Queue.failed_jobs
+      puts "No failed jobs." if failed.empty?
+      failed.each { |j| puts "#{j['id']}  #{j['name']}  attempts #{j['attempts']}/#{j['max_attempts']}  #{j['error']}" }
+      0
+    end
+
+    def cmd_queue_retry
+      pos, opts = parse_opts(@argv)
+      id = pos.shift
+      Project.from_config(pos.first || Dir.pwd)
+      ids = opts["all"] ? Queue.failed_jobs.map { |j| j["id"] } : [id].compact
+      if ids.empty?
+        warn "Usage: lynr queue:retry <job_id> [target] | --all"
+        return 1
+      end
+      ids.each { |i| puts Queue.retry(i) ? "Queued again: #{i}" : "Not a failed job: #{i}" }
+      0
+    end
+
+    def cmd_schedule_work
+      pos, _opts = parse_opts(@argv)
+      Project.from_config(pos.first || Dir.pwd)
+      puts "Lyn Rails scheduler started: #{Schedule.tasks.length} task(s), checked every minute (Ctrl+C to stop)..."
+      Schedule.work
+      0
+    end
+
+    def cmd_schedule_list
+      pos, _opts = parse_opts(@argv)
+      Project.from_config(pos.first || Dir.pwd)
+      puts "No scheduled tasks." if Schedule.tasks.empty?
+      Schedule.tasks.each do |t|
+        nxt = Schedule.next_runs(t).first
+        flags = [t.timezone && "tz #{t.timezone.respond_to?(:name) ? t.timezone.name : t.timezone}",
+                 t.without_overlapping && "no overlap"].compact.join(", ")
+        puts format("%-24s %-16s next %s%s", t.name, t.expression, nxt ? nxt.strftime("%Y-%m-%d %H:%M") : "-",
+                    flags.empty? ? "" : "  (#{flags})")
+      end
+      0
     end
 
     def cmd_schedule_run
@@ -334,14 +592,23 @@ module Lyn
         lyn-rails #{Lyn::VERSION} — JSX-in-Ruby (.lynr) reactive components for Rails & standalone Rack
 
         Usage:
-          lynr new <dir>                         Scaffold a new lyn-rails project
+          lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-rails project
           lynr serve [target] [--port 8080] [--split=api|ui]  Start dev server with hot reload
           lynr check [target] [--format=text]    Static-check all .lynr files (text|json|github)
           lynr list [target] [--json]            List pages, endpoints, components, and server RPCs
           lynr compile <file.lynr>               Inspect compiled Ruby & JS for a single .lynr file
           lynr cache [target] / clear [target]   Precompile or clear .lyn-cache
           lynr queue:work [target] [--once]      Run durable background job queue worker
-          lynr schedule:run [target]             Execute due cron scheduled tasks
+          lynr queue:status|failed [target]      Job counts / failed jobs
+          lynr queue:retry <id>|--all [target]   Put failed jobs back in the queue
+          lynr schedule:run [target]             Execute due cron scheduled tasks (once, from cron)
+          lynr schedule:work [target]            Run due tasks every minute (a long-running process)
+          lynr schedule:list [target]            Scheduled tasks and their next run
+          lynr migrate [target]                  Run pending db/migrations/*.sql
+          lynr migrate:rollback [target] [--steps N]  Undo the last batch ("-- down" parts)
+          lynr migrate:status [target]           Ran and pending migrations
+          lynr make:migration <name> [target]    New timestamped SQL migration
+          lynr make:page|component|model <Name> [target]  New page / component / model file
           lynr lsp                               Start stdio Language Server Protocol (LSP 3.17) server
       HELP
     end

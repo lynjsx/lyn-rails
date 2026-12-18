@@ -732,26 +732,88 @@ module Lyn
       end
     end
 
-    # Forward-only SQL schema migrator tracked in `_lyn_migrations`.
+    # SQL schema migrator tracked in `_lyn_migrations`: a list of [name, sql], or a folder of files
+    # (db/migrations/20261218120000_create_posts.sql) whose part after a line "-- down" undoes it.
     class Migrator
+      DOWN = /^--\s*down\s*$/i
+
       def initialize(conn = Db.connection)
         @conn = conn
       end
 
       def run(migrations)
-        @conn.execute("CREATE TABLE IF NOT EXISTS _lyn_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL);")
-        applied = @conn.query("SELECT name FROM _lyn_migrations;").map { |r| r["name"] }
+        ensure_table!
+        applied = applied_names
+        batch = next_batch
         ran = []
         migrations.each do |name, sql|
           next if applied.include?(name.to_s)
           # The migration and its record together: one that fails partway leaves neither
           @conn.transaction do
             @conn.execute(sql)
-            @conn.execute("INSERT INTO _lyn_migrations (name, applied_at) VALUES (?, ?);", [name.to_s, Time.now.utc.iso8601])
+            @conn.execute("INSERT INTO _lyn_migrations (name, applied_at, batch) VALUES (?, ?, ?);",
+                          [name.to_s, Time.now.utc.iso8601, batch])
           end
           ran << name.to_s
         end
         ran
+      end
+
+      # The migrations of a folder, in file-name order: [[name, up_sql, down_sql]]
+      def self.files(dir)
+        Dir.glob(File.join(dir.to_s, "*.sql")).sort.map do |f|
+          up, down = File.read(f, encoding: "UTF-8").split(DOWN, 2)
+          [File.basename(f, ".sql"), up.to_s.strip, down.to_s.strip]
+        end
+      end
+
+      def run_dir(dir)
+        run(self.class.files(dir).map { |name, up, _down| [name, up] })
+      end
+
+      # Undoes the last batch (or `steps` batches) with the files' "-- down" parts; returns the names undone
+      def rollback(dir, steps: 1)
+        ensure_table!
+        downs = self.class.files(dir).to_h { |name, _up, down| [name, down] }
+        batches = @conn.query("SELECT DISTINCT batch FROM _lyn_migrations ORDER BY batch DESC").map { |r| r["batch"].to_i }
+        undone = []
+        batches.first(steps.to_i).each do |b|
+          @conn.query("SELECT name FROM _lyn_migrations WHERE batch = ? ORDER BY name DESC", [b]).each do |r|
+            name = r["name"]
+            down = downs[name]
+            raise Error, "Migration #{name} has no \"-- down\" part (or its file is gone): can't roll it back" if down.to_s.empty?
+            @conn.transaction do
+              @conn.execute(down)
+              @conn.execute("DELETE FROM _lyn_migrations WHERE name = ?", [name])
+            end
+            undone << name
+          end
+        end
+        undone
+      end
+
+      # [[name, applied_at or nil, batch or nil]] for every file, then applied migrations without a file
+      def status(dir)
+        ensure_table!
+        rows = @conn.query("SELECT name, applied_at, batch FROM _lyn_migrations").to_h { |r| [r["name"], r] }
+        list = self.class.files(dir).map { |name, _up, _down| [name, rows[name]&.fetch("applied_at"), rows.delete(name)&.fetch("batch")] }
+        list + rows.values.map { |r| [r["name"], r["applied_at"], r["batch"]] }
+      end
+
+      private
+
+      def ensure_table!
+        @conn.execute("CREATE TABLE IF NOT EXISTS _lyn_migrations (name TEXT PRIMARY KEY, applied_at TEXT NOT NULL, batch INTEGER NOT NULL DEFAULT 1);")
+        # Tables made before batches existed
+        @conn.execute("ALTER TABLE _lyn_migrations ADD COLUMN batch INTEGER NOT NULL DEFAULT 1;") unless @conn.columns("_lyn_migrations").include?("batch")
+      end
+
+      def applied_names
+        @conn.query("SELECT name FROM _lyn_migrations;").map { |r| r["name"] }
+      end
+
+      def next_batch
+        @conn.query_one("SELECT MAX(batch) AS b FROM _lyn_migrations")&.fetch("b", nil).to_i + 1
       end
     end
 

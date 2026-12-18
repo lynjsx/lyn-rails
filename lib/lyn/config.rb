@@ -9,7 +9,8 @@ module Lyn
                   :hot_reload, :studio, :studio_path, :admin, :admin_path,
                   :csrf_verifier, :auth_resolver, :rpc_guard,
                   :studio_hosts, :allowed_origins, :trusted_proxies, :max_body_bytes, :login_path,
-                  :security_headers, :error_logger, :require_service_signature, :max_json_bytes, :hsts
+                  :security_headers, :error_logger, :require_service_signature, :max_json_bytes, :hsts,
+                  :migrations_dir, :middleware
     attr_writer :service_secret
 
     # Peers whose X-Forwarded-For is believed: loopback and private networks (a reverse proxy on the same host or LAN)
@@ -56,6 +57,12 @@ module Lyn
       end
       @service_secret = nil
       @require_service_signature = false
+      @migrations_dir = "db/migrations"
+      @middleware = [] # names of middleware `lynr serve` installs (lyn.json "middleware"), see Lyn::Middleware
+    end
+
+    def migrations_path
+      File.expand_path(@migrations_dir.to_s, @root)
     end
 
     # config.service_secret, else LYN_SERVICE_SECRET as it is now: read when used, so a secret that bootstrap.rb
@@ -105,6 +112,8 @@ module Lyn
         cfg.navigation = data["navigation"].to_s if data["navigation"]
         cfg.bootstrap = data["bootstrap"] if data["bootstrap"]
         cfg.public_dir = data["public"] if data["public"]
+        cfg.migrations_dir = data["migrations"] if data["migrations"].is_a?(String)
+        cfg.middleware = Array(data["middleware"]).map(&:to_s) if data["middleware"]
       end
       cfg
     end
