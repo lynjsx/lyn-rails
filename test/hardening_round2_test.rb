@@ -550,7 +550,7 @@ class HardeningRound2Test < Minitest::Test
   end
 
   def test_h47_a_transaction_does_not_take_in_other_threads_writes
-    Lyn::Db.connect(File.join(@dir, "tx.sqlite3"))
+    Lyn::Db.connect(File.join(@dir, "tx.sqlite3"), driver: :sqlite_cli)
     db = Lyn::Db.connection
     db.execute("CREATE TABLE t (a TEXT);")
     inside = ::Thread::Queue.new

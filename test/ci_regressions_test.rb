@@ -33,7 +33,7 @@ class CiRegressionsTest < Minitest::Test
 
   def test_sqlite_cli_model_writes_notify_only_after_commit
     Dir.mktmpdir do |dir|
-      db = Lyn::Db.connect(File.join(dir, "tx.sqlite3"))
+      db = Lyn::Db.connect(File.join(dir, "tx.sqlite3"), driver: :sqlite_cli)
       db.execute("CREATE TABLE orders (id INTEGER PRIMARY KEY, name TEXT);")
       db.execute("INSERT INTO orders (name) VALUES ('a'), ('b'), ('c');")
 
@@ -288,7 +288,7 @@ class CiRegressionsTest < Minitest::Test
 
   def test_missing_or_unusable_sqlite3_binary_is_a_clear_error
     Dir.mktmpdir do |bin|
-      db = Lyn::Db.connect(File.join(bin, "x.sqlite3"))
+      db = Lyn::Db.connect(File.join(bin, "x.sqlite3"), driver: :sqlite_cli)
       old_path = ENV.fetch("PATH", nil)
       begin
         ENV["PATH"] = bin # nothing named sqlite3

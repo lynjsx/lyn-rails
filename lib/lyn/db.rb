@@ -5,9 +5,11 @@ require "time"
 require "open3"
 require "fileutils"
 require_relative "runtime/live_hub"
+require_relative "db/sqlite_ffi"
 
 module Lyn
-  # Zero-dependency SQLite3 database layer + pluggable ActiveRecord/PG/MySQL adapter,
+  # Zero-dependency SQLite3 database layer (in process through libsqlite3 + Fiddle, or the sqlite3 command-line
+  # tool where Fiddle can't load) + pluggable ActiveRecord/PG/MySQL adapter,
   # fluent Query Builder, lightweight Model base class with automatic LiveHub notify,
   # and schema Migrator.
   #
@@ -19,18 +21,39 @@ module Lyn
     class Connection
       attr_reader :driver, :path, :native
 
-      def initialize(driver: :sqlite_cli, path: ":memory:", wal: false, native: nil)
-        @driver = driver
+      # driver: :sqlite (in process, libsqlite3 through Fiddle), :sqlite_cli (the sqlite3 tool, a process per
+      # statement) or :native (an ActiveRecord or other connection object). :sqlite falls back to :sqlite_cli when
+      # Fiddle or libsqlite3 is missing.
+      def initialize(driver: :sqlite, path: ":memory:", wal: false, native: nil)
+        driver = :sqlite_cli if driver == :sqlite && !SqliteFfi.available?
+        @driver = native ? :native : driver
         @path = path.to_s
         @wal = wal
         @native = native
         @wal_applied = false
-        FileUtils.mkdir_p(File.dirname(@path)) if @driver == :sqlite_cli && @path != ":memory:" && !File.directory?(File.dirname(@path))
+        if %i[sqlite sqlite_cli].include?(@driver) && @path != ":memory:" && !File.directory?(File.dirname(@path))
+          FileUtils.mkdir_p(File.dirname(@path))
+        end
+        @ffi = SqliteFfi::Database.new(@path, busy_timeout_ms: BUSY_TIMEOUT_MS) if @driver == :sqlite
+      end
+
+      # The id of the row the last INSERT made on this connection (in-process SQLite driver only)
+      def last_insert_id
+        @ffi ? ffi_db.last_insert_rowid : nil
+      end
+
+      # Holds the in-process connection for the block, so no other thread's statement runs in between
+      def connection_lock(&block)
+        @ffi ? ffi_db.lock.synchronize(&block) : yield
       end
 
       def execute(sql, params = [])
         if @native
           return exec_native(sql, params, rows: false)
+        end
+        if @ffi
+          run_ffi(sql, params)
+          return true
         end
         if tx.buffer
           tx.buffer << interpolate(sql, params).sub(/;\s*\z/, "")
@@ -45,6 +68,7 @@ module Lyn
         if @native
           return exec_native(sql, params, rows: true)
         end
+        return run_ffi(sql, params) if @ffi
         if tx.buffer
           raise Error, "Reads inside Db.transaction are not supported by the sqlite3 CLI driver: each query is its " \
                        "own process, so it could not see the transaction's writes. Read before or after the block."
@@ -115,6 +139,8 @@ module Lyn
         begin
           result, committed = if @native && @native.respond_to?(:transaction)
                                 native_transaction(depth > 0, &block)
+                              elsif @ffi
+                                ffi_transaction(depth, &block)
                               else
                                 cli_transaction(&block)
                               end
@@ -182,10 +208,17 @@ module Lyn
         when false then "0"
         when Integer, Float then val.to_s
         else
-          str = val.to_s
-          # The sqlite3 CLI reads SQL as C strings: a NUL would cut the statement short
+          str = val.is_a?(String) ? val : val.to_s
+          # The sqlite3 CLI prints values as C strings: a NUL would cut the value short when it is read back
           raise Error, "Cannot bind a string containing a NUL byte" if str.include?("\0")
-          "'#{str.gsub("'", "''")}'"
+          # A hex literal, never a quoted one: the sqlite3 CLI reads its input line by line, drops a \r before a
+          # newline and treats some lines specially, so text spliced in between quotes is at its mercy. Hex digits
+          # can't end the literal, start a dot-command or be rewritten. Binary (non-UTF-8) strings stay blobs.
+          if str.encoding == Encoding::BINARY && !str.ascii_only?
+            "X'#{str.unpack1('H*')}'"
+          else
+            "CAST(X'#{str.encode(Encoding::UTF_8).unpack1('H*')}' AS TEXT)"
+          end
         end
       end
 
@@ -193,7 +226,7 @@ module Lyn
 
       # One thread's open transaction on this connection: how deep it is nested, the writes the sqlite3 CLI driver
       # has collected (nil outside a transaction) and the after_commit blocks of each level.
-      TxState = Struct.new(:depth, :buffer, :callbacks)
+      TxState = Struct.new(:depth, :buffer, :callbacks, :db)
 
       # Kept per thread. One Connection serves every request thread: were it kept on the connection, a write from
       # another request during this one's transaction would join it, and be lost if this one rolled back.
@@ -202,11 +235,11 @@ module Lyn
         (states && states[self]) || NO_TX
       end
 
-      NO_TX = TxState.new(0, nil, {}.freeze).freeze
+      NO_TX = TxState.new(0, nil, {}.freeze, nil).freeze
 
       def open_tx
         states = (Thread.current[:lyn_db_tx] ||= {}.compare_by_identity)
-        states[self] ||= TxState.new(0, nil, {})
+        states[self] ||= TxState.new(0, nil, {}, nil)
       end
 
       # Forgets the state once no transaction is open, so a thread doesn't keep dropped connections alive
@@ -231,6 +264,76 @@ module Lyn
                    @native.transaction(&run)
                  end
         [result, completed]
+      end
+
+      # BEGIN IMMEDIATE ... COMMIT, a SAVEPOINT when nested. The outermost block runs on a connection of its own,
+      # taken from a small pool for the block's thread: another thread's statements go on the shared connection, so
+      # they neither join this transaction nor are rolled back with it (a write waits for COMMIT, as SQLite writes
+      # do; reads go on). An in-memory database can't be shared between connections: there the block holds the one
+      # connection, and other threads wait for it.
+      def ffi_transaction(depth)
+        if depth.zero?
+          db = checkout_ffi
+          open_tx.db = db
+        end
+        db = tx.db
+        db.lock.synchronize do
+          sp = "lyn_sp_#{depth}"
+          run_ffi(depth.zero? ? "BEGIN IMMEDIATE" : "SAVEPOINT #{sp}")
+          begin
+            result = yield self
+          rescue Exception # rubocop:disable Lint/RescueException -- re-raised after the rollback
+            if depth.zero?
+              run_ffi("ROLLBACK") if db.in_transaction?
+            else
+              run_ffi("ROLLBACK TO #{sp}")
+              run_ffi("RELEASE #{sp}")
+            end
+            raise
+          end
+          run_ffi(depth.zero? ? "COMMIT" : "RELEASE #{sp}")
+          [result, true]
+        end
+      ensure
+        if depth.zero? && tx.db
+          checkin_ffi(tx.db)
+          tx.db = nil unless tx.equal?(NO_TX)
+        end
+      end
+
+      # The connection this thread's statements go to: its transaction's, or the shared one
+      def ffi_db
+        tx.db || @ffi
+      end
+
+      def checkout_ffi
+        return @ffi if @path == ":memory:" || @path.empty? || @path.start_with?("file::memory:")
+        @pool_lock ||= Mutex.new
+        @pool_lock.synchronize { (@pool ||= []).pop } ||
+          SqliteFfi::Database.new(@path, busy_timeout_ms: BUSY_TIMEOUT_MS).tap { |d| apply_wal(d) }
+      end
+
+      def checkin_ffi(db)
+        return if db.equal?(@ffi)
+        @pool_lock.synchronize do
+          if @pool.length < 4
+            @pool << db
+          else
+            db.close
+          end
+        end
+      end
+
+      # shown: as for run_sqlite_cli, the SQL with ? for the values
+      def run_ffi(sql, params = [], shown: sql)
+        ensure_wal!
+        ffi_db.run(sql, params)
+      rescue Error => e
+        raise Error, "SQLite error: #{e.message.lines.first.to_s.strip} (SQL: #{shown})"
+      end
+
+      def apply_wal(db)
+        db.run("PRAGMA journal_mode = WAL;") if @wal && @path != ":memory:"
       end
 
       def cli_transaction
@@ -307,7 +410,11 @@ module Lyn
       def ensure_wal!
         return unless @wal && !@wal_applied && @path != ":memory:"
         @wal_applied = true
-        run_sqlite_cli("PRAGMA journal_mode = WAL;", json: false)
+        if @ffi
+          apply_wal(@ffi)
+        else
+          run_sqlite_cli("PRAGMA journal_mode = WAL;", json: false)
+        end
       end
 
       def interpolate(sql, params)
@@ -326,8 +433,20 @@ module Lyn
 
       # shown: the SQL as the error message may show it, with ? for the values. An error ends up in logs, a failed
       # job's record or an error tracker, where a password hash or a token from the statement has no place.
+      def self.cli_safe_mode?
+        return @cli_safe_mode if defined?(@cli_safe_mode)
+        @cli_safe_mode = begin
+          _out, _err, status = Open3.capture3("sqlite3", "-safe", ":memory:", stdin_data: "SELECT 1;\n")
+          status.success?
+        rescue SystemCallError
+          false
+        end
+      end
+
       def run_sqlite_cli(sql, json:, bail: false, shown: sql)
         args = ["sqlite3", "-cmd", ".timeout #{BUSY_TIMEOUT_MS}"]
+        # -safe (sqlite3 3.37+) turns off .shell, .system, .load and the other dot-commands that reach outside
+        args << "-safe" if Connection.cli_safe_mode?
         args << "-bail" if bail
         args << "-json" if json
         # A file name that starts with "-" would be read as an option
@@ -446,6 +565,12 @@ module Lyn
         vals = attrs.values
         qs = vals.map { "?" }.join(", ")
         sql = "INSERT INTO #{@conn.quote_ident(@table)} (#{cols}) VALUES (#{qs});"
+        if @conn.driver == :sqlite
+          @conn.connection_lock do
+            @conn.execute(sql, vals)
+            return @conn.last_insert_id
+          end
+        end
         if @conn.driver == :sqlite_cli && !@conn.in_transaction?
           row = @conn.query_one("#{sql} SELECT last_insert_rowid() AS id;", vals)
           return row ? row["id"].to_i : nil
@@ -615,9 +740,11 @@ module Lyn
         @connections.delete(name.to_sym)
       end
 
-      def connect(path = ":memory:", name: :default, wal: false, native: nil)
+      # driver: :sqlite (default: in process, falling back to :sqlite_cli when Fiddle/libsqlite3 is missing) or
+      # :sqlite_cli. A native connection object (ActiveRecord::Base.connection) makes it :native.
+      def connect(path = ":memory:", name: :default, wal: false, native: nil, driver: :sqlite)
         @connections ||= {}
-        driver = native ? :native : :sqlite_cli
+        driver = :native if native
         @connections[name.to_sym] = Connection.new(driver: driver, path: path, wal: wal, native: native)
       end
 
