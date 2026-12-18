@@ -167,7 +167,7 @@ class AlignServiceTest < Minitest::Test
       sig = Lyn::Service.sign(body, secret, path: path)
       node.send(:dispatch, "POST", "/_lyn/rpc", body: body, headers: { "content-type" => "application/json", "x-lyn-rpc" => "1", "x-lyn-service-sig" => sig })
     end
-    assert_equal 'refunded 5 for {"id" => 3}', send_call.call({ "fn" => "refund", "args" => [5], "user" => { "id" => 3 } }).json["result"]
+    assert_equal "refunded 5 for #{{ "id" => 3 }.inspect}", send_call.call({ "fn" => "refund", "args" => [5], "user" => { "id" => 3 } }).json["result"]
     assert_equal "refunded 5 for nil", send_call.call({ "fn" => "refund", "args" => { "order" => 5 } }).json["result"]
     assert_equal 401, send_call.call({ "fn" => "refund", "args" => [5] }, secret: "guess").status
     assert_equal 404, send_call.call({ "fn" => "helper", "args" => [] }).status
