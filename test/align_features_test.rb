@@ -6,6 +6,7 @@ require "fileutils"
 require "json"
 require "stringio"
 require "open3"
+require "rbconfig"
 require_relative "../lib/lyn_rails"
 
 # Feature alignment with the other Lyn ports (align-features branch): each test names the gap or bug it closes.
@@ -166,5 +167,93 @@ class AlignFeaturesTest < Minitest::Test
       _o, err, st = Open3.capture3("node", "--check", stdin_data: js)
       assert st.success?, err
     end
+  end
+
+  # --- F25: queue ----------------------------------------------------------------------------------------------------
+
+  def test_a_job_ending_with_progress_completes_instead_of_crashing_the_worker
+    q = Lyn::Queue::Manager.new(storage_dir: File.join(@dir, "jobs"))
+    q.define("report") { |_p, job| job.progress(50, "half"); job.progress(100, "done") }
+    id = q.dispatch("report")
+    rec = q.work_next
+    assert_equal "completed", rec["status"]
+    assert_equal "completed", q.progress(id)["status"]
+    assert_equal 100, q.progress(id)["result"]["percent"], "the result is the progress, as plain data"
+    assert_empty Dir.glob(File.join(@dir, "jobs", "*.tmp")), "no half-written file left behind"
+    other = Lyn::Queue::Manager.new(storage_dir: File.join(@dir, "jobs"))
+    other.define("weird") { |_p, _j| Object.new.tap { |o| o.instance_variable_set(:@self, o) } }
+    other.dispatch("weird")
+    assert_equal "completed", other.work_next["status"]
+  end
+
+  def test_progress_written_by_another_manager_is_read_back
+    dir = File.join(@dir, "jobs")
+    web = Lyn::Queue::Manager.new(storage_dir: dir)
+    worker = Lyn::Queue::Manager.new(storage_dir: dir) # stands for `lynr queue:work`
+    worker.define("j") { |_p, job| job.progress(40, "working"); "ok" }
+    id = web.dispatch("j")
+    assert_equal "queued", web.progress(id)["status"]
+    worker.work_next
+    assert_equal "completed", web.progress(id)["status"], "the web process sees what the worker wrote"
+    assert_equal "ok", web.progress(id)["result"]
+  end
+
+  def test_unique_keys_priorities_owners_and_leases
+    q = Lyn::Queue::Manager.new
+    ran = []
+    q.define("a", lease_seconds: 30) { |p, _| ran << p["n"] }
+    first = q.dispatch("a", { "n" => 1 }, unique_key: "k")
+    assert_equal first, q.dispatch("a", { "n" => 2 }, unique_key: "k"), "same key while queued: the same job"
+    q.dispatch("a", { "n" => 3 }, priority: 10, owner: 7)
+    q.work_all
+    assert_equal [3, 1], ran, "higher priority first"
+    refute_equal first, q.dispatch("a", { "n" => 4 }, unique_key: "k"), "a finished job frees its key"
+
+    owned = q.dispatch("a", { "n" => 5 }, owner: 7)
+    assert q.owner?(owned, 7)
+    refute q.owner?(owned, 8)
+    guard = q.job_guard
+    assert guard.call({ "id" => 7 }, "job:#{owned}")
+    refute guard.call({ "id" => 8 }, "job:#{owned}")
+    refute guard.call(nil, "job:#{owned}")
+
+    # A worker that died: its job stays "running" until the lease runs out, then another worker takes it
+    stuck = Lyn::Queue::Manager.new
+    stuck.define("slow", lease_seconds: 10) { |_p, _| "finished" }
+    id = stuck.dispatch("slow")
+    rec = stuck.send(:load, id)
+    rec.merge!("status" => "running", "attempts" => 1, "lease_until" => Time.now.to_f - 1)
+    assert_equal "completed", stuck.work_next["status"]
+    assert_equal 2, stuck.progress(id)["attempts"]
+  end
+
+  def test_database_queue_and_live_events_cross_processes
+    db_path = File.join(@dir, "app.sqlite3")
+    Lyn::Db.connect(db_path)
+    Lyn::Live.use_database
+    Lyn::Queue.use_database
+    Lyn::Live.channel("job:*", &Lyn::Queue.job_guard)
+    id = Lyn::Queue.dispatch("export", { "rows" => 3 }, owner: 1)
+    cursor = Lyn::Live.cursor
+    worker = <<~RUBY
+      require "lyn_rails"
+      Lyn::Db.connect(ARGV[0])
+      Lyn::Live.use_database
+      Lyn::Queue.use_database
+      Lyn::Queue.define("export") { |p, job| job.progress(50, "half"); "exported \#{p['rows']}" }
+      Lyn::Queue.work_all
+    RUBY
+    lib = File.expand_path("../lib", __dir__)
+    _out, err, st = Open3.capture3(RbConfig.ruby, "-I", lib, "-e", worker, db_path)
+    assert st.success?, err
+    prog = Lyn::Queue.progress(id)
+    assert_equal "completed", prog["status"], "job_progress in the web process reads the worker's writes"
+    assert_equal "exported 3", prog["result"]
+    events = Lyn::Live.events_since(cursor, channels: ["job:#{id}"], user: { "id" => 1 })["events"]
+    assert_equal [50, 100], events.map { |e| e["payload"]["percent"] }.last(2), "the worker's live events reach this process"
+    assert_empty Lyn::Live.events_since(cursor, channels: ["job:#{id}"], user: { "id" => 2 })["events"], "not another user"
+  ensure
+    Lyn::Live.reset!
+    Lyn::Queue.reset!
   end
 end

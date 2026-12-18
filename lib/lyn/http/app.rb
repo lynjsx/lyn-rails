@@ -501,6 +501,25 @@ module Lyn
             Runtime::LiveHub.register_sse_queue(q)
             begin
               deadline = Time.now + 25
+              if (transport = Runtime::LiveHub.transport)
+                # Events from other processes arrive through the transport: look at it every poll interval, and at
+                # once when this process publishes one (its queue wakes up)
+                last = [since.to_i, *initial["events"].map { |e| e["id"] }].max
+                interval = transport.respond_to?(:poll_interval) && transport.poll_interval ? transport.poll_interval : 0.5
+                while Time.now < deadline
+                  woke = begin
+                    q.pop(timeout: interval)
+                  rescue ThreadError
+                    nil
+                  end
+                  break if q.closed? && woke.nil? && q.empty?
+                  fresh = Runtime::LiveHub.events_since(last, channels: allowed, user: user)["events"]
+                  fresh.each do |ev|
+                    last = ev["id"] if ev["id"] > last
+                    yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
+                  end
+                end
+              end
               while Time.now < deadline
                 begin
                   ev = q.pop(true)

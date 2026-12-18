@@ -15,6 +15,77 @@ module Lyn
 
       MAX_EVENTS = 1000
 
+      # Events in a table (_lyn_live_events) on a Lyn::Db connection, so every process that connects to it shares
+      # them: a job run by `lynr queue:work`, a console, a second web process all reach the browsers of this one.
+      #   Lyn::Live.use_database               # in bootstrap.rb, after Lyn::Db.connect
+      class DatabaseTransport
+        TABLE = "_lyn_live_events"
+
+        attr_reader :poll_interval
+
+        def initialize(connection: :default, retention_seconds: 3600, poll_interval: nil)
+          @connection = connection
+          @retention = retention_seconds
+          @poll_interval = poll_interval
+          @ensured = false
+          @last_prune = 0
+          @lock = Mutex.new
+        end
+
+        def conn
+          Lyn::Db.connection(@connection)
+        end
+
+        def publish(channel, payload, ts)
+          ensure_table!
+          encoded = payload.nil? ? nil : JSON.generate(payload)
+          id = conn.table(TABLE).insert("channel" => channel, "event" => "change", "payload" => encoded, "created_at" => ts)
+          id = latest_cursor unless id.is_a?(Integer) # a native connection doesn't say the new id
+          prune!(ts) if @retention.positive? && ts - @last_prune >= 60
+          id
+        end
+
+        def latest_cursor
+          ensure_table!
+          conn.query_one("SELECT MAX(id) AS m FROM #{TABLE}")&.fetch("m", nil).to_i
+        end
+
+        def since(channels, after, limit: 200)
+          return [] if channels.empty?
+          ensure_table!
+          conn.table(TABLE).where("id", ">", after.to_i).where("channel", "IN", channels).order_by("id").limit(limit).get
+              .map { |r| row_event(r) }
+        end
+
+        def recent(limit)
+          ensure_table!
+          conn.table(TABLE).order_by("id", :desc).limit(limit).get.map { |r| row_event(r) }
+        end
+
+        def prune!(now = Time.now.to_i)
+          @last_prune = now
+          conn.table(TABLE).where("created_at", "<=", now - @retention).delete
+        end
+
+        private
+
+        def row_event(row)
+          payload = row["payload"].nil? || row["payload"] == "" ? nil : (JSON.parse(row["payload"]) rescue nil) # rubocop:disable Style/RescueModifier
+          { "id" => row["id"].to_i, "channel" => row["channel"].to_s, "payload" => payload, "ts" => row["created_at"].to_i }
+        end
+
+        def ensure_table!
+          return if @ensured
+          @lock.synchronize do
+            return if @ensured
+            conn.execute("CREATE TABLE IF NOT EXISTS #{TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, " \
+                         "event TEXT NOT NULL DEFAULT 'change', payload TEXT, created_at INTEGER NOT NULL)")
+            conn.execute("CREATE INDEX IF NOT EXISTS #{TABLE}_channel ON #{TABLE} (channel, id)")
+            @ensured = true
+          end
+        end
+      end
+
       class << self
         def mutex
           @mutex ||= Mutex.new
@@ -26,7 +97,22 @@ module Lyn
             @events = []
             @cursor = 0
             @sse_queues = []
+            @transport = nil
           end
+        end
+
+        # Where events go: nil (this process's memory) or a transport with publish/latest_cursor/since/recent,
+        # such as DatabaseTransport. Every process of the app must use the same one.
+        def use_transport(transport)
+          mutex.synchronize { @transport = transport }
+        end
+
+        def transport
+          @transport
+        end
+
+        def use_database(connection: :default, retention_seconds: 3600)
+          use_transport(DatabaseTransport.new(connection: connection, retention_seconds: retention_seconds))
         end
 
         def channel(pattern, &guard)
@@ -54,7 +140,13 @@ module Lyn
         def notify(channel_name, payload = nil)
           ev = nil
           queues = nil
-          mutex.synchronize do
+          if (t = @transport)
+            ts = Time.now.to_i
+            id = t.publish(channel_name.to_s, payload, ts)
+            ev = Event.new(id: id, channel: channel_name.to_s, payload: payload, ts: ts)
+            queues = mutex.synchronize { (@sse_queues || []).dup }
+          end
+          ev || mutex.synchronize do
             @events ||= []
             @cursor = (@cursor || 0) + 1
             ev = Event.new(id: @cursor, channel: channel_name.to_s, payload: payload, ts: Time.now.to_i)
@@ -80,6 +172,7 @@ module Lyn
         end
 
         def cursor
+          return @transport.latest_cursor if @transport
           mutex.synchronize { @cursor || 0 }
         end
 
@@ -88,6 +181,7 @@ module Lyn
         end
 
         def recent_events(limit: 50)
+          return @transport.recent(limit) if @transport
           mutex.synchronize do
             (@events || []).last(limit).reverse.map do |e|
               { "id" => e.id, "channel" => e.channel, "payload" => e.payload, "ts" => e.ts }
@@ -98,6 +192,12 @@ module Lyn
         def events_since(since_id, channels:, user: nil)
           allowed = channels.select { |c| authorized?(c, user: user) }
           allowed_set = allowed.each_with_object({}) { |c, h| h[c] = true }
+          if @transport
+            matched = @transport.since(allowed, since_id)
+            cur = [since_id.to_i, *matched.map { |e| e["id"] }].max
+            etag = Digest::SHA1.hexdigest("#{cur}:#{allowed.sort.join(',')}")[0, 16]
+            return { "cursor" => cur, "etag" => etag, "events" => matched }
+          end
           mutex.synchronize do
             @events ||= []
             cur = @cursor || 0

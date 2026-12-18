@@ -119,7 +119,7 @@ class FullstackBatteriesTest < Minitest::Test
       done = Lyn::Queue.progress(jid)
       assert_equal "completed", done["status"]
       assert_equal 100, done["percent"]
-      assert_equal({ count: 3 }, done["result"])
+      assert_equal({ "count" => 3 }, done["result"], "stored as JSON: what another process reads back too")
 
       failed = Lyn::Queue.progress(fail_id)
       assert_equal "failed", failed["status"]
