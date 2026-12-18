@@ -504,11 +504,21 @@ module Lyn
       # account is seen on the next request), else the user hash itself (no password columns)
       def session_payload(user)
         id = read_attr(user, id_column)
-        if !id.nil? && users_table?
+        if !id.nil? && users_table? && users_row?(user, id)
           { "_uid" => id }
         else
           { "_user" => user.is_a?(Hash) ? user : { id_column => id } }
         end
+      end
+
+      # Whether user is a row of the users table, not somebody who merely has the id of one: account 7 of GitHub isn't
+      # user 7. The id has the column's type, a Hash has no other keys than the columns, and the address is the row's.
+      def users_row?(user, id)
+        row = Lyn::Db.table(table_name).where(id_column, id).first
+        return false if row.nil? || row[id_column].class != id.class
+        return true unless user.is_a?(Hash)
+        given = user.transform_keys(&:to_s)
+        (given.keys - row.keys).empty? && (!given.key?("email") || given["email"] == row["email"])
       end
 
       def resolve_session(data)
