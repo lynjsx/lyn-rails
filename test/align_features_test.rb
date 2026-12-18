@@ -5,6 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "stringio"
+require "open3"
 require_relative "../lib/lyn_rails"
 
 # Feature alignment with the other Lyn ports (align-features branch): each test names the gap or bug it closes.
@@ -130,5 +131,40 @@ class AlignFeaturesTest < Minitest::Test
     assert_equal [{ "id" => 1, "email" => "a@x.io" }], AccountUser.where("email", "a@x.io").get
     assert_equal({ "id" => 1, "email" => "a@x.io" }, AccountUser.update_by_id(1, "email" => "a@x.io"))
     assert_match(/\Apbkdf2/, Lyn::Db.table("users").first["password_hash"].to_s, "the table itself still has it")
+  end
+
+  # --- F04: a handler written -> do ... rescue ... end compiles (it compiled to an empty function) ----------------------
+
+  def test_lambda_with_rescue_and_ensure_but_no_begin_compiles_to_try_catch
+    src = <<~'LYNR'
+      def save_note(text)
+        raise Lyn::RpcError.new(422, "empty") if text.empty?
+        "ok"
+      end
+
+      def Saver
+        msg = state("")
+        return (
+          <div>
+            <button onClick={-> do
+              msg = save_note("")
+            rescue Lyn::RpcError => e
+              msg = "failed: #{e.message}"
+            ensure
+              msg = msg + "!"
+            end}>Save</button>
+            <span>{msg}</span>
+          </div>
+        )
+      end
+    LYNR
+    js = Lyn::Compiler::FileCompiler.compile_source(src, file: "saver.lynr").js_code
+    assert_includes js, "try { s.msg = await __lyn.callServer(\"save_note\", [\"\"]); } catch"
+    assert_includes js, "finally { s.msg = "
+    refute_match(/=> \{\s*\}/, js, "no empty handler")
+    if system("node", "-v", out: File::NULL, err: File::NULL)
+      _o, err, st = Open3.capture3("node", "--check", stdin_data: js)
+      assert st.success?, err
+    end
   end
 end

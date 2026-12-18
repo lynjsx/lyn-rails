@@ -669,10 +669,10 @@ module Lyn
         body_stmts = nil
         if node.is_a?(Prism::LambdaNode)
           lambda_params = node.parameters
-          body_stmts = node.body.is_a?(Prism::StatementsNode) ? node.body.body : []
+          body_stmts = body_statements(node.body)
         elsif node.is_a?(Prism::CallNode) && node.receiver.nil? && %i[lambda proc].include?(node.name) && node.block
           lambda_params = node.block.parameters
-          body_stmts = node.block.body.is_a?(Prism::StatementsNode) ? node.block.body.body : []
+          body_stmts = body_statements(node.block.body)
         end
 
         saved_locals = @locals.dup
@@ -1366,10 +1366,10 @@ module Lyn
         stmts = nil
         if node.is_a?(Prism::LambdaNode)
           lambda_params = node.parameters
-          stmts = node.body.is_a?(Prism::StatementsNode) ? node.body.body : []
+          stmts = body_statements(node.body)
         elsif node.is_a?(Prism::CallNode) && node.receiver.nil? && %i[lambda proc].include?(node.name) && node.block
           lambda_params = node.block.parameters
-          stmts = node.block.body.is_a?(Prism::StatementsNode) ? node.block.body.body : []
+          stmts = body_statements(node.block.body)
         end
 
         saved = @locals.dup
@@ -1946,10 +1946,22 @@ module Lyn
         tests.include?("true") ? "true" : "(#{tests.join(' || ')})"
       end
 
+      # A lambda's, block's or method's statements. A `do ... rescue/ensure ... end` body (no begin) is a BeginNode:
+      # it is one statement, which emit_body turns into try/catch, never an empty body.
+      def body_statements(body)
+        case body
+        when Prism::StatementsNode then body.body
+        when nil then []
+        else [body]
+        end
+      end
+
+      public :body_statements
+
       def emit_lambda(node)
         saved = @locals.dup
         names, prologue, js_params = function_params(node.parameters)
-        stmts = node.body.is_a?(Prism::StatementsNode) ? node.body.body : []
+        stmts = body_statements(node.body)
         prev_async = @needs_async
         prev_markup = @markup
         @needs_async = false
@@ -2093,7 +2105,7 @@ module Lyn
         prev_async = @needs_async
         @needs_async = false
         bp = block_params(block_node.parameters)
-        stmts = block_node.body.is_a?(Prism::StatementsNode) ? block_node.body.body : []
+        stmts = body_statements(block_node.body)
         js = in_frame(:block) do
           concise = stmts.length == 1 && bp[:bind].empty? && expression_node?(stmts.first) && hoisted_locals(stmts).empty?
           if concise
@@ -2114,7 +2126,7 @@ module Lyn
       # A block's statements as the body of a loop: its parameters bound from __y (the values yielded)
       def emit_block_body_stmts(block_node, yielded = nil)
         bp = block_params(block_node&.parameters)
-        stmts = block_node.body.is_a?(Prism::StatementsNode) ? block_node.body.body : []
+        stmts = body_statements(block_node.body)
         bind = if bp[:params] == "...__y"
                  bp[:bind]
                elsif bp[:params].empty?
@@ -2547,7 +2559,7 @@ module Lyn
         @needs_async = false
         @markup = false
         bp = block_params(block_node.parameters)
-        stmts = block_node.body.is_a?(Prism::StatementsNode) ? block_node.body.body : []
+        stmts = body_statements(block_node.body)
         body = in_frame(:fn) { "#{bp[:bind]}#{emit_body(stmts, params: bp[:names], return_last: true)}" }
         was = @needs_async
         @needs_async = prev_async
