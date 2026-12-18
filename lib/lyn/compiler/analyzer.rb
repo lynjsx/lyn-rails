@@ -43,19 +43,22 @@ module Lyn
       RateLimitAnnotation = Struct.new(:max, :per, keyword_init: true)
       PermissionAnnotation = Struct.new(:key, :label, :group, :description, :fallback, :enforce, :line, keyword_init: true)
       AdminAnnotation = Struct.new(:meta, :line, keyword_init: true)
+      MiddlewareAnnotation = Struct.new(:names, keyword_init: true)
+
+      ServiceAnnotation = Struct.new(:name, keyword_init: true)
 
       ComponentDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
         :state_vars, :context_vars, :live_vars, :call_specs,
         :flow, :uses_page_path,
         :is_interactive, :uses_blocks, :uses_server, :uses_nav,
-        :route, :auth, :rate_limit, :permissions, :admin,
+        :route, :auth, :rate_limit, :permissions, :admin, :middleware,
         keyword_init: true
       )
 
       FunctionDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
-        :route, :auth, :rate_limit, :permissions, :admin, :doc,
+        :route, :auth, :rate_limit, :permissions, :admin, :doc, :middleware, :service,
         :called_from_handlers, :can_run_in_browser, :browser_reason,
         keyword_init: true
       )
@@ -111,19 +114,22 @@ module Lyn
         @module_name = nil
 
         body = prism_res.value.statements&.body || []
+        body, @private_names = apply_visibility(body)
         @def_names = body.grep(Prism::DefNode).map { |d| d.name.to_s }
         pending_route = nil
         pending_auth = nil
         pending_rate = nil
         pending_permissions = []
         pending_admin = nil
+        pending_middleware = []
+        pending_service = nil
         first_ann_line = nil
 
         waiting = {} # directive name => its statement, until the def they belong to
         body.each do |stmt|
           # Check top-level route/auth/rate_limit/permission/admin DSL declarations above `def`
           if (ann = extract_annotation(stmt))
-            if waiting.key?(stmt.name) && %i[auth rate_limit admin].include?(stmt.name)
+            if waiting.key?(stmt.name) && %i[auth rate_limit admin service].include?(stmt.name)
               # Only the last one counted: `auth` under `auth "admin"` let every signed-in user in
               directive_error!(stmt, "a second #{stmt.name} for the same def: keep one of them")
             end
@@ -135,6 +141,8 @@ module Lyn
             when RateLimitAnnotation then pending_rate = ann
             when PermissionAnnotation then pending_permissions << ann
             when AdminAnnotation then pending_admin = ann
+            when MiddlewareAnnotation then pending_middleware.concat(ann.names)
+            when ServiceAnnotation then pending_service = ann.name
             end
             next
           end
@@ -143,6 +151,10 @@ module Lyn
             if name_of_component?(stmt) && waiting.key?(:admin)
               directive_error!(waiting[:admin], "admin is for functions and does not protect #{stmt.name}: use auth")
             end
+            if pending_service && (name_of_component?(stmt) || pending_route)
+              directive_error!(waiting[:service], "service is for server functions the browser or another node calls, not for " \
+                                                  "#{pending_route ? "endpoints" : "components"}: #{stmt.name}")
+            end
             waiting = {}
             name = stmt.name.to_s
             params = extract_params(stmt.parameters)
@@ -150,6 +162,7 @@ module Lyn
             doc_line = first_ann_line || loc.start_line
             if name[0] =~ /[A-Z]/
               comp = analyze_component(stmt, name, params, pending_route, pending_auth, pending_rate, pending_permissions, pending_admin)
+              comp.middleware = pending_middleware
               @components << comp
             else
               fn = FunctionDef.new(
@@ -164,13 +177,16 @@ module Lyn
                 permissions: pending_permissions,
                 admin: pending_admin,
                 doc: extract_doc_comment(doc_line),
+                middleware: pending_middleware,
+                service: pending_service,
                 called_from_handlers: false,
                 can_run_in_browser: false
               )
               @functions << fn
             end
-            pending_route = pending_auth = pending_rate = pending_admin = first_ann_line = nil
+            pending_route = pending_auth = pending_rate = pending_admin = pending_service = first_ann_line = nil
             pending_permissions = []
+            pending_middleware = []
           else
             detached_directive_error!(waiting)
             @top_level_stmts << stmt
@@ -181,8 +197,11 @@ module Lyn
         fn_by_name = @functions.each_with_object({}) { |f, h| h[f.name] = f }
         @functions.each do |fn|
           # With a guard it stays on the server: in the browser the guard doesn't run, and anyone can read the code
-          fn.browser_reason = if fn.route || fn.auth || fn.admin || fn.rate_limit || !Array(fn.permissions).empty?
-                                "it has a guard (route, auth, admin, rate_limit or permission), which runs only on the server"
+          fn.browser_reason = if fn.route || fn.auth || fn.admin || fn.rate_limit || !Array(fn.permissions).empty? ||
+                                 !Array(fn.middleware).empty?
+                                "it has a guard (route, auth, admin, rate_limit, permission or middleware), which runs only on the server"
+                              elsif fn.service
+                                "it belongs to the #{fn.service} service"
                               else
                                 browser_obstacle(fn.prism_node, fn_by_name)
                               end
@@ -193,6 +212,7 @@ module Lyn
         @components.each do |comp|
           mark_handler_server_calls(comp, fn_by_name)
         end
+        @functions.each { |fn| private_call_error!(fn) }
         @functions.each { |fn| unreachable_guard_error!(fn) }
 
         FileAnalysis.new(
@@ -232,6 +252,44 @@ module Lyn
         directive_error!(stmt, "#{name} must stand directly above the def it is for")
       end
 
+      # `private` (alone, with names, or before a def) marks functions only this file's server code calls. The compiled
+      # module's methods are module methods, which Ruby's own `private` leaves public, so it is settled here: the
+      # statements without those lines, and { name => true } of the private ones.
+      def apply_visibility(body)
+        names = {}
+        hidden = false
+        out = []
+        body.each do |stmt|
+          mode = stmt.name if stmt.is_a?(Prism::CallNode) && stmt.receiver.nil? && %i[private public].include?(stmt.name)
+          if mode.nil?
+            names[stmt.name.to_s] = hidden if stmt.is_a?(Prism::DefNode)
+            out << stmt
+            next
+          end
+          args = stmt.arguments&.arguments || []
+          hidden = mode == :private if args.empty?
+          args.flat_map { |a| a.is_a?(Prism::ArrayNode) ? a.elements : [a] }.each do |a|
+            if a.is_a?(Prism::DefNode)
+              names[a.name.to_s] = mode == :private
+              out << a
+            elsif (name = literal_name(a))
+              names[name] = mode == :private
+            else
+              directive_error!(stmt, "#{mode} takes function names written out: #{mode} :helper")
+            end
+          end
+        end
+        [out, names.select { |_, v| v }]
+      end
+
+      # A private function that browser code calls would answer anyone at /_lyn/rpc
+      def private_call_error!(fn)
+        return unless @private_names[fn.name] && (fn.called_from_handlers || fn.route)
+        how = fn.route ? "is an endpoint" : "is called from an event handler, call() or live()"
+        directive_error!(fn.prism_node, "#{fn.name} is private, but it #{how}, which lets anyone call it: " \
+                                        "remove private, or call it from a function that isn't")
+      end
+
       # Guards check calls from outside: the browser, HTTP, the Admin Console. Above a function only this app's own Ruby
       # calls (a page while it renders, another function) a guard never ran, and whoever could reach that caller got in.
       def unreachable_guard_error!(fn)
@@ -239,6 +297,7 @@ module Lyn
         guard = if fn.auth then "auth"
                 elsif fn.rate_limit then "rate_limit"
                 elsif Array(fn.permissions).any?(&:enforce) then "permission"
+                elsif !Array(fn.middleware).empty? then "middleware"
                 end
         return unless guard
         directive_error!(fn.prism_node, "#{guard} above #{fn.name} never runs: #{fn.name} is not an endpoint, an admin function or " \
@@ -281,6 +340,24 @@ module Lyn
         return nil unless stmt.is_a?(Prism::CallNode) && stmt.receiver.nil?
 
         case stmt.name
+        when :middleware
+          args, = directive_args(stmt, [])
+          names = args.map do |a|
+            if a.is_a?(Prism::ConstantReadNode) || a.is_a?(Prism::ConstantPathNode)
+              slice_node(a)
+            else
+              literal_name(a) || directive_error!(stmt, "middleware takes names or classes written out: middleware :verified, AuditLog")
+            end
+          end
+          directive_error!(stmt, "middleware needs at least one name: middleware :verified") if names.empty?
+          MiddlewareAnnotation.new(names: names)
+        when :service
+          args, = directive_args(stmt, [])
+          name = literal_name(args.first)
+          unless args.length == 1 && name&.match?(/\A[a-zA-Z][a-zA-Z0-9_-]*\z/)
+            directive_error!(stmt, "service takes one name written out, of letters, digits, - and _: service \"billing\"")
+          end
+          ServiceAnnotation.new(name: name)
         when :route
           args = stmt.arguments&.arguments || []
           return nil if args.empty?
@@ -488,6 +565,10 @@ module Lyn
         live_vars = []
         call_specs = []
 
+        if def_node.body.is_a?(Prism::BeginNode) && def_node.body.begin_keyword_loc.nil?
+          raise CompileError.new("The component #{name} can't have a rescue or ensure of its own: put the code that may fail in " \
+                                 "begin ... rescue ... end, or in a server function", file: @file, line: def_node.location.start_line, col: def_node.location.start_column + 1)
+        end
         stmts = def_node.body.is_a?(Prism::StatementsNode) ? def_node.body.body : []
 
         stmts.each do |stmt|

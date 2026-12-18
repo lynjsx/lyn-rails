@@ -280,7 +280,7 @@ module Lyn
                      []
                    end
           arg_list = ["s", "p", *params.map { |n| t.jsid(n) }].join(", ")
-          body_stmts = cb.is_a?(Prism::LambdaNode) && cb.body.is_a?(Prism::StatementsNode) ? cb.body.body : []
+          body_stmts = cb.is_a?(Prism::LambdaNode) ? t.body_statements(cb.body) : []
           body_js = t.emit_function_body(body_stmts, params: params)
           merge_usage(t)
           fields << "fn: async (#{arg_list}) => { #{body_js} }"

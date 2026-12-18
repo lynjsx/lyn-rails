@@ -24,6 +24,7 @@ This guide covers:
 - [Built-In `validate()`](#built-in-validate)
 - [Error responses](#error-responses)
 - [Protecting endpoints](#protecting-endpoints-auth-and-rate_limit)
+- [Named middleware (`middleware :name`)](#named-middleware)
 - [Middleware Pipeline (`app.use`)](#middleware-pipeline-appuse)
 - [Testing endpoints](#testing-endpoints)
 - [Common mistakes](#common-mistakes) and [Next steps](#next-steps)
@@ -135,7 +136,7 @@ Lyn looks at the **names** of your method's arguments and fills each one:
 | Argument name | Gets |
 | --- | --- |
 | `req` or `request` | The request object (`Lyn::Http::Request`, described below) |
-| a path parameter name (`id` for `/api/todos/:id`) | That part of the URL, as a String |
+| a path parameter name (`id` for `/api/todos/:id`) | That part of the URL, converted to the parameter's type |
 | `file` or `upload` | The uploaded file with that field name (or else the first upload) |
 | `files` | A Hash of every uploaded file (see [uploads & storage](uploads-and-storage.md)) |
 | any other name | The value with that name from the query string, the form body, or the JSON body |
@@ -144,9 +145,16 @@ When a value is missing, a required argument (`def show(id)`) gets `nil`, and an
 (`def hello(name = "world")`) keeps its default. Keyword arguments (`def search(q:, page: 1)`) are filled the same
 way.
 
-Values from the URL, the query string and HTML forms are always **Strings**: convert them yourself (`id.to_i`).
-Values from a JSON body keep their JSON type (`true`, `42`, arrays). If a path parameter and a body field have
-the same name, the path parameter wins.
+```ruby
+route "/api/notes/:id", method: "GET"
+def note(id: Integer, full: false)  # /api/notes/5?full=1 -> id = 5, full = true
+  Lyn::Db.table("notes").where("id", id).first || raise(Lyn::RpcError.new("Note not found", 404))
+end
+```
+
+A parameter is typed by its default: `Integer`/`Float`/`String` (required), or a literal such as `0`, `1.5`,
+`true`. A value of the wrong type, or a missing required one, answers `400` (`/api/notes/abc`); untyped values from
+the URL and forms stay Strings, and JSON values keep their JSON type.
 
 ### The request object (`req`)
 
@@ -575,6 +583,42 @@ automatically: see [Cross-Site Request Protection](auth-and-middleware.md#cross-
 
 ---
 
+## Named middleware
+
+```ruby
+# bootstrap.rb ("bootstrap": "bootstrap.rb" in lyn.json)
+Lyn::Middleware.define(:verified) do |req, next_fn|
+  next Lyn::Http::Response.redirect("/verify") unless req.user && req.user["verified"]
+  next_fn.call(req)
+end
+```
+
+```ruby
+# ui/pages/billing/layout.lynr: every page in ui/pages/billing/ and the folders below it
+middleware :verified
+def Layout(children:)
+  return <main>{children}</main>
+end
+```
+
+```ruby
+# Above an endpoint or a server function too (also for its calls through /_lyn/rpc), and with classes
+middleware :verified, AuditLog
+def pay_invoice(id)
+  Db.table("invoices").where("id", id.to_i).update("paid" => 1)
+end
+```
+
+```json
+{ "sources": ["ui"], "pages": "ui/pages", "bootstrap": "bootstrap.rb", "middleware": ["request_log"] }
+```
+
+The names in `lyn.json` run around every request, the layouts' next (outermost first), then the page's own, left to
+right; `auth`, `permission` and `rate_limit` are checked after them. A name nobody defined answers 500 instead of being
+skipped, and a `Response` a middleware gives for a server function refuses the call with that status.
+
+---
+
 ## Middleware Pipeline (`app.use`)
 
 **Middleware** is code that runs around **every** request, before and after Lyn finds the page or endpoint. Use
@@ -586,7 +630,8 @@ or not), or one of its own, which stops the request there.
 
 ### Where to add middleware: your own `server.rb`
 
-`lynr serve` has no option for middleware. To add some, start the app from a small Ruby file of your own:
+With `lynr serve`, use [named middleware](#named-middleware). `app.use` is for an app you start from a Ruby file of
+your own:
 
 ```ruby
 # server.rb

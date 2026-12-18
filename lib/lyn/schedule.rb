@@ -3,29 +3,63 @@
 module Lyn
   # Zero-dependency 5-field Cron Task Scheduler (`lynr schedule:run`).
   module Schedule
-    Task = Struct.new(:name, :expression, :block, keyword_init: true)
+    # timezone: a UTC offset ("+09:00") or a timezone object (TZInfo, ActiveSupport); a name ("Asia/Tokyo") needs
+    # TZInfo loaded. without_overlapping: skip a run while the previous one (in any process sharing Lyn::Cache)
+    # is still going; the lock expires after lock_minutes.
+    Task = Struct.new(:name, :expression, :block, :timezone, :without_overlapping, :lock_minutes, keyword_init: true)
 
     class << self
       def tasks
         @tasks ||= []
       end
 
-      def cron(name, expression, &block)
-        tasks << Task.new(name: name.to_s, expression: expression.to_s, block: block)
+      def cron(name, expression, timezone: nil, without_overlapping: false, lock_minutes: 1440, &block)
+        raise ArgumentError, "#{name}: not a 5-field cron expression" unless expression.to_s.strip.split(/\s+/).length == 5
+        tasks << Task.new(name: name.to_s, expression: expression.to_s, block: block, timezone: zone_for(timezone),
+                          without_overlapping: without_overlapping, lock_minutes: lock_minutes)
       end
 
-      def every_minute(name, &block) = cron(name, "* * * * *", &block)
-      def every_five_minutes(name, &block) = cron(name, "*/5 * * * *", &block)
-      def hourly(name, minute: 0, &block) = cron(name, "#{minute.to_i} * * * *", &block)
+      def every_minute(name, **opts, &block) = cron(name, "* * * * *", **opts, &block)
+      def every_five_minutes(name, **opts, &block) = cron(name, "*/5 * * * *", **opts, &block)
+      def hourly(name, minute: 0, **opts, &block) = cron(name, "#{minute.to_i} * * * *", **opts, &block)
 
-      def daily_at(name, hhmm = "00:00", &block)
+      def daily_at(name, hhmm = "00:00", **opts, &block)
         h, m = hhmm.to_s.split(":", 2).map(&:to_i)
-        cron(name, "#{m} #{h} * * *", &block)
+        cron(name, "#{m} #{h} * * *", **opts, &block)
       end
 
-      def weekly(name, day: 0, hhmm: "00:00", &block)
+      def weekly(name, day: 0, hhmm: "00:00", **opts, &block)
         h, m = hhmm.to_s.split(":", 2).map(&:to_i)
-        cron(name, "#{m} #{h} * * #{day.to_i}", &block)
+        cron(name, "#{m} #{h} * * #{day.to_i}", **opts, &block)
+      end
+
+      # A task that dispatches a queue job (the worker runs it, with retries)
+      def job(name, expression, job_name, payload = {}, **opts)
+        cron(name, expression, **opts) { Lyn::Queue.dispatch(job_name, payload) }
+      end
+
+      # The task's next run times after `from` (within 8 days), for schedule:list
+      def next_runs(task, from: Time.now, count: 1)
+        t = Time.at((from.to_i / 60 + 1) * 60)
+        out = []
+        (8 * 24 * 60).times do
+          out << t if matches?(task.expression, in_zone(t, task.timezone))
+          break if out.length >= count
+          t += 60
+        end
+        out
+      end
+
+      # Runs due tasks every minute until stopped (lynr schedule:work)
+      def work(sleep_fn: ->(s) { sleep(s) }, stop: -> { false })
+        last = nil
+        until stop.call
+          now = Time.now
+          minute = now.to_i / 60
+          run_due!(now) unless minute == last
+          last = minute
+          sleep_fn.call(60 - (Time.now.to_i % 60) + 0.05)
+        end
       end
 
       # True if the expression is due in the minute containing `time`, read as wall-clock time in `time`'s own
@@ -49,14 +83,25 @@ module Lyn
       end
 
       def due_tasks(time = Time.now)
-        tasks.select { |t| matches?(t.expression, time) }
+        tasks.select { |t| matches?(t.expression, in_zone(time, t.timezone)) }
       end
 
+      # Runs every due task; one that raises is reported (warn) and the others still run. Returns the names run.
       def run_due!(time = Time.now)
         ran = []
         due_tasks(time).each do |t|
-          t.block.call(time)
-          ran << t.name
+          lock = "lyn:schedule:lock:#{t.name}"
+          if t.without_overlapping && !Lyn::Cache.add(lock, Process.pid, ttl: t.lock_minutes.to_i * 60)
+            next
+          end
+          begin
+            t.block.call(in_zone(time, t.timezone))
+            ran << t.name
+          rescue StandardError => e
+            warn "[Lyn::Schedule] #{t.name} failed: #{e.class}: #{e.message}"
+          ensure
+            Lyn::Cache.forget(lock) if t.without_overlapping
+          end
         end
         ran
       end
@@ -66,6 +111,22 @@ module Lyn
       end
 
       private
+
+      def zone_for(tz)
+        return nil if tz.nil?
+        return tz unless tz.is_a?(String)
+        return tz if tz.match?(/\A[+-]\d{2}:\d{2}\z/) || tz.casecmp?("UTC")
+        return ::TZInfo::Timezone.get(tz) if defined?(::TZInfo::Timezone)
+        raise ArgumentError, "timezone #{tz.inspect}: use an offset (\"+09:00\") or load the tzinfo gem for zone names"
+      end
+
+      def in_zone(time, tz)
+        return time if tz.nil?
+        return time.getutc if tz.is_a?(String) && tz.casecmp?("UTC")
+        return time.getlocal(tz) if tz.is_a?(String)
+        return time.in_time_zone(tz) if time.respond_to?(:in_time_zone) && !tz.respond_to?(:utc_to_local)
+        Time.at(time.to_i, in: tz)
+      end
 
       def wall_clock_matches?(fields, time)
         values = [time.min, time.hour, time.day, time.month, time.wday]

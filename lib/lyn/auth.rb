@@ -143,21 +143,81 @@ module Lyn
         !user.nil? && allowed?(user, ability)
       end
 
-      # Signs the user in for the rest of the request. Outside a request (a startup file, a Rack middleware before Lyn)
-      # it has no effect on requests in production: there, use with_user around the call to the app.
-      def login(user)
+      SESSION_TTL = 14 * 24 * 3600
+
+      # The cookie login() writes and every request reads (no middleware needed)
+      def session_cookie_name
+        @session_cookie_name || "lyn_session"
+      end
+      attr_writer :session_cookie_name
+
+      # Signs the user in for the rest of the request and, inside a request, for the next ones too: the response
+      # carries a signed session cookie (remember: its lifetime in seconds). Outside a request (a startup file, a
+      # Rack middleware before Lyn) it has no effect on requests in production: there, use with_user.
+      def login(user, remember: SESSION_TTL)
+        user = public_user(user)
         Thread.current[:lyn_user_scoped] = nil
         Thread.current[:lyn_current_user_set] = true
         Thread.current[:lyn_current_user] = user
+        if (jar = Thread.current[:lyn_response_cookies])
+          token = encode_session(session_payload(user), ttl: remember)
+          jar << session_cookie(token, remember)
+        end
         clear_cache!
         user
       end
 
+      # Signs out: for the rest of the request, and (inside a request) revokes the session cookie and clears it
       def logout
         Thread.current[:lyn_current_user_set] = nil
         Thread.current[:lyn_current_user] = nil
+        if (jar = Thread.current[:lyn_response_cookies])
+          req = Thread.current[:lyn_http_request]
+          old = req && req.cookies[session_cookie_name]
+          revoke_token(old) if old && !old.empty?
+          jar << session_cookie("", 0)
+        end
         clear_cache!
         nil
+      end
+
+      # Checks credentials against the users table (or users_provider) and signs the user in. Every key but
+      # "password" picks the account: attempt("email" => e, "password" => pw). The user (without its password
+      # hash), or nil. A wrong email takes as long as a wrong password, and an old hash is upgraded on success.
+      def attempt(credentials = nil, remember: SESSION_TTL, **fields)
+        creds = (credentials || {}).to_h.merge(fields).transform_keys(&:to_s)
+        password = creds.delete("password").to_s
+        return nil if creds.empty? || password.empty?
+        row = find_account(creds)
+        stored = row && (row[password_column] || row["password_hash"] || row["password"])
+        ok = verify_password(password, stored || dummy_password_hash)
+        return nil unless ok && row && stored
+        rehash!(row, password) if needs_rehash?(stored)
+        login(row, remember: remember)
+      end
+
+      # The user a session cookie (or an Authorization: Bearer token from issue_token) names, or nil
+      def user_from_request(req)
+        if (bearer = req.header("authorization").to_s[/\ABearer\s+(\S+)\z/i, 1])
+          data = verify_token(bearer, purpose: "token:access")
+          return data && resolve_session(data)
+        end
+        token = req.cookies[session_cookie_name]
+        return nil if token.nil? || token.empty?
+        data = decode_session(token)
+        data && resolve_session(data)
+      end
+
+      # A signed token for an API client: `Authorization: Bearer <token>` signs it in on every request.
+      # type and audience must match when it is verified (verify_token(t, purpose: "token:access", audience: ...)).
+      def issue_token(user, type: "access", audience: nil, ttl: 3600)
+        sign_token(session_payload(public_user(user)), purpose: "token:#{type}", ttl: ttl, audience: audience)
+      end
+
+      # A user hash without its password columns
+      def public_user(user)
+        return user unless user.is_a?(Hash)
+        user.reject { |k, _| [password_column, "password", "password_hash"].include?(k.to_s) }
       end
 
       def check?
@@ -170,6 +230,7 @@ module Lyn
 
       def reset!
         @gates = {}
+        @session_cookie_name = nil
         @table_name = nil
         @id_column = nil
         @password_column = nil
@@ -299,23 +360,28 @@ module Lyn
       end
       private :base64url_decode
 
-      # Signed token: HMAC-SHA256 over the payload, which carries an expiry (_exp), a purpose (_pur) and an id
-      # (_jti). verify_token accepts it only for the purpose it was made for, so a password-reset or OAuth-state
-      # token is not a session cookie, and only until it expires or is revoked.
-      def sign_token(payload, purpose:, ttl: 3600)
+      # Signed token: HMAC-SHA256 over the payload, which carries an expiry (_exp), a purpose (_pur), an id (_jti)
+      # and, if given, an audience (_aud). verify_token accepts it only for the purpose (and audience) it was made
+      # for, so a password-reset or OAuth-state token is not a session cookie, and only until it expires or is revoked.
+      def sign_token(payload, purpose:, ttl: 3600, audience: nil)
         raise ArgumentError, "a token needs a purpose" if purpose.to_s.empty?
         data = payload.to_h.transform_keys(&:to_s).merge(
           "_exp" => Time.now.to_i + ttl.to_i, "_pur" => purpose.to_s, "_jti" => SecureRandom.hex(12)
         )
+        data["_aud"] = audience.to_s unless audience.nil?
         b64 = base64url(JSON.generate(data))
         "#{b64}.#{OpenSSL::HMAC.hexdigest('SHA256', secret, b64)}"
       end
 
-      # The payload of a token sign_token made for this purpose (without _pur and _jti), or nil
-      def verify_token(token, purpose:)
-        parsed = token_claims(token)
+      # The payload of a token sign_token made for this purpose (without _pur, _jti and _aud), or nil.
+      # audience: the token must have been made for it (a token made for one is refused without it).
+      # leeway: seconds a token is still accepted after it expired (clocks of several servers differ).
+      def verify_token(token, purpose:, audience: nil, leeway: 0)
+        parsed = token_claims(token, leeway: leeway)
         return nil unless parsed
         return nil unless parsed["_pur"].is_a?(String) && secure_compare(parsed["_pur"], purpose.to_s)
+        aud = parsed.delete("_aud")
+        return nil unless aud.nil? ? audience.nil? : (!audience.nil? && secure_compare(aud.to_s, audience.to_s))
         return nil if token_revoked?(parsed["_jti"])
         parsed.delete("_pur")
         parsed.delete("_jti")
@@ -351,14 +417,14 @@ module Lyn
       private :token_revoked?
 
       # Signature-checked, unexpired claims of a token, or nil
-      def token_claims(token)
+      def token_claims(token, leeway: 0)
         b64, sig = token.to_s.split(".", 2)
         return nil if b64.nil? || sig.nil? || b64.empty? || sig.empty?
         expected = OpenSSL::HMAC.hexdigest("SHA256", secret, b64)
         return nil unless secure_compare(sig, expected)
         parsed = JSON.parse(base64url_decode(b64))
         return nil unless parsed.is_a?(Hash)
-        return nil if !parsed["_exp"].is_a?(Integer) || Time.now.to_i > parsed["_exp"]
+        return nil if !parsed["_exp"].is_a?(Integer) || Time.now.to_i > parsed["_exp"] + leeway.to_i.clamp(0, 3600)
         parsed
       rescue StandardError
         nil
@@ -419,17 +485,75 @@ module Lyn
         "#{endpoint}?#{qs}"
       end
 
-      # Session-cookie middleware that hydrates `req.user` automatically
+      # Session-cookie middleware that hydrates `req.user` automatically. The app reads the login() cookie on its
+      # own; this is for a cookie of another name.
       def session_middleware(cookie_name: "lyn_session")
         lambda do |req, next_fn|
           cookie_hdr = req.header("cookie").to_s
           if (m = cookie_hdr.match(/(?:^|;\s*)#{Regexp.escape(cookie_name)}=([^;]+)/))
             data = decode_session(m[1])
-            req.user = data if data
+            req.user = resolve_session(data) if data
           end
           next_fn.call(req)
         end
       end
+
+      private
+
+      # What a session token keeps: the user's id when the users table can load it again (so a deleted or changed
+      # account is seen on the next request), else the user hash itself (no password columns)
+      def session_payload(user)
+        id = read_attr(user, id_column)
+        if !id.nil? && users_table?
+          { "_uid" => id }
+        else
+          { "_user" => user.is_a?(Hash) ? user : { id_column => id } }
+        end
+      end
+
+      def resolve_session(data)
+        if data.key?("_uid")
+          row = users_provider ? nil : (users_table? ? Lyn::Db.table(table_name).where(id_column, data["_uid"]).first : nil)
+          row ? public_user(row) : nil
+        elsif data.key?("_user")
+          data["_user"]
+        else
+          data # a token the app made itself with encode_session
+        end
+      end
+
+      def users_table?
+        defined?(Lyn::Db) && Lyn::Db.connected? && Lyn::Db.table_exists?(table_name)
+      end
+
+      def find_account(creds)
+        if @users_provider && @users_provider.respond_to?(:find_by_credentials)
+          return @users_provider.find_by_credentials(creds)
+        end
+        return nil unless users_table?
+        cols = Lyn::Db.columns(table_name).map(&:downcase)
+        q = Lyn::Db.table(table_name)
+        creds.each do |k, v|
+          return nil unless cols.include?(k.downcase) && (v.is_a?(String) || v.is_a?(Integer))
+          q = q.where(k, v)
+        end
+        q.first
+      end
+
+      def rehash!(row, password)
+        return unless users_table? && row[id_column]
+        col = row.key?(password_column) ? password_column : (row.key?("password_hash") ? "password_hash" : "password")
+        Lyn::Db.table(table_name).where(id_column, row[id_column]).update(col => hash_password(password))
+      rescue StandardError
+        nil
+      end
+
+      def session_cookie(value, max_age)
+        req = Thread.current[:lyn_http_request]
+        secure = req.respond_to?(:https?) && req.https? ? "; Secure" : ""
+        "#{session_cookie_name}=#{value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=#{max_age.to_i}#{secure}"
+      end
     end
   end
 end
+require_relative "auth/oauth"

@@ -6,6 +6,7 @@ require "stringio"
 require_relative "../project"
 require_relative "request"
 require_relative "response"
+require_relative "param_types"
 require_relative "../runtime/live_hub"
 require_relative "../runtime/browser_runtime"
 require_relative "../studio"
@@ -125,7 +126,8 @@ module Lyn
         dispatch_with_middleware(req).to_rack
       end
 
-      AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request].freeze
+      AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request
+                      lyn_response_cookies lyn_http_request].freeze
 
       # Runs the block with this thread's signed-in user and Permissions.grant put back as they were afterwards. A web
       # server's threads serve one visitor after another: without this, a user a middleware or page signed in with
@@ -212,7 +214,17 @@ module Lyn
           next_fn = chain
           chain = ->(r) { mw.call(r, next_fn) }
         end
+        # lyn.json "middleware": named Lyn::Middleware, outside the ones added with use. One that isn't defined, or
+        # that raises, answers with an error: the request never goes on without it
+        unless @project.config.middleware.empty?
+          inner = chain
+          chain = ->(r) { answering_errors(r) { Lyn::Middleware.run(@project.config.middleware, r) { |r2| inner.call(r2) } } }
+        end
+        # Cookies Lyn::Auth.login/logout set while the request runs go on its response
+        jar = Thread.current[:lyn_response_cookies] = []
+        Thread.current[:lyn_http_request] = req
         res = chain.call(req)
+        jar.each { |c| res.add_header("set-cookie", c) }
         cfg = @project.config
         (cfg.security_headers || {}).each do |k, v|
           key = k.to_s.downcase
@@ -237,7 +249,11 @@ module Lyn
       # route_request, with errors turned into responses that don't reveal internals outside dev mode
       def safe_route(req)
         return Response.text("Bad Request", status: 400) unless req.valid_path?
-        route_request(req)
+        answering_errors(req) { route_request(req) }
+      end
+
+      def answering_errors(req)
+        yield
       rescue ValidationError => e
         Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: 422)
       rescue RpcError => e
@@ -333,6 +349,7 @@ module Lyn
         return req.user = @project.config.auth_resolver.call(req) if @project.config.auth_resolver
         user = req.user
         user = @admin_panel.session_user(req) if user.nil? && @admin_panel
+        user = Lyn::Auth.user_from_request(req) if user.nil?
         user = Lyn::Auth.current_user if user.nil?
         req.user = user
       end
@@ -395,6 +412,11 @@ module Lyn
           return handle_live(req)
         end
 
+        # 4b. Signed links to stored files (Lyn::Storage LocalDisk#signed_url)
+        if path.start_with?("#{Lyn::Storage::FILES_PATH}/") && (req.method == "GET" || req.method == "HEAD")
+          return serve_signed_file(req)
+        end
+
         # 5. Static files in `public/`
         if req.method == "GET" || req.method == "HEAD"
           static_res = try_static(path, head_only: req.method == "HEAD")
@@ -403,22 +425,25 @@ module Lyn
 
         # 6. Custom JSON / multipart endpoints (`route "/api/..."`)
         if (hit = @project.match_endpoint(req.method, path))
-          return handle_endpoint(hit[0], hit[1], req)
+          return with_route_middleware(hit[0].fn_def.middleware, req) { |r| handle_endpoint(hit[0], hit[1], r) }
         elsif req.method == "HEAD" && (hit = @project.match_endpoint("GET", path))
-          r = handle_endpoint(hit[0], hit[1], req)
+          r = with_route_middleware(hit[0].fn_def.middleware, req) { |rq| handle_endpoint(hit[0], hit[1], rq) }
           return Response.new("", status: r.status, headers: r.headers)
         end
 
         # 7. File-based & annotated `.lynr` Pages
         if req.method == "GET" || req.method == "HEAD"
           if (hit = @project.match_page(path))
-            r = handle_page(hit[0], hit[1], req)
+            r = with_route_middleware(page_middleware(hit[0]), req) { |rq| handle_page(hit[0], hit[1], rq) }
             return req.method == "HEAD" ? Response.new("", status: r.status, headers: r.headers) : r
           elsif @project.not_found_route
-            res = Lyn::Auth.with_user(resolve_user(req)) do
-              @project.render_page_route(@project.not_found_route, request_path: path)
+            r = with_route_middleware(page_middleware(@project.not_found_route), req) do |rq|
+              res = Lyn::Auth.with_user(resolve_user(rq)) do
+                @project.render_page_route(@project.not_found_route, request_path: path)
+              end
+              Response.html(res[:html], status: 404)
             end
-            return req.method == "HEAD" ? Response.new("", status: 404, headers: { "content-type" => "text/html; charset=utf-8" }) : Response.html(res[:html], status: 404)
+            return req.method == "HEAD" ? Response.new("", status: r.status, headers: r.headers) : r
           end
         end
 
@@ -438,7 +463,10 @@ module Lyn
         if (refusal = service_signature_refusal(req))
           return refusal
         end
-        if @project.config.csrf_verifier
+        signed = service_signed?(req) # (its signature is checked above)
+        if signed
+          # From another node of the app: no browser, so no CSRF token
+        elsif @project.config.csrf_verifier
           unless @project.config.csrf_verifier.call(req)
             return Response.json({ "ok" => false, "error" => "Invalid CSRF token" }, status: 419)
           end
@@ -453,7 +481,7 @@ module Lyn
 
         user = resolve_user(req)
         result = Lyn::Auth.with_user(user) do
-          @project.server_registry.dispatch(payload, request: req, user: user)
+          @project.server_registry.dispatch(payload, request: req, user: user, signed: signed)
         end
         Response.json(result, status: 200, headers: NO_STORE)
       end
@@ -462,6 +490,10 @@ module Lyn
 
       # Service-mesh calls (Lyn::Service.call): with config.service_secret, a signature that is present must be
       # valid and recent; with require_service_signature, it must be present too.
+      def service_signed?(req)
+        !@project.config.service_secret.to_s.empty? && !req.header("x-lyn-service-sig").to_s.empty?
+      end
+
       def service_signature_refusal(req)
         cfg = @project.config
         secret = cfg.service_secret.to_s
@@ -501,6 +533,25 @@ module Lyn
             Runtime::LiveHub.register_sse_queue(q)
             begin
               deadline = Time.now + 25
+              if (transport = Runtime::LiveHub.transport)
+                # Events from other processes arrive through the transport: look at it every poll interval, and at
+                # once when this process publishes one (its queue wakes up)
+                last = [since.to_i, *initial["events"].map { |e| e["id"] }].max
+                interval = transport.respond_to?(:poll_interval) && transport.poll_interval ? transport.poll_interval : 0.5
+                while Time.now < deadline
+                  woke = begin
+                    q.pop(timeout: interval)
+                  rescue ThreadError
+                    nil
+                  end
+                  break if q.closed? && woke.nil? && q.empty?
+                  fresh = Runtime::LiveHub.events_since(last, channels: allowed, user: user)["events"]
+                  fresh.each do |ev|
+                    last = ev["id"] if ev["id"] > last
+                    yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
+                  end
+                end
+              end
               while Time.now < deadline
                 begin
                   ev = q.pop(true)
@@ -544,6 +595,19 @@ module Lyn
         Response.json(data, status: 200, headers: { "etag" => "\"#{data['etag']}\"", "cache-control" => "private, no-cache" })
       end
 
+      # The middleware of a page: its layouts' (the outermost layout's first), then its own
+      def page_middleware(route)
+        [*route.layouts.flat_map { |l| Array(l.last.middleware) }, *Array(route.comp_def.middleware)]
+      end
+
+      # `middleware :name` above a page, its layouts or an endpoint, around it, with req.user already resolved
+      def with_route_middleware(names, req, &handler)
+        return handler.call(req) if Array(names).empty?
+        resolve_user(req)
+        res = Lyn::Middleware.run(names, req, &handler)
+        res.is_a?(Response) ? res : Response.json(res)
+      end
+
       def handle_endpoint(route, path_params, req)
         # A form on another site can post here with the visitor's cookies (CSRF): browsers say when it's cross-site
         unless %w[GET HEAD OPTIONS].include?(req.method)
@@ -572,7 +636,15 @@ module Lyn
                     if req.files.key?(p.name)
                       req.files[p.name]
                     elsif all_inputs.key?(p.name)
-                      coerce_endpoint_param(all_inputs[p.name], p.default_code)
+                      type = ParamTypes.type_of(p.default_code)
+                      v = ParamTypes.coerce(all_inputs[p.name], type)
+                      if v.equal?(ParamTypes::INVALID)
+                        return Response.json({ "ok" => false, "error" => "Invalid parameter '#{p.name}': expected #{ParamTypes.describe(type)}" },
+                                             status: 400)
+                      end
+                      v
+                    elsif ParamTypes.required_marker?(p.default_code)
+                      return Response.json({ "ok" => false, "error" => "Missing parameter '#{p.name}'" }, status: 400)
                     else
                       :__missing__
                     end
@@ -623,23 +695,6 @@ module Lyn
         nil
       end
 
-      def coerce_endpoint_param(val, default_code)
-        return val unless val.is_a?(String) && !default_code.to_s.strip.empty?
-        dc = default_code.to_s.strip
-        if dc == "true" || dc == "false"
-          low = val.strip.downcase
-          return false if %w[false 0 no off].include?(low) || low.empty?
-          return true if %w[true 1 yes on].include?(low)
-        elsif val.bytesize > Request::MAX_NUMBER_DIGITS
-          return val # no number is this long, and converting one takes time quadratic in its length
-        elsif dc.match?(/\A-?\d+\z/) && val.strip.match?(/\A-?\d+\z/)
-          return val.strip.to_i
-        elsif dc.match?(/\A-?\d+\.\d+\z/) && val.strip.match?(/\A-?\d+(?:\.\d+)?\z/)
-          return val.strip.to_f
-        end
-        val
-      end
-
       def handle_page(route, path_params, req)
         req.env["lyn.page"] = true # an error while rendering it answers an HTML page (see internal_error)
         user = resolve_user(req)
@@ -661,12 +716,18 @@ module Lyn
 
           cookie_csrf = req.cookies["_lyn_csrf"].to_s
           csrf = cookie_csrf.match?(/\A\h{32}\z/) ? cookie_csrf : SecureRandom.hex(16)
-          rendered = @project.render_page_route(
-            route,
-            params: path_params,
-            request_path: req.path,
-            csrf_token: csrf
-          )
+          begin
+            rendered = @project.render_page_route(
+              route,
+              params: path_params,
+              request_path: req.path,
+              csrf_token: csrf,
+              query: req.query
+            )
+          rescue RpcError => e
+            raise unless e.status == 400 && e.message.match?(/\A(Missing|Invalid) parameter '/)
+            return Response.html("<h1>400 Bad Request</h1><p>#{Runtime::RawHtml.escape(e.message)}</p>", status: 400)
+          end
           # Page.redirect already refused external URLs that weren't allowed
           return Response.redirect(rendered[:redirect], status: rendered[:status], allow_external: true) if rendered[:redirect]
 
@@ -676,6 +737,26 @@ module Lyn
           end
           Response.html(rendered[:html], status: rendered[:status], headers: headers)
         end
+      end
+
+      INLINE_TYPES = { "png" => "image/png", "jpg" => "image/jpeg", "jpeg" => "image/jpeg", "gif" => "image/gif",
+                       "webp" => "image/webp", "pdf" => "application/pdf" }.freeze
+
+      # A stored file behind a signed, unexpired link. Only images and PDFs are shown inline; anything else is a
+      # download, and nothing it contains can run as this site's page (sandbox, nosniff).
+      def serve_signed_file(req)
+        file = Lyn::Storage.resolve_signed(req.path, req.query)
+        return Response.text("Forbidden", status: 403) unless file
+        ext = File.extname(file).delete_prefix(".").downcase
+        type = INLINE_TYPES[ext]
+        headers = {
+          "content-type" => type || "application/octet-stream",
+          "x-content-type-options" => "nosniff",
+          "content-security-policy" => "sandbox; default-src 'none'",
+          "cache-control" => "private, max-age=60"
+        }
+        headers["content-disposition"] = %(attachment; filename="#{File.basename(file)}") unless type
+        Response.new(req.method == "HEAD" ? "" : File.binread(file), status: 200, headers: headers)
       end
 
       def try_static(path, head_only: false)

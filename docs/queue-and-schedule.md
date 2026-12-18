@@ -131,7 +131,7 @@ cat storage/queue/job_6716730a0b5c.json
 # {..."status":"completed","percent":100,"message":"Completed","attempts":1,...,"result":{"sent_to":"ada@example.com"}}
 ```
 
-Inside `.lynr` files, use the helper `dispatch_job(name, payload = {}, delay: 0, max_attempts: nil)`. Elsewhere
+Inside `.lynr` files, use the helper `dispatch_job(name, payload = {}, delay: 0, max_attempts: nil, unique_key: nil, priority: 0, owner: nil)`. Elsewhere
 (bootstrap, scheduled tasks, other jobs, Rails code) call `Lyn::Queue.dispatch(...)` with the same arguments.
 
 ```ruby
@@ -141,6 +141,24 @@ dispatch_job("send_reminder", { "user_id" => 7 }, delay: 3600)
 # Try only once, whatever the job's definition says
 dispatch_job("charge_card", { "order_id" => 42 }, max_attempts: 1)
 ```
+
+### Unique keys, priorities, owners and leases
+
+```ruby
+Lyn::Queue.define("rebuild_index", lease_seconds: 120) { |p, job| job.extend_lease; ... }
+
+Lyn::Queue.dispatch("rebuild_index", {}, unique_key: "index")    # again while queued/running: the same id
+Lyn::Queue.dispatch("send_receipt", { "order" => 7 }, priority: 10) # higher runs first
+id = Lyn::Queue.dispatch("export", {}, owner: Lyn::Auth.current_user["id"])
+
+Lyn::Live.channel("job:*", &Lyn::Queue.job_guard)  # only the job's owner may follow job:<id>
+Lyn::Queue.owner?(id, 7)                            # => true / false
+Lyn::Queue.retry(failed_id)                         # a failed job back in the queue
+```
+
+A job whose worker died stays `running` until its lease (default 300 s, renewed by `job.progress` and
+`job.extend_lease`) runs out; then another worker takes it. What a job returns is stored as JSON: a value that
+can't be is dropped, and `job.progress(...)` returns plain progress data.
 
 ### The life of a job
 
@@ -357,25 +375,32 @@ job:job_578e2bee7575  status "completed" 100% "Imported 3 of 3 contacts"
 job:job_578e2bee7575  status "completed" 100% "Imported 3 of 3 contacts"   result {"imported":3}
 ```
 
-**Important:** progress only reaches the browser when the job runs **in the same process as the web server**,
-because live events and the job list are kept in that process's memory. Start the server with the in-process
-worker described in the next section (`LYN_INLINE_WORKER=1 lynr serve .`). With a separate worker process the job
-still runs, but the page stays at "queued".
+### Progress from a separate worker
+
+```ruby
+# bootstrap.rb: the web server and `lynr queue:work` both load it
+Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+Lyn::Queue.use_database   # jobs in the _lyn_jobs table
+Lyn::Live.use_database    # live events in _lyn_live_events
+```
+
+With both in the database, a job run by `lynr queue:work` updates `job_progress(id)` and the live progress bar in
+the web process. `use_directory` also shares `job_progress(id)` across processes, but live events need
+`Lyn::Live.use_database`.
 
 ## Running the Worker
 
 A job only runs when a worker picks it up. There are two ways to run one. Several workers,
 of either kind, can share a queue folder on one machine: each job is taken by one of them only.
 
-| | Option A: in the web process | Option B: `lynr queue:work . --once` from cron |
+| | Option A: in the web process | Option B: `lynr queue:work` |
 | --- | --- | --- |
-| Live progress bars (`job.progress` + `live()`) | work | stay at "queued" |
-| `job_progress(id)` in pages | up to date | shows what the web process knew at dispatch |
-| When a job starts | within half a second | within a minute |
+| Live progress bars | work | work with `Lyn::Live.use_database` |
+| `job_progress(id)` in pages | up to date | up to date (`use_database` or `use_directory`) |
 | Slow jobs | share CPU with your pages | run apart from your pages |
-| Needs `use_directory` | recommended (survives restarts) | required (the folder is how jobs get to the worker) |
+| Needs | nothing (memory) | `use_database` or `use_directory`: how jobs get to the worker |
 
-### Option A: inside the web server process (needed for live progress)
+### Option A: inside the web server process
 
 Add a small thread to `bootstrap.rb`. It takes the next job every half second:
 
@@ -430,8 +455,7 @@ This keeps slow jobs away from the web process, which is good for email and othe
 limits:
 
 - A job waits up to a minute before it runs.
-- The web process doesn't see the worker's progress: live progress bars stay at "queued" and `job_progress(id)`
-  in the web process keeps showing the status it knew when it dispatched the job.
+- Live progress bars need `Lyn::Live.use_database` (see [Progress from a separate worker](#progress-from-a-separate-worker)).
 - If one run takes more than a minute, the next one starts while it is still busy and takes other jobs. To have one
   run at a time, on Linux, wrap the command in `flock -n /srv/myapp/tmp/queue.lock ...`.
 

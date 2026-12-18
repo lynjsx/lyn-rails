@@ -99,6 +99,8 @@ when it starts:
   page showing the ticker changes to 64000.
 - **Jobs & Queue**: queued, running, completed and failed job counts, the recent jobs with status and percent, and
   the failed ones (dead letters) with their errors. See [queue and schedule](queue-and-schedule.md).
+- **Database**: the tables of every connection, their rows (50 a page; passwords, tokens and secrets masked), and the
+  migrations, with a button that runs the pending ones.
 - **Profiler**: the latest HTTP and RPC requests with method, path, status and duration in ms, with a filter for
   errors (4xx/5xx). Studio's own requests and hot-reload polls are left out.
 - **Diagnostics**: the result of `lynr check` (with file, line and column) and, per `.lynr` file, the bytes of
@@ -232,7 +234,7 @@ changes `</section>` to `</div>` by mistake:
 ```text
 -> initialize
 <- {"capabilities":{"textDocumentSync":1,"documentSymbolProvider":true,"hoverProvider":true,
-    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.6.2"}}
+    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.7.0"}}
 -> textDocument/didOpen
 <- publishDiagnostics: []                                   (no errors)
 -> textDocument/documentSymbol
@@ -390,6 +392,9 @@ Body: {"ok":false,"error":"Validation failed","data":{"errors":{"text":["is requ
 | `Lyn::Testing::AppTester.new(app)` | Wraps an app you built, e.g. `Lyn::Http::App.from_config(dir, hot: true)` (Studio on, debug errors) or `Lyn.app` in Rails |
 | `get(path, headers: {})` | A GET request; put query strings in `path` |
 | `post_json(path, data = {}, headers: {})` | A POST with a JSON body |
+| `put_json` / `patch_json` / `delete_json` | The same with another method |
+| `live(*channels, since: 0)` / `assert_live(channel) { }` / `assert_no_live(channel) { }` | [Live events](#live-events-and-the-headless-browser) the acting user may see |
+| `browser(path)` | A [headless browser](#live-events-and-the-headless-browser) on the app |
 | `rpc(fn, args = [], headers: {})` | Calls a server function the way the browser does |
 | `post_multipart(path, fields: {}, files: {}, headers: {})` | A form upload; each file is `{ filename:, content_type:, content: }` |
 | `acting_as(user)` | Makes `user` the signed-in user for the following requests (guards, `auth`, live channels) |
@@ -403,6 +408,38 @@ return the response so you can chain them:
 | `assert_status(code)` / `assert_ok` | the status is `code` / 200 |
 | `assert_see(text)` / `assert_dont_see(text)` | the body contains / doesn't contain `text` |
 | `assert_json_path("a.b.0.c", value)` | the JSON value at that path equals `value` (numbers index arrays) |
+
+### Live events and the headless browser
+
+```ruby
+t = Lyn::Testing::AppTester.from_config(File.expand_path("..", __dir__)).acting_as({ "id" => 7 })
+
+t.assert_live("notes") { t.rpc("save_note", ["Buy milk"]).assert_ok } # published, and this user may hear it
+t.assert_no_live("orders:8") { t.rpc("pay_order", [8]) }              # someone else's channel
+t.live("notes", since: 12)                                            # => the events after cursor 12
+```
+
+```ruby
+browser = t.browser("/notes")                     # the page with Lyn's real runtime, in Node.js (no gem, no Chrome)
+browser.fill("input", "Buy milk").click("Add")    # the click runs the handler, its server calls reach your app
+browser.assert_see("Buy milk").assert_title("Notes (1)").assert_no_errors
+
+Lyn::Live.notify("notes")
+browser.live                                      # what the page's next live() poll would bring, now
+browser.all("ul.notes li").map(&:text)            # => ["Buy milk"]
+browser.close
+```
+
+```ruby
+browser.visit("/login").fill("input[name=\"email\"]", "ada@x.io").click("Sign in").assert_path("/dashboard")
+browser.select("#size", "Large").check("input[type=\"checkbox\"]").press("input", "Enter").drag("#card-1", "#done")
+browser.click(".row button", text: "Edit", index: 2)   # a selector and a text; click("Edit") is the text alone
+browser.find("#total").value                           # also .text .checked .disabled .attributes .html
+browser.back.wait(300)
+```
+
+It needs `node` on the PATH, keeps cookies between pages, and sends plain forms and links as a browser does. It has no
+layout or CSS, and selectors are tags, `#ids`, `.classes`, `[attributes]` and descendants.
 
 ### More test recipes
 

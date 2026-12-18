@@ -6,6 +6,7 @@ require "digest"
 require "net/http"
 require "uri"
 require "cgi"
+require "securerandom"
 
 module Lyn
   # Zero-dependency File Storage: LocalDisk + AWS S3 / Cloudflare R2 / MinIO SigV4 S3Disk.
@@ -52,6 +53,29 @@ module Lyn
 
       def url(key)
         "#{@public_prefix}/#{key.to_s.sub(%r{\A/+}, '')}"
+      end
+
+      # The disk's name in signed URLs (Storage.register sets it)
+      attr_accessor :name
+
+      # A link that serves the file for `expires` seconds, then answers 403: for files that aren't public.
+      # Served by the app at /_lyn/files/<disk>/<key>?expires=..&sig=.. (HMAC-SHA256 with the app secret).
+      def signed_url(key, expires: 3600, now: Time.now.to_i)
+        clean = key.to_s.sub(%r{\A/+}, "")
+        safe_path(clean)
+        until_t = now.to_i + expires.to_i
+        disk = (@name || "local").to_s
+        "#{Storage::FILES_PATH}/#{disk}/#{clean.split('/').map { |s| CGI.escape(s).gsub('+', '%20') }.join('/')}" \
+          "?expires=#{until_t}&sig=#{Storage.sign(disk, clean, until_t)}"
+      end
+      alias temporary_url signed_url
+
+      # The absolute path of a stored file (for serving), or nil
+      def path_of(key)
+        path = safe_path(key)
+        File.file?(path) ? path : nil
+      rescue ArgumentError
+        nil
       end
 
       private
@@ -169,13 +193,53 @@ module Lyn
       end
     end
 
+    FILES_PATH = "/_lyn/files"
+
     class << self
       def disks
         @disks ||= {}
       end
 
       def register(name, disk)
+        disk.name = name.to_s if disk.respond_to?(:name=)
         disks[name.to_sym] = disk
+      end
+
+      # Stores an upload (or bytes) under "<dir>/<random>.<ext>" and returns the key. An upload's extension comes
+      # from its content (Http::UploadedFile#safe_extension), never its file name.
+      def store(file, dir: "uploads", disk: :local, extension: nil)
+        target = disk.is_a?(Symbol) || disk.is_a?(String) ? self.disk(disk) : disk
+        return file.store(target, dir) if file.respond_to?(:store) && extension.nil?
+        ext = (extension || "bin").to_s.downcase.gsub(/[^a-z0-9]/, "")[0, 10]
+        key = "#{dir.to_s.chomp('/')}/#{SecureRandom.hex(16)}.#{ext.empty? ? 'bin' : ext}".delete_prefix("/")
+        target.put(key, file.respond_to?(:read) ? file.read : file.to_s)
+        key
+      end
+
+      # A link to a stored file that stops working after `expires` seconds (S3: a presigned URL)
+      def temporary_url(key, disk: :local, expires: 3600)
+        d = self.disk(disk)
+        d.respond_to?(:signed_url) ? d.signed_url(key, expires: expires) : d.url(key)
+      end
+
+      def sign(disk, key, until_t)
+        OpenSSL::HMAC.hexdigest("SHA256", Lyn::Auth.secret, "lyn-file\0#{disk}\0#{key}\0#{until_t}")
+      end
+
+      # The file a signed URL names, or nil (wrong signature, expired, unknown disk, missing file)
+      def resolve_signed(path, query, now: Time.now.to_i)
+        rest = path.delete_prefix("#{FILES_PATH}/")
+        disk_name, key = rest.split("/", 2)
+        return nil if disk_name.to_s.empty? || key.to_s.empty?
+        key = key.split("/").map { |s| URI.decode_www_form_component(s) }.join("/")
+        until_t = query["expires"].to_s
+        sig = query["sig"].to_s
+        return nil unless until_t.match?(/\A\d{1,12}\z/) && until_t.to_i >= now
+        return nil unless Lyn::Auth.secure_compare(sign(disk_name, key, until_t.to_i), sig)
+        disk = disks[disk_name.to_sym]
+        disk.respond_to?(:path_of) ? disk.path_of(key) : nil
+      rescue ArgumentError
+        nil
       end
 
       def disk(name = :local)

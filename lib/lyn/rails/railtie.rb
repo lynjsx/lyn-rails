@@ -20,6 +20,7 @@ module Lyn
               cfg.cache_dir = loaded.cache_dir
               cfg.navigation = loaded.navigation
               cfg.bootstrap = loaded.bootstrap
+              cfg.middleware = loaded.middleware
             else
               cfg.sources = %w[app/views/lyn app/components]
               cfg.pages_dir = "app/views/lyn/pages"

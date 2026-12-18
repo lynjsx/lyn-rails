@@ -226,7 +226,7 @@ class SecurityHardeningTest < Minitest::Test
     conn = Lyn::Db::Connection.new(driver: :sqlite_cli, path: ":memory:")
     assert_raises(Lyn::Db::Error) { conn.send(:interpolate, "SELECT ?", ["a\0b"]) }
     assert_raises(Lyn::Db::Error) { conn.send(:interpolate, "SELECT ?", [Float::NAN]) }
-    assert_equal "SELECT 'it''s'", conn.send(:interpolate, "SELECT ?", ["it's"])
+    assert_equal "SELECT CAST(X'69742773' AS TEXT)", conn.send(:interpolate, "SELECT ?", ["it's"])
   end
 
   # --- 3 / 4. auth abilities -----------------------------------------------------------------------------------

@@ -1,0 +1,21 @@
+PATH
+  remote: .
+  specs:
+    lyn-rails (0.7.0)
+
+GEM
+  remote: https://rubygems.org/
+  specs:
+
+PLATFORMS
+  arm64-darwin-25
+  ruby
+
+DEPENDENCIES
+  lyn-rails!
+
+CHECKSUMS
+  lyn-rails (0.7.0)
+
+BUNDLED WITH
+  4.0.20

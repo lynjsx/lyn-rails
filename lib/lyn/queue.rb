@@ -3,15 +3,24 @@
 require "json"
 require "securerandom"
 require "fileutils"
+require "openssl"
+require "monitor"
 require_relative "config"
 require_relative "runtime/live_hub"
 
 module Lyn
-  # Durable zero-dependency Job Queue with retries, dead-letter tracking,
+  # Durable zero-dependency Job Queue with retries, dead-letter tracking, unique keys, priorities, leases, owners,
   # and realtime UI progress streaming (`job.progress(pct, msg)` -> `live("job:#{id}", job_progress(id))`).
+  #
+  # Where jobs live:
+  #   Lyn::Queue.use_database          # a table on Lyn::Db (works across processes: web + `lynr queue:work`)
+  #   Lyn::Queue.use_directory("tmp/jobs") # one JSON file per job (across processes on one machine)
+  #   (neither)                        # this process's memory
   module Queue
+    DEFAULT_LEASE_SECONDS = 300
+
     class JobContext
-      attr_reader :id, :name, :payload, :attempts
+      attr_reader :id, :name, :payload, :attempts, :owner
 
       def initialize(queue, record)
         @queue = queue
@@ -19,36 +28,45 @@ module Lyn
         @name = record["name"]
         @payload = record["payload"]
         @attempts = record["attempts"]
+        @owner = record["owner"]
       end
 
+      # Reports progress (0-100) to the page following the job, and renews the job's lease. Returns the job's
+      # progress (what job_progress(id) answers), so a job that ends with it still has a plain result.
       def progress(percent, message = nil, extra = nil)
         pct = [[percent.to_i, 0].max, 100].min
         @queue.update_progress(@id, percent: pct, message: message, status: pct >= 100 ? "completed" : "running", extra: extra)
+        @queue.progress(@id)
+      end
+
+      # A job that runs longer than its lease without reporting progress calls this, or another worker takes it
+      def extend_lease
+        @queue.extend_lease(@id)
       end
     end
 
-    class Manager
-      def initialize(storage_dir: nil)
-        @storage_dir = storage_dir
-        FileUtils.mkdir_p(@storage_dir, mode: 0o700) if @storage_dir # job payloads: the owner's only
+    # What every store shares: handlers, running a job, retries, progress and owners. A store implements
+    # save(rec), load(id), records, claim_next(now) and find_unique(name, key).
+    class BaseManager
+      def initialize
         @handlers = {}
-        @jobs = {}
-        @order = []
-        @stamps = {}
-        @mutex = Mutex.new
-        sync_from_disk!
+        @mutex = Monitor.new
       end
 
-      def define(name, max_attempts: 3, &handler)
-        @handlers[name.to_s] = { handler: handler, max_attempts: max_attempts }
+      # lease_seconds: how long a worker holds a job before another may take it (a worker that died). Progress
+      # reports and JobContext#extend_lease renew it.
+      def define(name, max_attempts: 3, lease_seconds: DEFAULT_LEASE_SECONDS, &handler)
+        @handlers[name.to_s] = { handler: handler, max_attempts: max_attempts, lease_seconds: lease_seconds }
       end
 
-      def dispatch(name, payload = {}, delay: 0, max_attempts: nil)
+      # unique_key: while a job with this key is queued or running, dispatching again returns its id.
+      # priority: higher runs first. owner: the user the job belongs to (job_guard, owner?).
+      def dispatch(name, payload = {}, delay: 0, max_attempts: nil, unique_key: nil, priority: 0, owner: nil)
         spec = @handlers[name.to_s]
-        id = "job_#{SecureRandom.hex(6)}"
+        JSON.generate(payload) # a payload that can't be stored fails here, not in the worker
         now = Time.now.to_f
         rec = {
-          "id" => id,
+          "id" => "job_#{SecureRandom.hex(6)}",
           "name" => name.to_s,
           "payload" => payload,
           "status" => "queued",
@@ -56,37 +74,56 @@ module Lyn
           "message" => "Queued",
           "attempts" => 0,
           "max_attempts" => max_attempts || spec&.dig(:max_attempts) || 3,
+          "priority" => priority.to_i,
+          "unique_key" => unique_key.nil? || unique_key.to_s.empty? ? nil : unique_key.to_s,
+          "owner" => owner.nil? || owner.to_s.empty? ? nil : owner.to_s,
           "available_at" => now + delay.to_f,
+          "lease_until" => nil,
           "created_at" => now,
           "error" => nil,
           "result" => nil
         }
+        existing = nil
         @mutex.synchronize do
-          @jobs[id] = rec
-          @order << id
-          persist!(rec)
+          with_store_lock do
+            existing = rec["unique_key"] && find_unique(rec["name"], rec["unique_key"])
+            save(rec, new: true) unless existing
+          end
         end
+        return existing["id"] if existing
         publish_progress(rec)
-        id
+        rec["id"]
       end
 
       def update_progress(id, percent:, message: nil, status: nil, extra: nil)
         rec = nil
         @mutex.synchronize do
-          rec = @jobs[id.to_s]
+          rec = load(id.to_s)
           return nil unless rec
           rec["percent"] = percent
           rec["message"] = message if message
           rec["status"] = status if status
           rec["extra"] = extra if extra
-          persist!(rec)
+          rec["lease_until"] = Time.now.to_f + lease_for(rec) if rec["status"] == "running"
+          save(rec)
         end
         publish_progress(rec)
         rec
       end
 
+      def extend_lease(id)
+        @mutex.synchronize do
+          rec = load(id.to_s)
+          return false unless rec && rec["status"] == "running"
+          rec["lease_until"] = Time.now.to_f + lease_for(rec)
+          save(rec)
+          true
+        end
+      end
+
+      # The job's progress as the store has it now: also what a worker in another process wrote
       def progress(id)
-        rec = @mutex.synchronize { @jobs[id.to_s]&.dup }
+        rec = @mutex.synchronize { load(id.to_s) }
         return nil unless rec
         {
           "id" => rec["id"],
@@ -100,37 +137,71 @@ module Lyn
         }
       end
 
+      def owner_of(id)
+        @mutex.synchronize { load(id.to_s) }&.fetch("owner", nil)
+      end
+
+      # Whether user_id is the owner the job was dispatched with. A job without an owner belongs to nobody.
+      def owner?(id, user_id)
+        return false if user_id.nil? || user_id.to_s.empty?
+        owner = owner_of(id)
+        !owner.nil? && OpenSSL.fixed_length_secure_compare(OpenSSL::Digest::SHA256.digest(owner), OpenSSL::Digest::SHA256.digest(user_id.to_s))
+      end
+
+      # A guard for job progress channels that lets only the job's owner subscribe:
+      #   Lyn::Live.channel("job:*", &Lyn::Queue.job_guard)
+      # user_key: the field (or method) of the signed-in user holding the id compared with the owner.
+      def job_guard(user_key = "id")
+        manager = self
+        lambda do |user, channel = ""|
+          id = channel.to_s.delete_prefix("job:")
+          next false if user.nil? || id.empty?
+          uid = if user.is_a?(Hash)
+                  user[user_key.to_s] || user[user_key.to_sym]
+                elsif user.respond_to?(user_key)
+                  user.public_send(user_key)
+                end
+          manager.owner?(id, uid)
+        end
+      end
+
       def work_next(now: Time.now.to_f)
         rec = nil
+        expired = nil
         @mutex.synchronize do
-          with_dir_lock do
-            rec = next_due(now)
-            if rec.nil? && sync_from_disk!
-              rec = next_due(now)
-            end
+          with_store_lock do
+            rec = claim_next(now)
             return nil unless rec
-            rec["status"] = "running"
-            rec["attempts"] += 1
-            persist!(rec)
+            if rec["status"] == "running" && rec["attempts"] >= rec["max_attempts"]
+              # Its worker died (the lease ran out) on the last attempt
+              expired = rec
+            else
+              rec["status"] = "running"
+              rec["attempts"] += 1
+              rec["lease_until"] = now + lease_for(rec)
+              save(rec)
+            end
           end
         end
+        return fail_job(expired, "The worker running the job stopped before it finished (lease expired)") if expired
 
         publish_progress(rec)
-        spec = @handlers[rec["name"]]
-        unless spec
-          return fail_job(rec, "No job handler defined for '#{rec['name']}'")
-        end
+        spec = @handlers[rec["name"]] || Queue.builtins[rec["name"]]
+        return fail_job(rec, "No job handler defined for '#{rec['name']}'") unless spec
 
         begin
           ctx = JobContext.new(self, rec)
-          res = spec[:handler].call(rec["payload"], ctx)
+          res = json_safe(spec[:handler].call(rec["payload"], ctx))
           @mutex.synchronize do
+            # Progress reports went through the store: start from what it has now
+            rec = load(rec["id"]) || rec
             rec["status"] = "completed"
             rec["percent"] = 100
-            rec["message"] = "Completed" if rec["message"] == "Queued"
+            rec["message"] = "Completed" if [nil, "Queued"].include?(rec["message"])
             rec["result"] = res
             rec["error"] = nil
-            persist!(rec)
+            rec["lease_until"] = nil
+            save(rec)
           end
           publish_progress(rec)
           rec
@@ -148,30 +219,56 @@ module Lyn
       end
 
       def stats
-        @mutex.synchronize do
-          all = @jobs.values
-          {
-            "queued" => all.count { |j| j["status"] == "queued" },
-            "running" => all.count { |j| j["status"] == "running" },
-            "completed" => all.count { |j| j["status"] == "completed" },
-            "failed" => all.count { |j| j["status"] == "failed" },
-            "recent" => all.last(25).reverse
-          }
-        end
+        all = @mutex.synchronize { records }
+        {
+          "queued" => all.count { |j| j["status"] == "queued" },
+          "running" => all.count { |j| j["status"] == "running" },
+          "completed" => all.count { |j| j["status"] == "completed" },
+          "failed" => all.count { |j| j["status"] == "failed" },
+          "recent" => all.last(25).reverse
+        }
       end
 
       def failed_jobs
-        @mutex.synchronize { @jobs.values.select { |j| j["status"] == "failed" } }
+        @mutex.synchronize { records.select { |j| j["status"] == "failed" } }
+      end
+
+      # Puts a failed job back in the queue with fresh attempts. Returns its id, or nil when it isn't a failed job.
+      def retry(id)
+        rec = nil
+        @mutex.synchronize do
+          rec = load(id.to_s)
+          return nil unless rec && rec["status"] == "failed"
+          rec.merge!("status" => "queued", "attempts" => 0, "available_at" => Time.now.to_f, "message" => "Queued",
+                     "error" => nil, "lease_until" => nil)
+          save(rec)
+        end
+        publish_progress(rec)
+        rec["id"]
       end
 
       private
 
+      def lease_for(rec)
+        ((@handlers[rec["name"]] || Queue.builtins[rec["name"]])&.dig(:lease_seconds) || DEFAULT_LEASE_SECONDS).to_f
+      end
+
+      # What a job returns is stored with it as JSON: a value that isn't (an object, a record containing itself)
+      # is dropped rather than leave the job stuck as running
+      def json_safe(value)
+        JSON.parse(JSON.generate([value]))[0]
+      rescue StandardError, JSON::NestingError, SystemStackError
+        nil
+      end
+
       def fail_job(rec, err_msg)
         # The message goes to browsers that follow the job (progress, live events). In production what went wrong (paths,
-        # host names, SQL) stays on the server, in failed_jobs and the job's file
+        # host names, SQL) stays on the server, in failed_jobs and the job's record
         shown = Lyn::Config.production? ? "the job raised an error" : err_msg
         @mutex.synchronize do
+          rec = load(rec["id"]) || rec
           rec["error"] = err_msg
+          rec["lease_until"] = nil
           if rec["attempts"] < rec["max_attempts"]
             rec["status"] = "queued"
             rec["available_at"] = Time.now.to_f + (2**rec["attempts"])
@@ -180,7 +277,7 @@ module Lyn
             rec["status"] = "failed"
             rec["message"] = "Failed: #{shown}"
           end
-          persist!(rec)
+          save(rec)
         end
         publish_progress(rec)
         rec
@@ -191,6 +288,73 @@ module Lyn
         Runtime::LiveHub.notify("jobs", { id: rec["id"], name: rec["name"], status: rec["status"], percent: rec["percent"] })
       end
 
+      def with_store_lock
+        yield
+      end
+
+      # The next job to run: queued and due, or running with an expired lease (its worker died); the highest
+      # priority first, then the one due first.
+      def pick(candidates, now)
+        candidates.select { |j| claimable?(j, now) }
+                  .min_by { |j| [-j["priority"].to_i, j["available_at"].to_f, j["created_at"].to_f] }
+      end
+
+      def claimable?(job, now)
+        return false unless job
+        (job["status"] == "queued" && job["available_at"].to_f <= now) ||
+          (job["status"] == "running" && job["lease_until"] && job["lease_until"].to_f <= now)
+      end
+
+      def unfinished_with_key(candidates, name, key)
+        candidates.find { |j| j["name"] == name && j["unique_key"] == key && %w[queued running].include?(j["status"]) }
+      end
+    end
+
+    # In memory, or one JSON file per job in storage_dir (shared by the processes on one machine)
+    class Manager < BaseManager
+      def initialize(storage_dir: nil)
+        super()
+        @storage_dir = storage_dir
+        FileUtils.mkdir_p(@storage_dir, mode: 0o700) if @storage_dir # job payloads: the owner's only
+        @jobs = {}
+        @order = []
+        @stamps = {}
+        sync_from_disk!
+      end
+
+      private
+
+      def save(rec, new: false)
+        @jobs[rec["id"]] = rec
+        @order << rec["id"] if new
+        persist!(rec)
+      end
+
+      def load(id)
+        read_job!(id) if @storage_dir
+        @jobs[id]
+      end
+
+      def records
+        sync_from_disk!
+        @order.filter_map { |id| @jobs[id] }
+      end
+
+      def claim_next(now)
+        rec = pick(@order.map { |id| @jobs[id] }, now)
+        rec = pick(@order.map { |id| @jobs[id] }, now) if rec.nil? && sync_from_disk!
+        return nil unless rec
+        # As its file says now: another process may have taken it since
+        read_job!(rec["id"]) if @storage_dir
+        rec = @jobs[rec["id"]]
+        claimable?(rec, now) ? rec : nil
+      end
+
+      def find_unique(name, key)
+        sync_from_disk!
+        unfinished_with_key(@order.map { |id| @jobs[id] }, name, key)
+      end
+
       JOB_ID = /\Ajob_[0-9a-f]{12}\z/
 
       # Written next to it, then renamed: another process never reads half a job
@@ -198,8 +362,12 @@ module Lyn
         return unless @storage_dir
         path = File.join(@storage_dir, "#{rec['id']}.json")
         tmp = "#{path}.#{Process.pid}.tmp"
-        File.open(tmp, File::WRONLY | File::CREAT | File::TRUNC, 0o600) { |f| f.write(JSON.generate(rec)) }
-        File.rename(tmp, path)
+        begin
+          File.open(tmp, File::WRONLY | File::CREAT | File::TRUNC, 0o600) { |f| f.write(JSON.generate(rec)) }
+          File.rename(tmp, path)
+        ensure
+          File.unlink(tmp) if File.exist?(tmp)
+        end
         @stamps[rec["id"]] = stamp(path)
       end
 
@@ -211,26 +379,12 @@ module Lyn
       end
 
       # Taking a job is one step for all processes that share the folder: only one of them gets it
-      def with_dir_lock
+      def with_store_lock
         return yield unless @storage_dir
         File.open(File.join(@storage_dir, ".lock"), File::RDWR | File::CREAT, 0o600) do |f|
           f.flock(File::LOCK_EX)
           yield
         end
-      end
-
-      # The first job that is queued and due, as its file says now: another process may have taken it since
-      def next_due(now)
-        @order.each do |id|
-          next unless due?(@jobs[id], now)
-          read_job!(id) if @storage_dir
-          return @jobs[id] if due?(@jobs[id], now)
-        end
-        nil
-      end
-
-      def due?(job, now)
-        job && job["status"] == "queued" && job["available_at"] <= now
       end
 
       # Reads the jobs other processes added or changed. false when the folder is as it was at the last look
@@ -259,13 +413,118 @@ module Lyn
       end
     end
 
+    # Jobs in a table (_lyn_jobs) on a Lyn::Db connection: the web process and `lynr queue:work` share them, and
+    # job_progress(id) reads what the worker wrote. With Lyn::Live.use_database the live events reach the page too.
+    class DatabaseManager < BaseManager
+      TABLE = "_lyn_jobs"
+
+      def initialize(connection: :default)
+        super()
+        @connection = connection
+        @ensured = false
+      end
+
+      private
+
+      def conn
+        Lyn::Db.connection(@connection)
+      end
+
+      def ensure_table!
+        return if @ensured
+        conn.execute(<<~SQL)
+          CREATE TABLE IF NOT EXISTS #{TABLE} (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,
+            available_at REAL NOT NULL, lease_until REAL, unique_key TEXT, owner TEXT, created_at REAL NOT NULL,
+            claim TEXT, record TEXT NOT NULL
+          )
+        SQL
+        conn.execute("CREATE INDEX IF NOT EXISTS #{TABLE}_due ON #{TABLE} (status, priority, available_at)")
+        @ensured = true
+      end
+
+      def columns_of(rec)
+        {
+          "name" => rec["name"], "status" => rec["status"], "priority" => rec["priority"].to_i,
+          "available_at" => rec["available_at"].to_f, "lease_until" => rec["lease_until"],
+          "unique_key" => rec["unique_key"], "owner" => rec["owner"], "created_at" => rec["created_at"].to_f,
+          "record" => JSON.generate(rec)
+        }
+      end
+
+      def save(rec, new: false)
+        ensure_table!
+        if new
+          conn.table(TABLE).insert(columns_of(rec).merge("id" => rec["id"]))
+        else
+          conn.table(TABLE).where("id", rec["id"]).update(columns_of(rec))
+        end
+      end
+
+      def decode(row)
+        row && JSON.parse(row["record"].to_s)
+      rescue JSON::ParserError
+        nil
+      end
+
+      def load(id)
+        ensure_table!
+        decode(conn.table(TABLE).select("record").where("id", id).first)
+      end
+
+      def records
+        ensure_table!
+        conn.table(TABLE).select("record").order_by("created_at").get.filter_map { |r| decode(r) }
+      end
+
+      def find_unique(name, key)
+        ensure_table!
+        rows = conn.table(TABLE).select("record").where("name", name).where("unique_key", key)
+                   .where("status", "IN", %w[queued running]).get
+        rows.filter_map { |r| decode(r) }.first
+      end
+
+      # Claimed with a conditional UPDATE carrying a fresh token, then read back: of two workers that picked the
+      # same row, only the one whose token is there has it. Works on every driver (no affected-row count needed).
+      def claim_next(now)
+        ensure_table!
+        sql = "SELECT record FROM #{TABLE} WHERE (status = 'queued' AND available_at <= ?) OR " \
+              "(status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?) " \
+              "ORDER BY priority DESC, available_at ASC, created_at ASC LIMIT 1"
+        row = conn.query_one(sql.sub("SELECT record", "SELECT record, claim"), [now, now])
+        rec = decode(row)
+        return nil unless rec
+        token = SecureRandom.hex(8)
+        # Every claim writes a new token, so a second worker holding the same old row matches nothing
+        conn.execute("UPDATE #{TABLE} SET claim = ? WHERE id = ? AND COALESCE(claim, '') = ?",
+                     [token, rec["id"], row["claim"].to_s])
+        mine = conn.query_one("SELECT claim, record FROM #{TABLE} WHERE id = ?", [rec["id"]])
+        return nil unless mine && mine["claim"] == token
+        decode(mine)
+      end
+    end
+
     class << self
       def manager
         @manager ||= Manager.new
       end
 
+      # Jobs Lyn itself defines (queued mail): every manager runs them, without a define
+      def builtin(name, max_attempts: 3, lease_seconds: DEFAULT_LEASE_SECONDS, &handler)
+        builtins[name.to_s] = { handler: handler, max_attempts: max_attempts, lease_seconds: lease_seconds }
+      end
+
+      def builtins
+        @builtins ||= {}
+      end
+
       def use_directory(dir)
         @manager = Manager.new(storage_dir: dir)
+      end
+
+      # Jobs in the _lyn_jobs table of a Lyn::Db connection, shared by every process that connects to it
+      def use_database(connection: :default)
+        @manager = DatabaseManager.new(connection: connection)
       end
 
       def define(name, **opts, &block) = manager.define(name, **opts, &block)
@@ -275,6 +534,13 @@ module Lyn
       def work_all(**opts) = manager.work_all(**opts)
       def stats = manager.stats
       def failed_jobs = manager.failed_jobs
+      def retry(id) = manager.retry(id)
+      def owner_of(id) = manager.owner_of(id)
+      def owner?(id, user_id) = manager.owner?(id, user_id)
+      # Asks whichever store is in use when the guard runs (use_database may come after the channel is declared)
+      def job_guard(user_key = "id")
+        ->(user, channel = "") { manager.job_guard(user_key).call(user, channel) }
+      end
       def reset! = (@manager = Manager.new)
     end
   end

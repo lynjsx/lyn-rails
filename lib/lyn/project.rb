@@ -7,10 +7,12 @@ require_relative "config"
 require_relative "errors"
 require_relative "source_map"
 require_relative "compiler/file_compiler"
+require_relative "build"
 require_relative "runtime/component_context"
 require_relative "runtime/server_registry"
 require_relative "runtime/browser_runtime"
 require_relative "runtime/page"
+require_relative "http/param_types"
 require_relative "runtime/z_index"
 require_relative "runtime/context_store"
 
@@ -32,7 +34,8 @@ module Lyn
       new(Config.load_file(path))
     end
 
-    def initialize(config = Config.new)
+    # load: false leaves bootstrap.rb and the compiled code unread (lynr build)
+    def initialize(config = Config.new, load: true)
       @config = config.is_a?(Config) ? config : Config.load_file(config)
       @compiled_files = {}
       @modules = {}
@@ -48,8 +51,12 @@ module Lyn
       @server_registry.auth_resolver = @config.auth_resolver
       @bootstrap_loaded = false
       @mutex = Mutex.new
-      refresh!
+      @from_build = 0
+      refresh! if load
     end
+
+    # How many files the last start took from `lynr build`
+    attr_reader :from_build
 
     def version_token
       Digest::SHA1.hexdigest(@mtimes.sort.map { |k, v| "#{k}:#{v}" }.join("|"))[0, 12]
@@ -106,6 +113,8 @@ module Lyn
         new_mtimes = {}
         new_stats = {}
         replaced_const_names = []
+        built = @config.hot_reload || @compiled_files.any? ? {} : Build.read(@config)
+        @from_build = 0
 
         files.each do |file|
           stamp = file_stamp(file)
@@ -114,7 +123,12 @@ module Lyn
           new_stats[file] = stamp
           if force || @file_stats[file] != stamp || !@compiled_files.key?(file)
             old_cf = @compiled_files[file]
-            cf = Compiler::FileCompiler.compile_file(file)
+            digest, cf = built[file]
+            if digest && digest == Digest::SHA256.file(file).hexdigest
+              @from_build += 1
+            else
+              cf = Compiler::FileCompiler.compile_file(file)
+            end
             mod = load_compiled_module(cf)
             new_compiled[file] = cf
             new_modules[file] = mod
@@ -130,7 +144,10 @@ module Lyn
           replaced_const_names << old_cf.module_name if old_cf
         end
 
-        if (err = new_compiled.values.filter_map { |cf| misplaced_rate_limit(cf) }.first)
+        if (err = new_compiled.values.filter_map { |cf| misplaced_guard(cf) }.first)
+          raise err
+        end
+        if (err = same_name_error(new_compiled.values))
           raise err
         end
 
@@ -145,17 +162,35 @@ module Lyn
     end
 
     def check!
+      compile_all.first
+    end
+
+    # Compiles every file and writes the build that a production start reads. Returns [errors, files]; nothing is
+    # written when there are errors.
+    def build!
+      errors, compiled = compile_all
+      Build.write(@config, compiled) if errors.empty?
+      [errors, compiled]
+    end
+
+    # [errors, compiled files]
+    def compile_all
       errors = []
+      compiled = []
       discover_files.each do |file|
         begin
-          err = misplaced_rate_limit(Compiler::FileCompiler.compile_file(file))
+          compiled << Compiler::FileCompiler.compile_file(file)
+          err = misplaced_guard(compiled.last)
           errors << err if err
         rescue CompileError => e
           errors << e
         end
       end
-      errors
+      err = same_name_error(compiled)
+      errors << err if err
+      [errors, compiled]
     end
+    private :compile_all
 
     def write_cache!
       cache_dir = @config.cache_path
@@ -190,14 +225,14 @@ module Lyn
     end
 
     # Renders a full component/page with request lifecycle & script assembly.
-    def render_page_route(route, params: {}, request_path: "/", csrf_token: nil)
-      Runtime::Page.reset!(path: request_path)
+    def render_page_route(route, params: {}, request_path: "/", csrf_token: nil, query: {})
+      Runtime::Page.reset!(path: request_path, query: query)
       Runtime::Page.fallback_title(DEFAULT_TITLE)
       Runtime::ZIndex.reset!
       Runtime::ContextStore.reset!
       Runtime::ComponentContext.reset!(resolver: method(:resolve_component))
 
-      kwargs = build_route_kwargs(route.comp_def, params)
+      kwargs = build_route_kwargs(route.comp_def, params, query)
       content = if kwargs.empty?
                   route.mod.public_send(route.comp_def.name)
                 else
@@ -240,10 +275,18 @@ module Lyn
       @page_routes.each do |r|
         if (m = r.regex.match(clean))
           params = decode_route_params(r.param_names, m)
-          return [r, params] if params
+          return [r, params] if params && typed_path_params_fit?(r.comp_def, params)
         end
       end
       nil
+    end
+
+    # Whether each path parameter is of its parameter's type (/users/abc is no match for id: Integer)
+    def typed_path_params_fit?(comp_def, params)
+      comp_def.params.all? do |p|
+        type = Http::ParamTypes.type_of(p.default_code)
+        !params.key?(p.name) || type.nil? || !Http::ParamTypes.coerce(params[p.name], type).equal?(Http::ParamTypes::INVALID)
+      end
     end
 
     def match_endpoint(method, path)
@@ -374,6 +417,7 @@ module Lyn
           if fn.called_from_handlers
             @server_registry.register(fn.name, mod, fn)
           end
+          @server_registry.register_service(fn.name, mod, fn) if fn.service
           if fn.route
             regex, pnames = compile_route_pattern(fn.route.path)
             @endpoint_routes << EndpointRoute.new(
@@ -432,18 +476,43 @@ module Lyn
       @endpoint_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
     end
 
-    # rate_limit counts requests, so it is for pages, endpoints and server functions. Above a component that is only
-    # part of a page it did nothing: a CompileError that says so, or nil.
-    def misplaced_rate_limit(compiled)
+    # The browser names a server function by its name alone, whatever file it is in. Of two with one name, the file read
+    # last took the calls of both, with its guards (or without any): a CompileError that names the two places, or nil.
+    def same_name_error(compiled_files)
+      seen = {}
+      compiled_files.sort_by(&:file).each do |cf|
+        cf.functions.each do |fn|
+          next unless fn.called_from_handlers || fn.service
+          other_file, other_fn = seen[fn.name]
+          if other_file && other_file != cf.file
+            return CompileError.new("#{fn.name}() is also a server function in #{other_file}:#{other_fn.line}. The browser " \
+                                    "and the other nodes call server functions by name, so one would answer for the other, with its own " \
+                                    "guards: give one of them another name", file: cf.file, line: fn.line, col: fn.col)
+          end
+          seen[fn.name] = [cf.file, fn]
+        end
+      end
+      nil
+    end
+
+    # rate_limit and middleware run around a request, so they are for pages, endpoints and server functions (middleware
+    # also for layouts). Above a component that is only part of a page they did nothing: a CompileError that says so,
+    # or nil.
+    def misplaced_guard(compiled)
       dir = @config.pages_path
       in_pages = dir && compiled.file.start_with?(dir + File::SEPARATOR)
-      comp = compiled.components.find do |c|
-        next false if c.rate_limit.nil? || c.route
-        %w[Layout NotFound].include?(c.name) || !in_pages || derive_page_pattern(compiled.file, dir, c).nil?
+      compiled.components.each do |c|
+        guard = if c.rate_limit then "rate_limit"
+                elsif !Array(c.middleware).empty? then "middleware"
+                end
+        next if guard.nil? || c.route
+        frame = in_pages && %w[Layout NotFound].include?(c.name)
+        next if frame && guard == "middleware"
+        next if !frame && in_pages && derive_page_pattern(compiled.file, dir, c)
+        return CompileError.new("#{guard} above #{c.name} does nothing, as #{c.name} is not a page: put it above the page, " \
+                                "endpoint or server function", file: compiled.file, line: c.line, col: c.col)
       end
-      return nil unless comp
-      CompileError.new("rate_limit above #{comp.name} does nothing, as #{comp.name} is not a page: put it above the page, " \
-                       "endpoint or server function", file: compiled.file, line: comp.line, col: comp.col)
+      nil
     end
 
     def collect_layouts_for(file, pages_dir, layouts_by_dir)
@@ -467,7 +536,10 @@ module Lyn
       segs.pop if segs.last == "index"
       base = "/" + segs.join("/")
       comp.params.each do |p|
-        next if p.name == "children" || p.kind == :rest || p.kind == :keyrest || p.kind == :opt || p.kind == :keyopt
+        next if p.name == "children" || p.kind == :rest || p.kind == :keyrest || p.kind == :opt
+        # An optional keyword comes from the query string, unless its default is a type (id: Integer): then it is
+        # a typed path segment
+        next if p.kind == :keyopt && !Http::ParamTypes.required_marker?(p.default_code)
         base = base == "/" ? "/:#{p.name}" : "#{base}/:#{p.name}"
       end
       base
@@ -494,11 +566,32 @@ module Lyn
       p
     end
 
-    def build_route_kwargs(comp_def, params)
+    # Path parameters first, then the query string for the page's other keyword parameters (?tab=), each
+    # converted to its parameter's type (Http::ParamTypes). Raises RpcError 400 for a query value of the wrong type
+    # or a missing required one.
+    def build_route_kwargs(comp_def, params, query = {})
       kwargs = {}
       comp_def.params.each do |p|
-        next unless params.key?(p.name)
-        kwargs[p.name.to_sym] = params[p.name]
+        next unless %i[keyreq keyopt].include?(p.kind) && p.name != "children"
+        type = Http::ParamTypes.type_of(p.default_code)
+        raw = if params.key?(p.name)
+                params[p.name]
+              elsif query.key?(p.name) && !query[p.name].is_a?(Array) && !query[p.name].is_a?(Hash)
+                query[p.name]
+              else
+                :__missing__
+              end
+        if raw == :__missing__
+          if p.kind == :keyreq || Http::ParamTypes.required_marker?(p.default_code)
+            raise RpcError.new("Missing parameter '#{p.name}'", 400)
+          end
+          next
+        end
+        val = Http::ParamTypes.coerce(raw, type)
+        if val.equal?(Http::ParamTypes::INVALID)
+          raise RpcError.new("Invalid parameter '#{p.name}': expected #{Http::ParamTypes.describe(type)}", 400)
+        end
+        kwargs[p.name.to_sym] = val
       end
       kwargs
     end

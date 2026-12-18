@@ -134,8 +134,8 @@ module Lyn
       def emit_function(fn)
         node = fn.prism_node
         sig = format_params(fn.params)
-        body_code = node.body ? replace_jsx_in_ruby(slice_node(node.body), nil) : "nil"
-        body_line = node.body ? node.body.location.start_line : node.location.start_line
+        source, body_line = function_body(node)
+        body_code = source ? replace_jsx_in_ruby(source, nil) : "nil"
         [
           "  #{line_mark(node.location.start_line, fixed: true)}",
           "  def self.#{fn.name}(#{sig})",
@@ -145,6 +145,17 @@ module Lyn
           "  end",
           ""
         ].join("\n")
+      end
+
+      # [source, first line] of a method's body. With a rescue or ensure of its own (def ... rescue ... end) Prism's
+      # body node spans the whole def, so its clauses are put in a begin ... end here.
+      def function_body(node)
+        body = node.body
+        return [nil, node.location.start_line] unless body
+        return [slice_node(body), body.location.start_line] unless body.is_a?(Prism::BeginNode) && body.begin_keyword_loc.nil?
+        first = body.statements || body.rescue_clause || body.ensure_clause
+        from = first.location.start_offset
+        ["begin; #{@ruby_src.byteslice(from, body.end_keyword_loc.start_offset - from).rstrip}\nend", first.location.start_line]
       end
 
       def emit_component(comp)

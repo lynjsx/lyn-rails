@@ -13,15 +13,16 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | Command | Description |
 | --- | --- |
 | `lynr new <dir>` | Scaffold a ready-to-run `.lynr` project |
-| `lynr serve [target] [--host 127.0.0.1] [--port 8080] [--no-hot] [--split=<role>]` | Start the zero-dependency pure-Ruby dev server with hot reload & Lyn Studio. `--no-hot` turns off hot reload, Studio and debug error details; `--split` (alias `--only`) sets a service role, see [microservices](microservices.md) |
+| `lynr serve [target] [--host 127.0.0.1] [--port 8080] [--no-hot] [--split=<role>]` | Start the zero-dependency pure-Ruby dev server with hot reload & Lyn Studio. `--no-hot` turns off hot reload, Studio and debug error details; `--split` starts the app's services too, see [microservices](microservices.md) |
 | `lynr check [target] [--format=text\|json\|github]` | Static-check every `.lynr` file with exact `file:line:col` diagnostics (CI-ready). Exits with 1 when there are errors |
 | `lynr list [target] [--json]` | List all pages, JSON/multipart endpoints, components, and server RPC functions |
 | `lynr compile <file.lynr>` | Inspect the compiled Ruby SSR code, client JS, modules, and tree-shaken `rb` helpers |
-| `lynr cache [target]` / `lynr clear [target]` | Precompile `.lyn-cache` for production or clear it |
+| `lynr build [target]`, then `lynr serve [target] --prod` | Compile every file, and start from that in production |
+| `lynr make:crud <Model>`, `lynr ui:add <Component>` | A working page for a table; a UI kit component. See [the CLI guide](cli.md#lynr-makecrud-and-the-ui-kit) |
 | `lynr queue:work [target] [--once]` | Run background jobs: all due ones then exit (`--once`), or loop. See [queue and schedule](queue-and-schedule.md#running-the-worker) |
 | `lynr schedule:run [target]` | Run the scheduled tasks due this minute (call it from cron every minute) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print the `lyn-rails` and Ruby versions, e.g. `lyn-rails 0.6.2 (Ruby 4.0.7)` |
+| `lynr version` | Print the `lyn-rails` and Ruby versions, e.g. `lyn-rails 0.7.0 (Ruby 4.0.7)` |
 
 `lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `bootstrap.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.

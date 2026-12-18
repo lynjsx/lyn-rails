@@ -1,6 +1,6 @@
 # Lyn Rails (`.lynr`)
 
-> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.6.2`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
+> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.7.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
 
 Write server-rendered HTML, reactive browser islands, HTML5 Drag-and-Drop, realtime `live()` subscriptions, durable job queues with live progress, SQLite/ActiveRecord queries, S3/R2 uploads, and component HTML emails **directly in modern Ruby 3.3+ / 4.0+** — compiled natively with Ruby's built-in **Prism** parser, with **0 external gem dependencies** and **0 bytes of JS** on static pages.
 
@@ -38,7 +38,7 @@ end
 | --- | --- | --- |
 | **UI & Islands** | `Compiler` + `BrowserRuntime` | Built-in Prism AST, 0 B JS when static, zero `async`/`await`, tree-shaken `__pe.rb`, HTML5 DnD, reactive `Page.*`, `z_index` |
 | **Config & `.env`** | `Lyn::Env` | Zero-dep `.env` loader (`Env.load`, `Env.get`, `Env.int`, `Env.bool`, `Env.require!`) |
-| **Database & ORM** | `Lyn::Db` | Lazy `Db.register`, opt-in WAL SQLite3 + ActiveRecord/PG/MySQL adapters, fluent `Query`, `Model` with `live_channel`, `Migrator` |
+| **Database & ORM** | `Lyn::Db` | Lazy `Db.register`, opt-in WAL SQLite3 + ActiveRecord/PG/MySQL adapters, fluent `Query` (joins, aggregates, upsert), `Model` with relations, soft deletes and `live_channel`, schema builder and migrations, `lynr make:crud` |
 | **Cache & Redis** | `Lyn::Cache` | `MemoryStore`, `FileStore`, and pure-Ruby TCP RESP2 `RedisStore` (`remember`, `increment`, TTL) |
 | **Durable Queue** | `Lyn::Queue` | Retries + exponential backoff, dead-letter jobs, live `job.progress(pct, msg)` progress bars (see [queue-and-schedule.md](docs/queue-and-schedule.md)) |
 | **Cron Scheduler** | `Lyn::Schedule` | 5-field cron matcher (`every_minute`, `hourly`, `daily_at`, `weekly`, `lynr schedule:run`) |
@@ -46,8 +46,8 @@ end
 | **Mailer** | `Lyn::Mail` | HTML emails rendered from components, `ArrayDriver`, `LogDriver`, pure-Ruby `SmtpDriver` (local relays/Mailpit; see [mail.md](docs/mail.md)) |
 | **Auth & RBAC** | `Lyn::Auth`, `Lyn::Permissions` | PBKDF2-HMAC-SHA256 passwords, HMAC-SHA256 signed sessions, CSRF, OAuth 2.0 PKCE, Granular RBAC Permission Objects (`<div permission="key">`, `permission(...)`, `isAllowed`/`is_allowed`, Roles & User Groups), middleware |
 | **Admin Console** | `Lyn::Admin`, `Lyn::AdminPanel` | Built-in `/_lyn/admin` console (dev + production): 9 typed renderers, CSV Import/Export, Login + Localhost Quick Admin Picker, SVG-only icons, fixed 9-guide Docs dock, Access Control tab (see [admin.md](docs/admin.md)) |
-| **Realtime & Mesh** | `LiveHub`, `Events`, `Service` | Multiplexed ETag 304 + SSE `live()`, Domain Events, HMAC-signed microservice RPCs & `--split` |
-| **DX & Rails** | `HMR`, `Studio`, `Lsp`, `AppTester`, `Railtie` | State-preserving HMR (SSE push + poll fallback, instant CSS hot-swap, live error overlay), unified Lyn Studio (`/_lyn/studio`, with `Admin ↗` link to `/_lyn/admin`), LSP 3.17, `AppTester`, Rails `<%= lyn(...) %>` + `LiveModel` |
+| **Realtime & Mesh** | `LiveHub`, `Events`, `Service` | Multiplexed ETag 304 + SSE `live()`, Domain Events, `service "billing"` above a function and `lynr serve --split` for HMAC-signed microservices |
+| **DX & Rails** | `HMR`, `Studio`, `Lsp`, `AppTester`, `Railtie` | State-preserving HMR (SSE push + poll fallback, instant CSS hot-swap, live error overlay), unified Lyn Studio (`/_lyn/studio`, with `Admin ↗` link to `/_lyn/admin`), LSP 3.17, `AppTester` with a headless browser, `lynr build` for production, Rails `<%= lyn(...) %>` + `LiveModel` |
 
 ## Documentation
 

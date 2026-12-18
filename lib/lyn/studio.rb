@@ -99,6 +99,12 @@ module Lyn
       when ["POST", "/api/profiler/clear"]
         @profiler.clear!
         Http::Response.json({ "ok" => true })
+      when ["GET", "/api/database"]
+        Http::Response.json(database_payload)
+      when ["GET", "/api/database/table"]
+        table_response(req.query["connection"].to_s, req.query["table"].to_s, req.query["page"].to_i)
+      when ["POST", "/api/database/migrate"]
+        migrate_response
       when ["GET", "/api/queue"]
         Http::Response.json(defined?(Lyn::Queue) ? Lyn::Queue.stats : { "queued" => 0, "running" => 0, "completed" => 0, "failed" => 0, "recent" => [] })
       else
@@ -217,6 +223,61 @@ module Lyn
       }
     end
 
+    ROWS_PER_PAGE = 50
+    MAX_CELL = 300
+    SECRET_COLUMN_RE = /passw|secret|token|api_?key|salt|otp/i
+
+    def database_payload
+      dir = @project.config.migrations_path
+      {
+        "connections" => Db.connection_names.map do |name|
+          conn = Db.connection(name)
+          tables = conn.tables.map { |t| { "name" => t, "rows" => conn.table(t).count, "columns" => conn.columns(t) } }
+          { "name" => name.to_s, "dialect" => conn.dialect.to_s, "tables" => tables }
+        rescue StandardError => e
+          { "name" => name.to_s, "error" => e.message, "tables" => [] }
+        end,
+        # (a folder is only there in an app that uses Lyn's migrations: the list makes their table)
+        "migrations" => if Db.connected? && Dir.exist?(dir)
+                          Db::Migrator.new.status(dir).map { |name, at, batch| { "name" => name, "ranAt" => at, "batch" => batch } }
+                        else
+                          []
+                        end
+      }
+    rescue StandardError, ScriptError => e
+      { "connections" => [], "migrations" => [], "error" => e.message }
+    end
+
+    # One page of a table's rows, as text: secrets masked, long values cut
+    def table_response(connection, table, page)
+      name = Db.connection_names.find { |n| n.to_s == connection }
+      conn = Db.connection(name) if name
+      return Http::Response.json({ "ok" => false, "error" => "No such table" }, status: 404) unless conn&.tables&.include?(table)
+      columns = conn.columns(table)
+      page = [page, 1].max
+      query = conn.table(table)
+      query = query.order_by("id", :desc) if columns.include?("id")
+      rows = query.limit(ROWS_PER_PAGE).offset((page - 1) * ROWS_PER_PAGE).get
+      cells = rows.map { |row| columns.map { |c| studio_cell(c, row[c]) } }
+      Http::Response.json({ "ok" => true, "columns" => columns, "rows" => cells, "page" => page,
+                            "pages" => [(conn.table(table).count + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE, 1].max })
+    end
+
+    def studio_cell(column, value)
+      return nil if value.nil?
+      return "••••••••" if SECRET_COLUMN_RE.match?(column)
+      text = value.to_s.dup.force_encoding(Encoding::UTF_8)
+      return "(#{text.bytesize} bytes)" unless text.valid_encoding?
+      text.length > MAX_CELL ? "#{text[0, MAX_CELL]}…" : text
+    end
+
+    def migrate_response
+      return Http::Response.json({ "ok" => false, "error" => "No database is connected" }, status: 400) unless Db.connected?
+      Http::Response.json({ "ok" => true, "ran" => Db::Migrator.new.run_dir(@project.config.migrations_path) })
+    rescue StandardError, ScriptError => e
+      Http::Response.json({ "ok" => false, "error" => e.message }, status: 422)
+    end
+
     def rel_path(file)
       root = @project.config.root.chomp(File::SEPARATOR) + File::SEPARATOR
       file.to_s.start_with?(root) ? file.to_s.delete_prefix(root) : file.to_s
@@ -307,6 +368,7 @@ module Lyn
             <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
             <button class="top-nav" data-tab="live">Live Hub</button>
             <button class="top-nav" data-tab="queue">Jobs &amp; Queue</button>
+            <button class="top-nav" data-tab="database">Database</button>
             <button class="top-nav" data-tab="profiler">Profiler</button>
             <button class="top-nav" data-tab="diagnostics">Diagnostics</button>
           </nav>
@@ -386,6 +448,7 @@ module Lyn
           if (tab === 'routes') return renderRoutes(sub || 'pages');
           if (tab === 'live') return renderLive(sub || 'channels');
           if (tab === 'queue') return renderQueue(sub || 'all');
+          if (tab === 'database') return renderDatabase(sub);
           if (tab === 'profiler') return renderProfiler(sub || 'all');
           if (tab === 'diagnostics') return renderDiagnostics(sub || 'check');
         }
@@ -613,6 +676,68 @@ module Lyn
               </table>
             </div>
           `);
+        }
+
+        // --- 3b. DATABASE ---
+        // sub: null (tables and migrations), or { connection, table, page }
+        async function renderDatabase(sub) {
+          activeSub = sub;
+          const d = await api('database');
+          const all = d.connections.flatMap(c => c.tables.map(t => ({ ...t, connection: c.name })));
+          const pending = d.migrations.filter(m => !m.ranAt);
+          setSidebar(`
+            <div class="side-group">Database</div>
+            <button class="nav ${sub ? '' : 'active'}" data-db="-1"><span>Tables &amp; Migrations</span><span class="nav-count">${pending.length ? pending.length + ' pending' : all.length}</span></button>
+            ${d.connections.map(c => `<div class="side-group">${esc(c.name)} (${esc(c.dialect || 'not available')})</div>` +
+              all.map((t, i) => t.connection !== c.name ? '' : `<button class="nav ${sub && sub.table === t.name && sub.connection === c.name ? 'active' : ''}" data-db="${i}"><span>${esc(t.name)}</span><span class="nav-count">${t.rows}</span></button>`).join('')).join('')}
+          `);
+          document.querySelectorAll('[data-db]').forEach(b => {
+            const t = all[Number(b.dataset.db)];
+            b.onclick = () => renderDatabase(t ? { connection: t.connection, table: t.name, page: 1 } : null);
+          });
+          if (sub) {
+            const r = await api(`database/table?connection=${encodeURIComponent(sub.connection)}&table=${encodeURIComponent(sub.table)}&page=${sub.page}`);
+            if (!r.ok) return setMain(`<h1>${esc(sub.table)}</h1><p class="muted">${esc(r.error)}</p>`);
+            setMain(`
+              <h1>${esc(sub.table)}</h1>
+              <div class="card" style="overflow-x:auto">
+                <div class="card-head"><span>Page ${r.page} of ${r.pages}</span>
+                  <span><button class="btn sec" id="db-prev" ${r.page <= 1 ? 'disabled' : ''}>Previous</button> <button class="btn sec" id="db-next" ${r.page >= r.pages ? 'disabled' : ''}>Next</button></span></div>
+                <table>
+                  <thead><tr>${r.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
+                  <tbody>${r.rows.map(row => `<tr>${row.map(v => `<td>${v === null ? '<span class="muted">null</span>' : esc(v)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${r.columns.length}" class="muted">No rows.</td></tr>`}</tbody>
+                </table>
+              </div>
+            `);
+            document.getElementById('db-prev').onclick = () => renderDatabase({ ...sub, page: r.page - 1 });
+            document.getElementById('db-next').onclick = () => renderDatabase({ ...sub, page: r.page + 1 });
+            return;
+          }
+          setMain(`
+            <h1>Database ${pending.length ? `<button class="btn" id="db-migrate">Run ${pending.length} pending</button>` : ''}</h1>
+            <p class="muted" id="db-note">${esc(d.error || '')}</p>
+            <div class="card">
+              <div class="card-head"><span>Tables</span><span>${all.length}</span></div>
+              <table>
+                <thead><tr><th>Table</th><th>Connection</th><th>Rows</th><th>Columns</th></tr></thead>
+                <tbody>${all.map(t => `<tr><td><code>${esc(t.name)}</code></td><td>${esc(t.connection)}</td><td>${t.rows}</td><td><code>${t.columns.map(esc).join(', ')}</code></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No tables: connect a database in bootstrap.rb with Lyn::Db.connect.</td></tr>'}</tbody>
+              </table>
+              ${d.connections.filter(c => c.error).map(c => `<p class="muted">${esc(c.name)}: ${esc(c.error)}</p>`).join('')}
+            </div>
+            <div class="card">
+              <div class="card-head"><span>Migrations</span><span>${d.migrations.length}</span></div>
+              <table>
+                <thead><tr><th>Migration</th><th>Status</th><th>Batch</th><th>Ran at</th></tr></thead>
+                <tbody>${d.migrations.map(m => `<tr><td><code>${esc(m.name)}</code></td><td><span class="badge ${m.ranAt ? 'b-get' : 'b-warn'}">${m.ranAt ? 'ran' : 'pending'}</span></td><td>${m.batch ?? ''}</td><td>${esc(m.ranAt || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No migrations: lynr make:migration create_posts</td></tr>'}</tbody>
+              </table>
+            </div>
+          `);
+          const run = document.getElementById('db-migrate');
+          if (run) run.onclick = async () => {
+            const r = await api('database/migrate', { method: 'POST', body: '{}' });
+            await renderDatabase(null);
+            document.getElementById('db-note').textContent = r.ok ? `Ran ${r.ran.join(', ')}` : r.error;
+          };
         }
 
         // --- 4. PROFILER ---

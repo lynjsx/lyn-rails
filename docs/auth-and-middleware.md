@@ -8,7 +8,7 @@ library (`OpenSSL`, no gems):
 - the `auth`, `permission` and `rate_limit` guards for pages, server functions, components and endpoints,
 - Granular RBAC Permission Objects, Roles, and User Groups (`Lyn::Permissions`),
 - protection against cross-site requests (CSRF),
-- helpers for "Sign in with Google / GitHub" (OAuth 2.0 with PKCE).
+- "Sign in with GitHub / Google / Discord / Microsoft / any OpenID provider" (`Lyn::Auth::OAuth`, with PKCE).
 
 This guide builds a real sign-up / login / logout flow step by step, then protects pages, server functions and
 endpoints with it. If you haven't written an endpoint yet, read [endpoints](endpoints.md) first: login and logout
@@ -19,7 +19,7 @@ Contents:
 - [Words you will meet](#words-you-will-meet)
 - [How the pieces fit together](#how-the-pieces-fit-together)
 - [Step 1: Set the app secret](#step-1-set-the-app-secret)
-- [Step 2: Turn on sessions (`server.rb`)](#step-2-turn-on-sessions-serverrb)
+- [Step 2: Sessions are on](#step-2-sessions-are-on)
 - [Password Hashing (PBKDF2-HMAC-SHA256)](#password-hashing-pbkdf2-hmac-sha256)
 - [Signed Stateless Session Cookies](#signed-stateless-session-cookies)
 - [Use case: sign up, log in, log out](#use-case-sign-up-log-in-log-out)
@@ -110,41 +110,18 @@ everybody out, because old cookies no longer match the signature.
 
 ---
 
-## Step 2: Turn on sessions (`server.rb`)
-
-The session middleware reads the cookie on every request and fills `req.user`. `lynr serve` has no option for
-middleware, so start the app from a small file of your own:
+## Step 2: Sessions are on
 
 ```ruby
-# server.rb — starts the app with sessions turned on
-require "lyn_rails"
-
-# 1. Read lyn.json, then change settings BEFORE the project is built
-config = Lyn::Config.load_file(__dir__)
-config.hot_reload = !Lyn::Auth.production? # reload .lynr files on change, except in production
-config.login_path = "/login"               # signed-out visitors of `auth` pages go here
-
-# 2. Build the app (this also runs bootstrap.rb)
-app = Lyn::Http::App.new(Lyn::Project.new(config))
-
-# 3. Read the signed "lyn_session" cookie on every request and put its data in req.user
-app.use(Lyn::Auth.session_middleware(cookie_name: "lyn_session"))
-
-# 4. Listen for requests
-Lyn::Http::DevServer.new(app, host: "127.0.0.1", port: Integer(ENV.fetch("PORT", "8080"))).start
+user = Lyn::Auth.attempt(email: params["email"], password: params["password"]) # signs in, or nil
+Lyn::Auth.login(user, remember: 7 * 24 * 3600)  # signs in a user you checked yourself
+Lyn::Auth.logout                                 # clears and revokes the cookie
+Lyn::Auth.session_cookie_name = "myapp_session"  # default "lyn_session"
 ```
 
-Run it with `ruby server.rb` (or `bundle exec ruby server.rb` when your app has a Gemfile). It prints the same
-`Listening on http://127.0.0.1:8080` line as `lynr serve`.
-
-Settings such as `config.rpc_guard` and `config.auth_resolver` are read on every request, so they apply even when
-set after `Lyn::Project.new`. Setting everything first is still the clearest.
-
-`cookie_name:` defaults to `"lyn_session"`. A cookie with a bad signature, a broken format or a past expiry time
-is ignored, and the request simply has no user.
-
-**Inside Rails** you don't need this file: `Lyn::Rails::Middleware` picks up Devise / Warden's `current_user`
-automatically (unless you set `config.auth_resolver` yourself). See [Rails integration](rails-integration.md).
+Inside a request, `login` and `logout` add a signed `HttpOnly; SameSite=Lax` cookie to the response, and every
+request reads it back into `req.user` / `Lyn::Auth.current_user` (loaded fresh from the users table when there is
+one). `lynr serve` needs no middleware; inside Rails, Devise/Warden's `current_user` still comes first.
 
 ---
 
@@ -220,7 +197,7 @@ and fast, but it has two consequences you must design around:
    (`Lyn::Cache.use(Lyn::Cache::FileStore.new(...))` or `RedisStore`). Keep `ttl` reasonable (hours to days, not
    months). To sign out *everyone*, change the secret.
 2. **The payload can go stale.** If you make a user an admin, their current cookie still says `"member"` until they
-   log in again. See [Keep `req.user` fresh](#keep-requser-fresh-load-the-user-on-every-request) for the fix.
+   log in again. The built-in session doesn't have this problem: see [Keep `req.user` fresh](#keep-requser-fresh).
 
 > **Every token has a purpose.** `encode_session` / `decode_session` make and read tokens for the purpose
 > `"session"`, which is all the session middleware accepts. For other signed values use
@@ -229,19 +206,28 @@ and fast, but it has two consequences you must design around:
 > session cookie, and a session token is refused as a reset link. Tokens made before v0.3 carry no purpose and are
 > no longer accepted, so users sign in again once after upgrading.
 
+### API tokens: type, audience, leeway
+
+```ruby
+token = Lyn::Auth.issue_token(user, type: "access", ttl: 3600)  # Authorization: Bearer <token> signs it in
+Lyn::Auth.sign_token({ "sub" => 7 }, purpose: "invite", audience: "mobile", ttl: 600)
+Lyn::Auth.verify_token(t, purpose: "invite", audience: "mobile", leeway: 30) # 30 s of clock skew allowed
+```
+
+A token made for an audience is refused without it or with another one; a `refresh` token is not an `access` token.
+
 ---
 
 ## Use case: sign up, log in, log out
 
 A complete flow: a sign-up form, a login form, a logout button, a session cookie, and a JSON endpoint that
-returns the signed-in user. It builds on the `server.rb` from [step 2](#step-2-turn-on-sessions-serverrb).
+returns the signed-in user, with the built-in session of [step 2](#step-2-sessions-are-on).
 
 ### The users table
 
 ```ruby
 # bootstrap.rb — runs once when the app starts
 Lyn::Env.load(File.join(__dir__, ".env"))
-require_relative "lib/app_session"
 
 Lyn::Db.register do
   Lyn::Db.connect(File.join(__dir__, "storage/app.sqlite3"))
@@ -261,45 +247,14 @@ Lyn::Db::Migrator.new.run([
 
 Remember to add `"bootstrap": "bootstrap.rb"` to `lyn.json` (see [the database guide](database.md)).
 
-### A helper for the session cookie
-
-Signing in and out happens in more than one `.lynr` file (the login form here, "Sign in with GitHub" later).
-A method defined in one `.lynr` file can't be called from another, so shared helpers go in a plain Ruby file
-that `bootstrap.rb` requires:
+### No helper needed
 
 ```ruby
-# lib/app_session.rb — sign-in helpers shared by every .lynr file
-module AppSession
-  COOKIE = "lyn_session"
-  TTL = 7 * 24 * 60 * 60 # one week, in seconds
-
-  # Redirects to `to` and stores a signed session token in a cookie
-  def self.sign_in(req, user, to: "/dashboard")
-    token = Lyn::Auth.encode_session({ "id" => user["id"], "role" => user["role"] }, ttl: TTL)
-    Lyn::Http::Response.redirect(to, headers: { "set-cookie" => cookie(req, token, TTL) })
-  end
-
-  # Redirects to `to` and deletes the session cookie
-  def self.sign_out(req, to: "/")
-    Lyn::Http::Response.redirect(to, headers: { "set-cookie" => cookie(req, "", 0) })
-  end
-
-  def self.cookie(req, value, max_age)
-    secure = req.https? ? "; Secure" : ""
-    "#{COOKIE}=#{value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=#{max_age}#{secure}"
-  end
-end
+Lyn::Auth.configure(table_name: "users", password_column: "password_hash") # the defaults
 ```
 
-What each cookie attribute does:
-
-| Attribute | Why |
-| --- | --- |
-| `Path=/` | The browser sends the cookie with every request to your site. |
-| `HttpOnly` | JavaScript can't read the cookie, so an injected script can't steal the session. |
-| `SameSite=Lax` | The browser doesn't send the cookie with `POST`s started by other sites (a second layer against CSRF), but still sends it when someone follows a link to your site. |
-| `Max-Age=604800` | The browser forgets the cookie after a week. `Max-Age=0` deletes it now (logout). |
-| `Secure` | Only sent over HTTPS. Added when the request came over HTTPS (`req.https?`), so it also works on `http://127.0.0.1` in development. |
+`attempt` looks the account up by every key but `password`, verifies with a dummy hash when there is no account
+(same timing), upgrades an old hash, and returns the user without its password column.
 
 ### The endpoints
 
@@ -327,15 +282,14 @@ def signup(req)
   end
 
   id = Db.table("users").insert(email: email, password_hash: Lyn::Auth.hash_password(clean["password"]))
-  AppSession.sign_in(req, Db.table("users").where("id", id).first)
+  Lyn::Auth.login(Db.table("users").where("id", id).first)
+  Lyn::Http::Response.redirect("/dashboard")
 end
 
 rate_limit max: 5, per: 60
 route "/login", methods: ["POST"]
 def login(req)
-  email = req.params["email"].to_s.strip.downcase
-  user = Db.table("users").where("email", email).first
-  if user.nil? || !Lyn::Auth.verify_password(req.params["password"].to_s, user["password_hash"])
+  unless Lyn::Auth.attempt(email: req.params["email"].to_s.strip.downcase, password: req.params["password"].to_s)
     return form_error("Wrong email or password.", back: "/login", status: 401)
   end
 
@@ -343,12 +297,13 @@ def login(req)
   # Only accept a path on this site ("/dashboard"), never "//evil.example" or "https://evil.example".
   target = req.query["next"].to_s
   target = "/dashboard" unless target.match?(%r{\A/(?![/\\])})
-  AppSession.sign_in(req, user, to: target)
+  Lyn::Http::Response.redirect(target)
 end
 
 route "/logout", methods: ["POST"]
-def logout(req)
-  AppSession.sign_out(req)
+def logout
+  Lyn::Auth.logout
+  Lyn::Http::Response.redirect("/")
 end
 
 auth
@@ -675,28 +630,10 @@ HTML from the server already says "Hello Ada, one more step." The `auth` lines m
 visitor who isn't signed in has no `current_user`: for them, keep the data in a signed cookie of your own
 (`Lyn::Auth.sign_token(data, purpose: "wizard")`) that an endpoint reads with `req.cookies`.
 
-### Keep `req.user` fresh: load the user on every request
+### Keep `req.user` fresh
 
-Add a second middleware **after** the session middleware. It swaps the cookie's data for the current database
-row:
-
-```ruby
-# server.rb (add after app.use(Lyn::Auth.session_middleware(...)))
-app.use do |req, next_fn|
-  if req.user
-    # nil when the user was deleted: the request then counts as signed out
-    req.user = Lyn::Db.table("users").select("id", "email", "role").where("id", req.user["id"]).first
-  end
-  next_fn.call(req)
-end
-```
-
-Now a role change applies on the next request, and a deleted user's old cookie stops working (`/api/me` answers
-401). The cost is one database query per request that carries a session cookie.
-
-`config.auth_resolver` (a lambda, `->(req) { user }`) works too. When it is set, its answer is final: `nil` means
-signed out, even if a middleware put a user on `req.user` from a still-valid cookie. So a resolver that loads the
-user from the database signs out a deleted user at once. Rails sets it to Warden's user.
+The built-in session keeps only the user's id when there is a users table and loads the row on every request: a
+role change applies at once, and a deleted user's cookie stops working.
 
 ### Rules for writing guards
 
@@ -1012,155 +949,45 @@ as below.
 
 ### Use case: "Sign in with GitHub"
 
-1. On GitHub, open **Settings > Developer settings > OAuth Apps > New OAuth App**. Set the
-   **Authorization callback URL** to `http://127.0.0.1:8080/auth/github/callback` for development.
-2. Put the client id and a generated client secret in `.env`:
-
-   ```bash
-   # .env
-   GITHUB_CLIENT_ID=Ov23li...
-   GITHUB_CLIENT_SECRET=...
-   APP_URL=http://127.0.0.1:8080
-   ```
-
-3. Give users a `github_id` column (accounts made through GitHub have no password):
-
-   ```ruby
-   # bootstrap.rb — add to the list passed to Lyn::Db::Migrator.new.run([...])
-   ["002_add_github_id_to_users", "ALTER TABLE users ADD COLUMN github_id INTEGER;"]
-   ```
-
-4. Add the two endpoints:
+```ruby
+# bootstrap.rb
+Lyn::Auth::OAuth.provider(:github, client_id: ENV["GITHUB_CLIENT_ID"], client_secret: ENV["GITHUB_CLIENT_SECRET"],
+                                   redirect_uri: "#{ENV['APP_URL']}/auth/github/callback")
+# also :google, :discord, :microsoft, or any OpenID Connect provider:
+# Lyn::Auth::OAuth.provider(:acme, client_id:, client_secret:, redirect_uri:,
+#                           authorize_url: "...", token_url: "...", user_url: "https://acme/userinfo")
+```
 
 ```ruby
-# ui/api/github_auth.lynr — "Sign in with GitHub" (OAuth 2.0 with PKCE)
-require "net/http"
-require "json"
-
-def github_redirect_uri
-  Lyn::Env.get("APP_URL", "http://127.0.0.1:8080") + "/auth/github/callback"
+# ui/api/github_auth.lynr
+route "/auth/github", method: "GET"
+def github_start
+  Lyn::Auth::OAuth.redirect(:github) # 302 to GitHub + a signed state/PKCE cookie
 end
 
-# Step 1. The "Sign in with GitHub" link points here. We send the browser on to GitHub.
-route "/auth/github", methods: ["GET"]
-def github_start(req)
-  state = Lyn::Auth.generate_csrf_token # random value; proves the callback belongs to this browser
-  pkce = Lyn::Auth.pkce_pair            # { verifier:, challenge:, method: "S256" }
-
-  url = Lyn::Auth.oauth_authorize_url(
-    endpoint: "https://github.com/login/oauth/authorize",
-    client_id: Lyn::Env.require!("GITHUB_CLIENT_ID"),
-    redirect_uri: github_redirect_uri,
-    scope: "read:user",
-    state: state,
-    code_challenge: pkce[:challenge]
-  )
-
-  # Remember state and verifier for step 2, for 10 minutes, in a cookie only the server reads
-  secure = req.https? ? "; Secure" : ""
-  cookie = "github_oauth=#{state}.#{pkce[:verifier]}; Path=/auth/github; HttpOnly; SameSite=Lax; Max-Age=600#{secure}"
-  Lyn::Http::Response.redirect(url, headers: { "set-cookie" => cookie }, allow_external: true)
-end
-
-# Step 2. GitHub sends the browser back here with ?code=...&state=...
-route "/auth/github/callback", methods: ["GET"]
-def github_callback(req, code = nil, state = nil)
-  saved_state, verifier = req.cookies["github_oauth"].to_s.split(".", 2)
-  if code.nil? || verifier.nil? || !Lyn::Auth.verify_csrf(saved_state, state)
-    return Lyn::Http::Response.html('<p>That sign-in link expired. <a href="/auth/github">Try again</a></p>', status: 400)
-  end
-
-  access_token = github_access_token(code, verifier)
-  if access_token.nil?
-    return Lyn::Http::Response.html('<p>GitHub refused the sign-in. <a href="/auth/github">Try again</a></p>', status: 400)
-  end
-
-  profile = github_get("/user", access_token) # {"id" => 583231, "login" => "octocat", ...}
-  user = Db.table("users").where("github_id", profile["id"]).first
-  if user.nil?
-    id = Db.table("users").insert(
-      email: "#{profile['id']}+#{profile['login']}@users.noreply.github.com",
-      password_hash: "", # no password: this account can only sign in with GitHub
-      github_id: profile["id"]
-    )
-    user = Db.table("users").where("id", id).first
-  end
-
-  AppSession.sign_in(req, user)
-end
-
-# Trades the one-time code (plus the PKCE verifier) for an access token
-def github_access_token(code, verifier)
-  res = Net::HTTP.post(
-    URI("https://github.com/login/oauth/access_token"),
-    URI.encode_www_form(
-      client_id: Lyn::Env.require!("GITHUB_CLIENT_ID"),
-      client_secret: Lyn::Env.require!("GITHUB_CLIENT_SECRET"),
-      code: code,
-      redirect_uri: github_redirect_uri,
-      code_verifier: verifier
-    ),
-    { "Accept" => "application/json" }
-  )
-  # Success: {"access_token": "gho_...", "token_type": "bearer", ...}  Failure: {"error": "bad_verification_code", ...}
-  JSON.parse(res.body)["access_token"]
-end
-
-# Calls the GitHub API as the signed-in GitHub user
-def github_get(path, access_token)
-  uri = URI("https://api.github.com#{path}")
-  get = Net::HTTP::Get.new(uri)
-  get["Authorization"] = "Bearer #{access_token}"
-  get["Accept"] = "application/vnd.github+json"
-  get["User-Agent"] = "my-lyn-app"
-  res = Net::HTTP.start(uri.host, uri.port, use_ssl: true) { |http| http.request(get) }
-  JSON.parse(res.body)
+route "/auth/github/callback", method: "GET"
+def github_callback(req)
+  profile = Lyn::Auth::OAuth.callback(:github, req) # {"provider", "id", "email", "name", "avatar", "raw", "access_token"}
+  user = Db.table("users").where("github_id", profile["id"]).first ||
+         Db.table("users").where("id", Db.table("users").insert(github_id: profile["id"], email: profile["email"])).first
+  Lyn::Auth.login(user)
+  Lyn::Http::Response.redirect("/dashboard", headers: { "set-cookie" => Lyn::Auth::OAuth.clear_state_cookie })
+rescue Lyn::Auth::OAuth::Error
+  Lyn::Http::Response.html('<p>That sign-in expired. <a href="/auth/github">Try again</a></p>', status: 400)
 end
 ```
 
-5. Link to it from your login page: `<a href="/auth/github">Sign in with GitHub</a>`.
-
-What you see when you start the flow:
-
-```bash
-$ curl -i http://127.0.0.1:8080/auth/github
-HTTP/1.1 302 Found
-location: https://github.com/login/oauth/authorize?response_type=code&client_id=Ov23li...&redirect_uri=http%3A%2F%2F127.0.0.1%3A8080%2Fauth%2Fgithub%2Fcallback&scope=read%3Auser&state=MFmL7h2IPj7UXm4B4ZDqWf7HYtcFnmSc&code_challenge=Bl10JIzELJBGdHCFGg2YxSgkm1EqL-pMxLFS-600_Xw&code_challenge_method=S256
-set-cookie: github_oauth=MFmL7h2IPj7UXm4B4ZDqWf7HYtcFnmSc.zQKI3sCDhuA46Win-FARgStiTBb83dZp59B0qTngwzU; Path=/auth/github; HttpOnly; SameSite=Lax; Max-Age=600
-
-# A callback whose state doesn't match the cookie (forged, or from another browser)
-$ curl -i "http://127.0.0.1:8080/auth/github/callback?code=abc&state=wrong" -H "Cookie: github_oauth=good.verifier"
-HTTP/1.1 400 Bad Request
-content-type: text/html; charset=utf-8
-
-<p>That sign-in link expired. <a href="/auth/github">Try again</a></p>
-```
-
-Design notes:
-
-- **Why a plain cookie for state and verifier, not `encode_session`?** Anything signed with `encode_session` is
-  accepted as a session cookie (see [the warning above](#signed-stateless-session-cookies)). The values only need
-  to come back from the same browser, and `HttpOnly` keeps scripts from reading them.
-- **`SameSite=Lax`, not `Strict`.** GitHub sends the user back with a top-level navigation from github.com. Lax
-  cookies are sent on such navigations; Strict cookies are not, and the callback would always fail.
-- **`Path=/auth/github`** keeps the cookie off every other request. It expires by itself after 10 minutes. (A
-  response can set only one cookie, and the callback uses that one for the session cookie.)
-- **New accounts are matched by `github_id`, not by email.** Linking a GitHub login to an existing account just
-  because the emails match would let anyone who controls that email on GitHub take over the account.
-- **Errors:** if GitHub is down or the code expired, `github_access_token` returns `nil` and the user sees a
-  "try again" page. `JSON.parse` raises if GitHub answers with something that isn't JSON, which becomes a 500.
-
-**Other providers** follow the same steps with different URLs. For Google, the authorize endpoint is
-`https://accounts.google.com/o/oauth2/v2/auth`, the token endpoint is `https://oauth2.googleapis.com/token`, and
-`scope: "openid email profile"` gets the user's email. Check your provider's documentation for the token
-endpoint, the profile endpoint, and whether it requires PKCE.
+`callback` checks the state against the signed cookie, exchanges the code with the PKCE verifier and fetches the
+profile (GitHub's primary verified email when the profile hides it); anything off raises `OAuth::Error`. Match
+accounts by the provider's id, not by email.
 
 ---
 
 ## Middleware for auth
 
 Middleware (see [endpoints](endpoints.md#middleware-pipeline-appuse) for the basics) is where request-wide auth
-logic belongs:
+logic belongs. To protect one page, folder, endpoint or function, use
+[`middleware :name`](endpoints.md#named-middleware).
 
 - `Lyn::Auth.session_middleware(cookie_name: "lyn_session")` reads the session cookie and sets `req.user`
   ([step 2](#step-2-turn-on-sessions-serverrb)).
@@ -1247,12 +1074,11 @@ and `referrer-policy: strict-origin-when-cross-origin`; set a header to `nil` in
 - **Committing `.env`.** Anyone with the repository can then sign admin cookies.
 - **Protecting the page but not the server function.** Each server function needs its own `auth`; anyone can call
   `/_lyn/rpc` without opening the page.
-- **Expecting `auth` to work under `lynr serve` without a session middleware.** With no middleware, nobody is ever
-  signed in, so every `auth` answers 401. Start the app from a `server.rb` as in [step 2](#step-2-turn-on-sessions-serverrb).
+- **Writing your own session cookie.** `Lyn::Auth.login`/`attempt` already set one that every request reads.
 - **Signing other tokens with `encode_session`.** They become valid session cookies. Use a separate HMAC key.
 - **Putting private data in the session.** It is signed, not encrypted: anyone holding the cookie can read it.
-- **Expecting logout to end a stolen session.** It only clears the cookie in that browser. Keep `ttl` short; change
-  the secret to sign everyone out.
+- **Expecting logout to end every session.** `Lyn::Auth.logout` revokes the cookie it was called with (in
+  `Lyn::Cache`: use a shared store with several processes); change the secret to sign everyone out.
 - **Getting 403 "Cross-site request refused" from your own front-end** on another origin or port
   (`localhost:5173` calling `localhost:8080`). Add that origin to `config.allowed_origins`.
 - **Getting 403 "Missing X-Lyn-Rpc header" or 415 when calling `/_lyn/rpc` yourself.** Send

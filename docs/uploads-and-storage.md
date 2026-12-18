@@ -269,6 +269,19 @@ A key containing `..`, or one that would end up outside `root`, raises `Argument
 can't read or overwrite your app's own files. `Lyn::Storage.disk(:missing)` raises
 `KeyError: Storage disk :missing not registered`.
 
+### Private files: signed links
+
+```ruby
+# bootstrap.rb: a root outside public/, so nothing is served without a signature
+Lyn::Storage.register(:local, Lyn::Storage::LocalDisk.new(root: File.expand_path("storage/files", __dir__)))
+
+key = Lyn::Storage.store(file, dir: "invoices")         # "invoices/3f9c...e1.pdf" (extension from the bytes)
+url = Lyn::Storage.temporary_url(key, expires: 300)     # "/_lyn/files/local/invoices/3f9c...e1.pdf?expires=...&sig=..."
+```
+
+The app serves `/_lyn/files/...` only with a valid, unexpired HMAC signature (403 otherwise); images and PDFs show
+inline, anything else downloads, sandboxed. On an `S3Disk`, `temporary_url` is a presigned S3 URL.
+
 ## Use case: avatar upload with type and size checks
 
 The `users` table from the [database guide](database.md#schema-migrations-lyndbmigrator) has an

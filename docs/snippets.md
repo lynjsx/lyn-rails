@@ -616,9 +616,8 @@ the `active` class, and the address bar changes to `/tasks-filter?priority=high`
 - Name block variables something other than `s`, `p` or `e` (here: `level`). Inside event handlers those three
   names are used by the generated browser code, and a block variable with one of those names is not seen by the
   handler.
-- Lyn page components do not receive the query string, so opening `/tasks-filter?priority=high` directly still
-  starts with "all". The shallow URL is useful for bookmarks and sharing when your page reads the filter from the
-  path instead (for example `route "/tasks/:priority"`).
+- To start from the URL when `/tasks-filter?priority=high` is opened directly, give the page a keyword with a
+  default (`def TasksFilter(priority: "all")`) and use it as the state's first value.
 
 ---
 
@@ -724,10 +723,9 @@ How it works:
 - Job ids are random, but anyone who knows one can read that job's progress. Do not put private data in progress
   messages, or check the user in `import_status`.
 
-**Where jobs run.** The thread in `bootstrap.rb` runs jobs inside the web server process, which is what makes the
-live progress work: `live()` announcements only reach browsers connected to the same process. `lynr queue:work`
-runs jobs in a separate process instead; see [CLI Commands](cli.md#lynr-queuework) and
-[Queue & Schedule](queue-and-schedule.md) for its limits.
+**Where jobs run.** The thread in `bootstrap.rb` runs jobs inside the web server process. To run them with
+`lynr queue:work` instead and keep the live bar, add `Lyn::Queue.use_database` and `Lyn::Live.use_database`
+([Queue & Schedule](queue-and-schedule.md#progress-from-a-separate-worker)).
 
 ---
 
@@ -922,8 +920,8 @@ The layers are `base: 0`, `dropdown: 1000`, `sticky: 1100`, `overlay: 1200`, `mo
 
 **The page never updates from `live()`**
 : Open the channel in `bootstrap.rb` (`Lyn::Live.channel("name")`), check that `lyn.json` has
-  `"bootstrap": "bootstrap.rb"`, and make sure the code calling `live_notify` runs in the same process as the web
-  server.
+  `"bootstrap": "bootstrap.rb"`, and either call `live_notify` in the web server's process or add
+  `Lyn::Live.use_database` so other processes reach it.
 
 ## Next Steps
 

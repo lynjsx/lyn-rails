@@ -1,0 +1,209 @@
+# frozen_string_literal: true
+
+require "minitest/autorun"
+require "tmpdir"
+require "fileutils"
+require "json"
+require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn/cli"
+
+# `lynr make:crud`: the page it writes, opened and used in the headless browser.
+class AlignCrudTest < Minitest::Test
+  def setup
+    @dir = Dir.mktmpdir("lyn-crud")
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    Lyn::Db.reset!
+  end
+
+  def teardown
+    @browser&.close
+    Lyn::Db.reset!
+    Lyn::Queue.reset!
+    Lyn::Live.reset!
+    Lyn::Auth.secret = nil
+    FileUtils.rm_rf(@dir)
+  end
+
+  def cli(*args)
+    code = nil
+    out, err = capture_io { code = Lyn::Cli.run(args) }
+    [code, out, err]
+  end
+
+  def tester(dir)
+    t = Lyn::Testing::AppTester.from_config(dir)
+    t.app.project.config.error_logger = nil
+    t
+  end
+
+  def test_the_generated_page_works_behind_the_saas_presets_sign_in
+    app = File.join(@dir, "shop")
+    assert_equal 0, cli("new", app, "--preset=saas")[0]
+    assert_equal 0, cli("migrate", app)[0]
+    code, out, err = cli("make:crud", "BlogPost", app, "--fields=title:string,price:float:nullable,status:enum(open|in progress),body:text:nullable,done:boolean,stock:integer,contact:email:nullable")
+    assert_equal 0, code, err
+    assert_includes out, "open /blog-posts"
+    assert_equal 0, cli("check", app)[0]
+    assert_match(/ran .*create_blog_posts/, cli("migrate:status", app)[1])
+
+    t = tester(app)
+    assert_equal 401, t.get("/blog-posts").status
+    %w[list_blog_posts save_blog_post delete_blog_post].each { |fn| assert_equal 401, t.rpc(fn, fn == "save_blog_post" ? [0, {}] : []).status, fn }
+
+    @browser = b = t.browser("/auth/signup")
+    b.fill("input[name=\"email\"]", "ada@x.io").fill("input[name=\"password\"]", "longenough1").click("Sign up").assert_path("/dashboard")
+    b.visit("/blog-posts").assert_see("Nothing here yet.").assert_title("Blog posts")
+
+    b.click("New blog post").click("Save")
+    b.assert_see("Title is required").assert_see("Stock is required")
+    b.fill("input[name=\"title\"]", "<b>First</b>").fill("input[name=\"stock\"]", "7").fill("input[name=\"price\"]", "2.5")
+     .select("select[name=\"status\"]", "in progress").check("input[name=\"done\"]").fill("textarea", "Long text").click("Save")
+    b.assert_see("<b>First</b>").assert_see("1 in all").assert_dont_see("Cancel")
+    row = Lyn::Db.table("blog_posts").first
+    assert_equal ["<b>First</b>", 2.5, "in progress", "Long text", 1, 7, nil],
+                 row.values_at("title", "price", "status", "body", "done", "stock", "contact")
+
+    b.click("Edit").assert_see("Edit blog post #1")
+    assert_equal "<b>First</b>", b.find("input[name=\"title\"]").value
+    b.fill("input[name=\"contact\"]", "nonsense").click("Save").assert_see("Contact must be a valid email")
+    b.fill("input[name=\"contact\"]", "bo@x.io").uncheck("input[name=\"done\"]").click("Save")
+    assert_equal ["bo@x.io", 0], Lyn::Db.table("blog_posts").first.values_at("contact", "done")
+
+    20.times { |i| Lyn::Db.table("blog_posts").insert("title" => format("Post %02d", i), "status" => "open", "stock" => i) }
+    b.visit("/blog-posts").assert_see("21 in all, page 1 of 2").click("Next").assert_see("page 2 of 2").assert_see("<b>First</b>")
+    b.click("Title").assert_see("page 1 of 2").click("Title")
+    assert_equal "Post 19", b.find("tbody td").text
+    b.fill("input[type=\"search\"]", "first").assert_see("1 in all").click("Delete").assert_see("Really delete?").click("Really delete?")
+    b.assert_see("Nothing here yet.").assert_no_errors
+    assert_equal 20, Lyn::Db.table("blog_posts").count
+  end
+
+  def database_app(config = "")
+    File.write(File.join(@dir, "lyn.json"), JSON.generate("sources" => ["ui"], "pages" => "ui/pages", "bootstrap" => "boot#{object_id}.rb"))
+    FileUtils.mkdir_p(File.join(@dir, "ui/pages"))
+    File.write(File.join(@dir, "boot#{object_id}.rb"), "Lyn::Db.connect(File.expand_path(\"app.sqlite3\", __dir__))\n#{config}")
+    db = Lyn::Db.connect(File.join(@dir, "app.sqlite3"))
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT, notes TEXT, age INTEGER, password_hash TEXT, api_token TEXT, role TEXT, is_admin BOOLEAN, created_at TEXT)")
+    db
+  end
+
+  def test_an_existing_table_gives_the_fields_without_secrets_and_roles
+    db = database_app
+    db.table("users").insert("name" => "Ada", "password_hash" => "s3cret", "role" => "member")
+    code, out, err = cli("make:crud", "User", @dir, "--ability=users.manage")
+    assert_equal 0, code, err
+    assert_match(/Left out .*: password_hash, api_token, role, is_admin/, out)
+    page = File.read(File.join(@dir, "ui/pages/users.lynr"))
+    refute_match(/password_hash|api_token|is_admin|"role"/, page)
+    assert_equal 4, page.scan(/^auth "users\.manage"$/).length
+    t = tester(@dir).acting_as({ "id" => 1, "abilities" => [] })
+    assert_equal 403, t.get("/users").status
+    t.acting_as({ "id" => 1, "abilities" => ["users.manage"] })
+    t.get("/users").assert_ok.assert_see("Ada").assert_dont_see("s3cret")
+    res = t.rpc("save_user", [1, { "name" => "Eve", "role" => "admin", "password_hash" => "x", "id" => 9 }]).assert_ok
+    assert_equal 1, res.json["result"]
+    assert_equal ["Eve", "member", "s3cret"], db.table("users").where("id", 1).first.values_at("name", "role", "password_hash")
+    assert_equal 200, t.rpc("list_users", ["", "password_hash", "asc; DROP TABLE users", "1 OR 1"]).status
+    assert_equal 422, t.rpc("save_user", [0, "not a form"]).status
+
+    assert_equal 1, cli("make:crud", "User", @dir)[0], "doesn't replace a page without --force"
+    assert_equal 0, cli("make:crud", "User", @dir, "--public", "--force")[0]
+    refute_match(/^auth/, File.read(File.join(@dir, "ui/pages/users.lynr")))
+  end
+
+  def test_mistakes_are_explained_and_write_nothing
+    database_app
+    File.write(File.join(@dir, "ui/pages/index.lynr"), "def save_order\n  File.size(\"x\")\nend\ndef Index\n  n = state(0)\n  return <button onClick={-> { n = save_order() }}>{n}</button>\nend\n")
+    {
+      %w[Order --fields=title] => /save_order\(\) is a server function of another page/,
+      %w[Thing] => /There is no table things: say what it holds with --fields/,
+      %w[thing --fields=a] => /CamelCase/,
+      %w[Thing --fields=Title] => /lowercase/,
+      ["Thing", "--fields=a\"}:string"] => /lowercase/,
+      %w[Thing --fields=a:strng] => /Unknown type 'strng'/,
+      %w[Thing --fields=a:enum] => /needs its options/,
+      ["Thing", "--fields=a:enum(x|y\"})"] => /enum options/,
+      %w[Thing --fields=id:integer] => /set by Lyn/,
+      %w[Thing --fields=a,a] => /twice/,
+      %w[User --fields=nope] => /users has no column nope/,
+      %w[User --publik] => /Unknown option --publik/
+    }.each do |(model, *opts), message|
+      code, _out, err = cli("make:crud", model, @dir, *opts)
+      assert_equal 1, code, [model, opts].inspect
+      assert_match(message, err)
+    end
+    assert_equal ["index.lynr"], Dir.children(File.join(@dir, "ui/pages"))
+    refute Dir.exist?(File.join(@dir, "db"))
+  end
+
+  def test_the_ui_kit_is_copied_into_the_app_and_works
+    database_app
+    _, out, = cli("ui:list")
+    assert_match(/^DataTable +A table/, out)
+    %w[datatable Pagination VirtualList].each { |name| assert_equal 0, cli("ui:add", name, @dir)[0] }
+    assert_equal 1, cli("ui:add", "DataTable", @dir)[0], "keeps the app's own copy without --force"
+    assert_equal 0, cli("ui:add", "DataTable", @dir, "--force")[0]
+    assert_equal 1, cli("ui:add", "../../etc", @dir)[0]
+    File.write(File.join(@dir, "ui/pages/index.lynr"), <<~'LYNR')
+      def Index(page: 1)
+        people = (1..40).map { |i| { "id" => i, "name" => "Person #{i}", "age" => 100 - i } }
+        columns = [{ "key" => "name", "label" => "Name" }, { "key" => "age", "label" => "Age" }]
+        return (
+          <main>
+            <DataTable rows={people} columns={columns} per_page={10} title="People" />
+            <Pagination page={page} last_page={9} total={180} per_page={20} base_url="/?page=" />
+          </main>
+        )
+      end
+    LYNR
+    File.write(File.join(@dir, "ui/pages/long.lynr"), <<~'LYNR')
+      def Long
+        events = (1..2000).map { |i| { "id" => i, "name" => "Event #{i}" } }
+        return <VirtualList rows={events} columns={[{ "key" => "name", "label" => "Name" }]} height={400} />
+      end
+    LYNR
+    assert_equal 0, cli("check", @dir)[0]
+    @browser = b = tester(@dir).browser("/?page=5")
+    first_row = -> { b.all("tbody tr").first.text }
+    b.assert_see("40 rows, page 1 of 4").assert_see("Showing 81 to 100 of 180")
+    assert_equal ["/?page=4", "/?page=1", "/?page=3", "/?page=4", "/?page=5", "/?page=6", "/?page=7", "/?page=9", "/?page=6"],
+                 b.all("nav a").map { |a| a.attributes["href"] }
+    assert_includes first_row.call, "Person 1"
+    b.click("th", index: 2)
+    assert_includes first_row.call, "Person 40", "numbers are sorted as numbers"
+    b.click("th", index: 2)
+    assert_includes first_row.call, "Person 1"
+    b.fill("input[type=\"search\"]", "person 3").assert_see("11 rows, page 1 of 2").check("tbody input").assert_see("People (1 selected)")
+    b.visit("/long").assert_see("2000 rows").assert_see("Event 1").assert_no_errors
+    assert_operator b.all(".virtual-list-row").length, :<, 30
+  end
+
+  # The body of `def ... rescue ... end` was compiled as a def inside the def: calling it did nothing and returned its
+  # own name, so a check that ends in `rescue ... false` always said yes
+  def test_a_method_with_a_rescue_of_its_own
+    database_app
+    File.write(File.join(@dir, "ui/pages/index.lynr"), <<~'LYNR')
+      def allowed?(age)
+        Integer(age) >= 18
+      rescue ArgumentError
+        false
+      ensure
+        Cache.put("asked", age)
+      end
+      def enter(age)
+        File.exist?("x")
+        allowed?(age) ? "in" : "out"
+      rescue TypeError => e
+        "failed: #{e.class}"
+      end
+      def Index
+        answer = state("")
+        return <button onClick={-> { answer = enter("x") }}>{answer}</button>
+      end
+    LYNR
+    t = tester(@dir)
+    assert_equal ["in", "out", "out", "failed: TypeError"], ["20", "3", "x", nil].map { |age| t.rpc("enter", [age]).json["result"] }
+    error = assert_raises(Lyn::CompileError) { Lyn::Compiler::FileCompiler.compile_source("def Page1\n  return <p></p>\nrescue\n  nil\nend\n") }
+    assert_match(/Page1 can't have a rescue/, error.message)
+  end
+end

@@ -35,12 +35,22 @@ including in CI.
 | --- | --- |
 | `lynr new <dir>` | Scaffold a ready-to-run `.lynr` app (`lyn.json`, `ui/pages/`, `public/`) |
 | `lynr serve [dir] [--port 8080] [--host 127.0.0.1] [--no-hot]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
-| `lynr serve [dir] --split=api` | Start a microservice role (`api`, `ui`, `worker`) setting `LYN_SPLIT_ROLE` (`--only` is an alias) |
+| `lynr build [dir]` | Compile every file for a production start |
+| `lynr serve [dir] --prod` | Production: from the build, no hot reload, Studio or error details |
+| `lynr serve [dir] --split [--replicas=N] [--split-port=N]` | Start the app and a process for each `service "name"` ([microservices](microservices.md)) |
+| `lynr serve [dir] --split=billing` | Run as one service: only signed calls from other nodes; sets `LYN_SPLIT_ROLE` (`--only` is an alias) |
+| `lynr split:plan [dir] [--json]` | The services and their functions |
 | `lynr check [dir] [--format=text\|json\|github]` | Parse & compile every `.lynr` file via Prism; exit 1 on the first error |
 | `lynr list [dir] [--json]` | List all discovered pages, JSON endpoints, components, and RPCs |
 | `lynr compile <file.lynr>` | Print compiled Ruby SSR module and tree-shaken JS bundle for inspection |
 | `lynr cache [dir]` | Write the compiled Ruby and JS of every `.lynr` file into `.lyn-cache/compiled/` |
 | `lynr clear [dir]` | Remove `.lyn-cache/` |
+| `lynr migrate [dir]`, `migrate:rollback [--steps N]`, `migrate:status` | Run, undo and list [migrations](database.md#schema-migrations) |
+| `lynr make:migration <name>`, `make:page`, `make:component`, `make:model` | A new file to fill in |
+| `lynr make:crud <Model> [dir] [--fields=...]` | A page to list, edit and delete a table's rows |
+| `lynr ui:list`, `ui:add <Component> [dir]` | The UI kit, and a copy of one of its components |
+| `lynr queue:status`, `queue:failed`, `queue:retry <id>\|--all` | Job counts, failed jobs, and another try |
+| `lynr schedule:work [dir]`, `schedule:list [dir]` | Run due tasks every minute; list them with their next run |
 | `lynr queue:work [dir] [--once]` | Process durable background jobs (`--once` drains queued jobs and exits) |
 | `lynr schedule:run [dir]` | Run all due cron tasks registered in `Lyn::Schedule` (invoke every minute via cron) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
@@ -70,6 +80,35 @@ static page). It does not create `.env`, `.gitignore` or `bootstrap.rb`.
 > Run it on a new folder.
 
 `lynr new` without a folder name prints `Usage: lynr new <directory>` and exits with status 1.
+
+## `lynr make:crud` and the UI kit
+
+```bash
+lynr make:crud Task --fields="title:string,price:float:nullable,status:enum(open|closed),done:boolean"
+lynr make:crud User                         # the table exists: its columns are the fields
+lynr make:crud Task --ability=tasks.manage  # who may open it; --public asks for no sign-in
+```
+
+```text
+Created /app/db/migrations/20261218101530_create_tasks.rb, and the table tasks
+Created /app/ui/pages/tasks.lynr: open /tasks
+It asks for sign-in (auth). Without sign-in in the app yet: lynr new --preset=saas shows one.
+```
+
+The page lists, searches, sorts, creates, edits and deletes rows, with the form checked on the server; it is your file
+from then on. Made from an existing table, it leaves out passwords, tokens and roles, and prints which.
+
+Field types: `string` `text` `integer` `float` `boolean` `email` `date` `datetime` `enum(a|b)`, each with `:nullable`
+when it may stay empty. It needs a database connected in `bootstrap.rb`.
+
+```bash
+lynr ui:list                # DataTable, Pagination, VirtualList
+lynr ui:add DataTable       # ui/components/DataTable.lynr
+```
+
+```ruby
+<DataTable rows={people} columns={[{ "key" => "name", "label" => "Name" }]} title="People" />
+```
 
 ## `lynr serve`
 
@@ -208,7 +247,7 @@ Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
 - **Server Functions (RPC)** are the lowercase methods the browser is allowed to call through `POST /_lyn/rpc`.
   Every name here is reachable by anyone who can reach your app, so each one should validate its arguments and,
   when needed, check the user (see [Auth](auth-and-middleware.md)). A method that is missing from this list cannot
-  be called from the browser.
+  be called from the browser. Two files can't each have a server function of one name: that is a compile error.
 - **Components** lists every component name. Names are shared across files; if you expected two components with
   the same name, one of them replaced the other.
 
@@ -297,38 +336,28 @@ __lyn.register("Clicks", { events: [{ el: 0, event: "click", fn: (s, p, e) => { 
 The argument must be a path to a `.lynr` file. Without one, `lynr compile` prints
 `Usage: lynr compile <file.lynr>` and exits with status 1.
 
-## `lynr cache` and `lynr clear`
-
-`lynr cache` compiles every `.lynr` file and writes the result to the `cache` folder from `lyn.json` (default
-`.lyn-cache/`), one `.rb` file per source file and a `.js` file for each interactive one:
+## `lynr build`
 
 ```bash
-lynr cache
+lynr build                              # every .lynr file, compiled, in .lyn-cache/build.bin
+lynr serve --prod --host 0.0.0.0        # reads it: no compiling at the start
+# [lyn-rails] production: 8 of 8 files from lynr build
 ```
 
-```text
-Compiled 8 files into /home/you/my_app/.lyn-cache
+It prints every compile error and exits with 1, so a broken file fails the deploy; `bootstrap.rb` doesn't run, so the
+build machine needs no secrets. A file that changed after the build is compiled at the start, and so is everything after
+a change of Ruby, Lyn or the app's folder: build in the folder the app runs in.
+
+A Rails app reads the build in production too, when its folders are in `lyn.json`.
+
+## `lynr cache` and `lynr clear`
+
+```bash
+lynr cache      # the generated code to read: .lyn-cache/compiled/about.77182fc61579.rb, clicks.783a95656ab5.js, ...
+lynr clear      # deletes .lyn-cache/, with the build
 ```
 
-```text
-.lyn-cache/compiled/
-├── about.77182fc61579.rb
-├── clicks.783a95656ab5.js
-├── clicks.783a95656ab5.rb
-├── ...
-```
-
-The number in each file name is a fingerprint of the source, so it changes when the file changes.
-
-`lynr clear` deletes the whole folder:
-
-```text
-Cleared /home/you/my_app/.lyn-cache
-```
-
-> **Note**: the app does not read `.lyn-cache/` when it starts. The server always compiles `.lynr` files from
-> source at boot (which also checks them). Use `lynr cache` to inspect or archive the generated code, and add
-> `.lyn-cache/` to `.gitignore`.
+No server reads `compiled/`. Add `.lyn-cache/` to `.gitignore`.
 
 ## `lynr queue:work`
 
@@ -409,7 +438,7 @@ lynr version
 ```
 
 ```text
-lyn-rails 0.6.2 (Ruby 4.0.7)
+lyn-rails 0.7.0 (Ruby 4.0.7)
 ```
 
 `lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary
@@ -427,22 +456,15 @@ Add a fast static check step with native GitHub annotations:
 On an error, GitHub Actions shows the message on the job summary; the step fails because `lynr check` exits with
 status 1. Remember that the check loads `bootstrap.rb`: give the step the environment variables it needs.
 
-## Production Precompilation
+## Production
 
-Check the templates during your Docker or deploy build, so a broken file fails the build instead of the running
-app:
-
-```bash
-bundle exec lynr check .
-bundle exec lynr cache .
+```dockerfile
+RUN bundle exec lynr build .
+CMD ["bundle", "exec", "lynr", "serve", ".", "--prod", "--host", "0.0.0.0", "--port", "8080"]
 ```
 
-`lynr check` is the important step. `lynr cache` writes the generated code to `.lyn-cache/` for inspection; the
-app compiles from source at startup either way (see [the note above](#lynr-cache-and-lynr-clear)).
-
-Run your app in production with hot reload off. `Lyn::Http::App` is a Rack application (`call(env)`), so it can be
-mounted in Rails (see [Rails Integration](rails-integration.md)) or served by any Rack server. With the built-in
-server, use `lynr serve . --no-hot --host 0.0.0.0 --port 8080`.
+`--prod` sets `LYN_ENV=production`: no hot reload, no Studio, no error details. `Lyn::Http::App`
+is also a Rack application (`call(env)`), for Rails ([Rails integration](rails-integration.md)) or any Rack server.
 
 ## Exit Codes
 
