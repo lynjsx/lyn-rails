@@ -99,6 +99,8 @@ when it starts:
   page showing the ticker changes to 64000.
 - **Jobs & Queue**: queued, running, completed and failed job counts, the recent jobs with status and percent, and
   the failed ones (dead letters) with their errors. See [queue and schedule](queue-and-schedule.md).
+- **Database**: the tables of every connection, their rows (50 a page; passwords, tokens and secrets masked), and the
+  migrations, with a button that runs the pending ones.
 - **Profiler**: the latest HTTP and RPC requests with method, path, status and duration in ms, with a filter for
   errors (4xx/5xx). Studio's own requests and hot-reload polls are left out.
 - **Diagnostics**: the result of `lynr check` (with file, line and column) and, per `.lynr` file, the bytes of

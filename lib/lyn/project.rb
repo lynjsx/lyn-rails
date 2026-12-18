@@ -7,6 +7,7 @@ require_relative "config"
 require_relative "errors"
 require_relative "source_map"
 require_relative "compiler/file_compiler"
+require_relative "build"
 require_relative "runtime/component_context"
 require_relative "runtime/server_registry"
 require_relative "runtime/browser_runtime"
@@ -33,7 +34,8 @@ module Lyn
       new(Config.load_file(path))
     end
 
-    def initialize(config = Config.new)
+    # load: false leaves bootstrap.rb and the compiled code unread (lynr build)
+    def initialize(config = Config.new, load: true)
       @config = config.is_a?(Config) ? config : Config.load_file(config)
       @compiled_files = {}
       @modules = {}
@@ -49,8 +51,12 @@ module Lyn
       @server_registry.auth_resolver = @config.auth_resolver
       @bootstrap_loaded = false
       @mutex = Mutex.new
-      refresh!
+      @from_build = 0
+      refresh! if load
     end
+
+    # How many files the last start took from `lynr build`
+    attr_reader :from_build
 
     def version_token
       Digest::SHA1.hexdigest(@mtimes.sort.map { |k, v| "#{k}:#{v}" }.join("|"))[0, 12]
@@ -107,6 +113,8 @@ module Lyn
         new_mtimes = {}
         new_stats = {}
         replaced_const_names = []
+        built = @config.hot_reload || @compiled_files.any? ? {} : Build.read(@config)
+        @from_build = 0
 
         files.each do |file|
           stamp = file_stamp(file)
@@ -115,7 +123,12 @@ module Lyn
           new_stats[file] = stamp
           if force || @file_stats[file] != stamp || !@compiled_files.key?(file)
             old_cf = @compiled_files[file]
-            cf = Compiler::FileCompiler.compile_file(file)
+            digest, cf = built[file]
+            if digest && digest == Digest::SHA256.file(file).hexdigest
+              @from_build += 1
+            else
+              cf = Compiler::FileCompiler.compile_file(file)
+            end
             mod = load_compiled_module(cf)
             new_compiled[file] = cf
             new_modules[file] = mod
@@ -149,6 +162,19 @@ module Lyn
     end
 
     def check!
+      compile_all.first
+    end
+
+    # Compiles every file and writes the build that a production start reads. Returns [errors, files]; nothing is
+    # written when there are errors.
+    def build!
+      errors, compiled = compile_all
+      Build.write(@config, compiled) if errors.empty?
+      [errors, compiled]
+    end
+
+    # [errors, compiled files]
+    def compile_all
       errors = []
       compiled = []
       discover_files.each do |file|
@@ -162,8 +188,9 @@ module Lyn
       end
       err = same_name_error(compiled)
       errors << err if err
-      errors
+      [errors, compiled]
     end
+    private :compile_all
 
     def write_cache!
       cache_dir = @config.cache_path

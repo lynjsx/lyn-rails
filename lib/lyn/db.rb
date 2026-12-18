@@ -222,6 +222,12 @@ module Lyn
         false
       end
 
+      # The tables' names, in order
+      def tables
+        return @native.tables.map(&:to_s).sort if @native.respond_to?(:tables)
+        query("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name;").map { |r| r["name"] }
+      end
+
       def columns(name)
         t = name.to_s
         return @native.columns(t).map(&:name) if @native && @native.respond_to?(:columns)
@@ -576,6 +582,11 @@ module Lyn
           return @connections[key] = @factories[key].call
         end
         raise Error, "No Lyn::Db connection registered for :#{key}"
+      end
+
+      # Every connection registered: [:default, :analytics]
+      def connection_names
+        (@connections || {}).keys | (@factories || {}).keys
       end
 
       def connected?(name = :default)

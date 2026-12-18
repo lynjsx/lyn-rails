@@ -362,7 +362,7 @@ This is the file `lynr new` writes, plus the optional `bootstrap` key:
 | `navigation` | `"spa"` | `"spa"`: links inside the app are handled by the small `nav.js` script. Any other value, such as `"mpa"`: links are ordinary links, and pages without islands load no JavaScript at all. See [Pages](pages.md). |
 | `public` | `"public"` | Folder of static files served as they are. |
 | `bootstrap` | none | Ruby file loaded once when the app starts. Without this key, no bootstrap file is loaded. |
-| `cache` | `".lyn-cache"` | Folder that `lynr cache` writes compiled output to and `lynr clear` deletes. |
+| `cache` | `".lyn-cache"` | Folder that `lynr build` and `lynr cache` write compiled output to and `lynr clear` deletes. |
 
 All paths are relative to the folder that holds `lyn.json`. Other keys are ignored. In particular, there is no
 `lyn.json` switch for Lyn Studio: it is on whenever hot reload is on (`lynr serve` without `--no-hot`).

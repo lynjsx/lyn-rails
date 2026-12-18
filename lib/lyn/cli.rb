@@ -39,6 +39,7 @@ module Lyn
       when "migrate:status" then cmd_migrate_status
       when "make:migration" then cmd_make_migration
       when "make:page", "make:component", "make:model" then cmd_make(cmd.split(":", 2).last)
+      when "build" then cmd_build
       when "split:plan" then cmd_split_plan
       when "make:crud" then cmd_make_crud
       when "ui:list" then cmd_ui_list
@@ -56,7 +57,7 @@ module Lyn
     private
 
     # Options without a value: `queue:work --once my_app` is --once, then the folder my_app
-    FLAGS = %w[once all json hot no-hot sql force public].freeze
+    FLAGS = %w[once all json hot no-hot prod sql force public].freeze
 
     def parse_opts(args)
       opts = {}
@@ -497,6 +498,7 @@ module Lyn
       all_services = at && (@argv[at + 1].nil? || @argv[at + 1].start_with?("--") || File.directory?(@argv[at + 1]))
       @argv.delete_at(at) if all_services
       pos, opts = parse_opts(@argv)
+      ENV["LYN_ENV"] = "production" if opts["prod"]
       target = pos.first || Dir.pwd
       host = opts["host"] || "127.0.0.1"
       port = (opts["port"] || "8080").to_i
@@ -523,6 +525,11 @@ module Lyn
           end
         end
       end
+      if Config.production?
+        built = app.project.from_build
+        all = app.project.compiled_files.length
+        puts "[lyn-rails] production: #{built} of #{all} files from lynr build#{built < all ? ', the others compiled now' : ''}"
+      end
       split = start_services(app.project, target, opts, hot) if all_services
       Http::DevServer.new(app, host: host, port: port).start
       0
@@ -545,6 +552,21 @@ module Lyn
                                          args: hot ? ["--hot"] : ["--no-hot"]).start
       split.nodes.group_by(&:service).each { |name, nodes| puts "Service #{name.ljust(12)} -> #{nodes.map(&:url).join(', ')}" }
       split
+    end
+
+    # Compiles every file for a production start, without running bootstrap.rb: a build machine has no secrets
+    def cmd_build
+      pos, = parse_opts(@argv)
+      project = Project.new(Config.load_file(pos.first || Dir.pwd), load: false)
+      errors, compiled = project.build!
+      errors.each { |e| warn "#{e.file}:#{e.line}:#{e.col}: #{e.raw_message}" }
+      if errors.any?
+        warn "Not built: #{errors.length} error(s)"
+        return 1
+      end
+      puts "Built #{compiled.length} files into #{Build.path(project.config)}"
+      puts "Start it with: lynr serve --prod"
+      0
     end
 
     def cmd_split_plan
@@ -757,6 +779,8 @@ module Lyn
         Usage:
           lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-rails project
           lynr serve [target] [--port 8080]      Start dev server with hot reload
+          lynr build [target]                    Compile every file for production
+          lynr serve [target] --prod [--host 0.0.0.0]  Production: from the build, no hot reload, Studio or error details
           lynr serve [target] --split [--replicas=N] [--split-port=N]  The app, and a process for each of its services
           lynr serve [target] --split=billing    Run as one service: takes only signed calls from the other nodes
           lynr split:plan [target] [--json]      The app's services and their functions
