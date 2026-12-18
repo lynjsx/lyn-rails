@@ -256,4 +256,53 @@ class AlignFeaturesTest < Minitest::Test
     Lyn::Live.reset!
     Lyn::Queue.reset!
   end
+
+  # --- F11 / F17: typed path parameters, query parameters for pages -----------------------------------------------------
+
+  def write_project(files)
+    files.each do |rel, code|
+      path = File.join(@dir, rel)
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, code)
+    end
+    File.write(File.join(@dir, "lyn.json"), JSON.generate("sources" => ["ui"], "pages" => "ui/pages"))
+    Lyn::Http::App.from_config(@dir)
+  end
+
+  def get(app, path)
+    app.handle(Lyn::Http::Request.build(method: "GET", path: path, remote_addr: "203.0.113.9"))
+  end
+
+  def test_typed_path_params_and_query_params_on_pages_and_endpoints
+    app = write_project(
+      "ui/pages/users.lynr" => <<~'LYNR',
+        route "/users/:id"
+        def Users(id: Integer, tab: "profile", page: 1)
+          return <h1>User {id + 1}, tab {tab}, page {page}, sort {Page.query("sort").to_s}</h1>
+        end
+      LYNR
+      "ui/pages/item.lynr" => "def Item(id: Integer)\n  <p>item {id.class}</p>\nend\n",
+      "ui/api.lynr" => <<~'LYNR'
+        route "/api/notes/:id", method: "GET"
+        def note(id: Integer, full: false)
+          { "id" => id, "class" => id.class.name, "full" => full }
+        end
+      LYNR
+    )
+    res = get(app, "/users/41?tab=posts&page=3&sort=new")
+    assert_equal 200, res.status
+    assert_includes res.body_string, "User 42, tab posts, page 3, sort new"
+    assert_includes get(app, "/users/41").body_string, "User 42, tab profile, page 1, sort "
+    assert_equal 404, get(app, "/users/abc").status, "not an integer: the route doesn't match"
+    assert_equal 400, get(app, "/users/1?page=two").status
+    assert_includes get(app, "/item/7").body_string, "item Integer", "file-based route with a typed segment"
+    assert_equal 404, get(app, "/item/x7").status
+
+    ok = get(app, "/api/notes/5?full=1")
+    assert_equal 200, ok.status
+    assert_equal({ "id" => 5, "class" => "Integer", "full" => true }, JSON.parse(ok.body_string))
+    bad = get(app, "/api/notes/abc")
+    assert_equal 400, bad.status
+    assert_includes bad.body_string, "expected an integer"
+  end
 end

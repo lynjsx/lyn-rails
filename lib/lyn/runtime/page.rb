@@ -12,8 +12,14 @@ module Lyn
           Thread.current[:lyn_page] ||= default_state
         end
 
-        def reset!(path: "/")
-          Thread.current[:lyn_page] = default_state(path: path)
+        def reset!(path: "/", query: {})
+          Thread.current[:lyn_page] = default_state(path: path).merge(query: query.to_h)
+        end
+
+        # The request's query string: Page.query("tab") is one value (nil when absent), Page.query all of them
+        def query(name = nil)
+          q = state[:query] || {}
+          name.nil? ? q.dup : q[name.to_s]
         end
 
         def title(val = :__get__)
@@ -67,7 +73,7 @@ module Lyn
         private
 
         def default_state(path: "/")
-          { title: nil, head: [], status: 200, redirect: nil, path: path.to_s, fallback_title: nil }
+          { title: nil, head: [], status: 200, redirect: nil, path: path.to_s, fallback_title: nil, query: {} }
         end
       end
     end

@@ -6,6 +6,7 @@ require "stringio"
 require_relative "../project"
 require_relative "request"
 require_relative "response"
+require_relative "param_types"
 require_relative "../runtime/live_hub"
 require_relative "../runtime/browser_runtime"
 require_relative "../studio"
@@ -591,7 +592,15 @@ module Lyn
                     if req.files.key?(p.name)
                       req.files[p.name]
                     elsif all_inputs.key?(p.name)
-                      coerce_endpoint_param(all_inputs[p.name], p.default_code)
+                      type = ParamTypes.type_of(p.default_code)
+                      v = ParamTypes.coerce(all_inputs[p.name], type)
+                      if v.equal?(ParamTypes::INVALID)
+                        return Response.json({ "ok" => false, "error" => "Invalid parameter '#{p.name}': expected #{ParamTypes.describe(type)}" },
+                                             status: 400)
+                      end
+                      v
+                    elsif ParamTypes.required_marker?(p.default_code)
+                      return Response.json({ "ok" => false, "error" => "Missing parameter '#{p.name}'" }, status: 400)
                     else
                       :__missing__
                     end
@@ -642,23 +651,6 @@ module Lyn
         nil
       end
 
-      def coerce_endpoint_param(val, default_code)
-        return val unless val.is_a?(String) && !default_code.to_s.strip.empty?
-        dc = default_code.to_s.strip
-        if dc == "true" || dc == "false"
-          low = val.strip.downcase
-          return false if %w[false 0 no off].include?(low) || low.empty?
-          return true if %w[true 1 yes on].include?(low)
-        elsif val.bytesize > Request::MAX_NUMBER_DIGITS
-          return val # no number is this long, and converting one takes time quadratic in its length
-        elsif dc.match?(/\A-?\d+\z/) && val.strip.match?(/\A-?\d+\z/)
-          return val.strip.to_i
-        elsif dc.match?(/\A-?\d+\.\d+\z/) && val.strip.match?(/\A-?\d+(?:\.\d+)?\z/)
-          return val.strip.to_f
-        end
-        val
-      end
-
       def handle_page(route, path_params, req)
         req.env["lyn.page"] = true # an error while rendering it answers an HTML page (see internal_error)
         user = resolve_user(req)
@@ -680,12 +672,18 @@ module Lyn
 
           cookie_csrf = req.cookies["_lyn_csrf"].to_s
           csrf = cookie_csrf.match?(/\A\h{32}\z/) ? cookie_csrf : SecureRandom.hex(16)
-          rendered = @project.render_page_route(
-            route,
-            params: path_params,
-            request_path: req.path,
-            csrf_token: csrf
-          )
+          begin
+            rendered = @project.render_page_route(
+              route,
+              params: path_params,
+              request_path: req.path,
+              csrf_token: csrf,
+              query: req.query
+            )
+          rescue RpcError => e
+            raise unless e.status == 400 && e.message.match?(/\A(Missing|Invalid) parameter '/)
+            return Response.html("<h1>400 Bad Request</h1><p>#{Runtime::RawHtml.escape(e.message)}</p>", status: 400)
+          end
           # Page.redirect already refused external URLs that weren't allowed
           return Response.redirect(rendered[:redirect], status: rendered[:status], allow_external: true) if rendered[:redirect]
 

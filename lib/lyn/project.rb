@@ -11,6 +11,7 @@ require_relative "runtime/component_context"
 require_relative "runtime/server_registry"
 require_relative "runtime/browser_runtime"
 require_relative "runtime/page"
+require_relative "http/param_types"
 require_relative "runtime/z_index"
 require_relative "runtime/context_store"
 
@@ -190,14 +191,14 @@ module Lyn
     end
 
     # Renders a full component/page with request lifecycle & script assembly.
-    def render_page_route(route, params: {}, request_path: "/", csrf_token: nil)
-      Runtime::Page.reset!(path: request_path)
+    def render_page_route(route, params: {}, request_path: "/", csrf_token: nil, query: {})
+      Runtime::Page.reset!(path: request_path, query: query)
       Runtime::Page.fallback_title(DEFAULT_TITLE)
       Runtime::ZIndex.reset!
       Runtime::ContextStore.reset!
       Runtime::ComponentContext.reset!(resolver: method(:resolve_component))
 
-      kwargs = build_route_kwargs(route.comp_def, params)
+      kwargs = build_route_kwargs(route.comp_def, params, query)
       content = if kwargs.empty?
                   route.mod.public_send(route.comp_def.name)
                 else
@@ -240,10 +241,18 @@ module Lyn
       @page_routes.each do |r|
         if (m = r.regex.match(clean))
           params = decode_route_params(r.param_names, m)
-          return [r, params] if params
+          return [r, params] if params && typed_path_params_fit?(r.comp_def, params)
         end
       end
       nil
+    end
+
+    # Whether each path parameter is of its parameter's type (/users/abc is no match for id: Integer)
+    def typed_path_params_fit?(comp_def, params)
+      comp_def.params.all? do |p|
+        type = Http::ParamTypes.type_of(p.default_code)
+        !params.key?(p.name) || type.nil? || !Http::ParamTypes.coerce(params[p.name], type).equal?(Http::ParamTypes::INVALID)
+      end
     end
 
     def match_endpoint(method, path)
@@ -467,7 +476,10 @@ module Lyn
       segs.pop if segs.last == "index"
       base = "/" + segs.join("/")
       comp.params.each do |p|
-        next if p.name == "children" || p.kind == :rest || p.kind == :keyrest || p.kind == :opt || p.kind == :keyopt
+        next if p.name == "children" || p.kind == :rest || p.kind == :keyrest || p.kind == :opt
+        # An optional keyword comes from the query string, unless its default is a type (id: Integer): then it is
+        # a typed path segment
+        next if p.kind == :keyopt && !Http::ParamTypes.required_marker?(p.default_code)
         base = base == "/" ? "/:#{p.name}" : "#{base}/:#{p.name}"
       end
       base
@@ -494,11 +506,32 @@ module Lyn
       p
     end
 
-    def build_route_kwargs(comp_def, params)
+    # Path parameters first, then the query string for the page's other keyword parameters (?tab=), each
+    # converted to its parameter's type (Http::ParamTypes). Raises RpcError 400 for a query value of the wrong type
+    # or a missing required one.
+    def build_route_kwargs(comp_def, params, query = {})
       kwargs = {}
       comp_def.params.each do |p|
-        next unless params.key?(p.name)
-        kwargs[p.name.to_sym] = params[p.name]
+        next unless %i[keyreq keyopt].include?(p.kind) && p.name != "children"
+        type = Http::ParamTypes.type_of(p.default_code)
+        raw = if params.key?(p.name)
+                params[p.name]
+              elsif query.key?(p.name) && !query[p.name].is_a?(Array) && !query[p.name].is_a?(Hash)
+                query[p.name]
+              else
+                :__missing__
+              end
+        if raw == :__missing__
+          if p.kind == :keyreq || Http::ParamTypes.required_marker?(p.default_code)
+            raise RpcError.new("Missing parameter '#{p.name}'", 400)
+          end
+          next
+        end
+        val = Http::ParamTypes.coerce(raw, type)
+        if val.equal?(Http::ParamTypes::INVALID)
+          raise RpcError.new("Invalid parameter '#{p.name}': expected #{Http::ParamTypes.describe(type)}", 400)
+        end
+        kwargs[p.name.to_sym] = val
       end
       kwargs
     end

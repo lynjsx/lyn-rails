@@ -163,7 +163,7 @@ class HardeningRound2Test < Minitest::Test
     digits = "9" * 5_000
     assert_equal 200, rpc(app, %({"fn":"ping","args":["id \\" #{digits}"]})).status, "digits in a string are text"
     form = app.handle(req("POST", "/api/count", { "Content-Type" => "application/x-www-form-urlencoded" }, "n=#{digits}"))
-    assert_equal "String", JSON.parse(form.body_string)["class"], "not turned into an Integer"
+    assert_equal 400, form.status, "not turned into an Integer: refused, as a value that isn't one"
     helper = Object.new.extend(Lyn::Runtime::Helpers)
     assert_raises(Lyn::ValidationError) { helper.validate({ "n" => digits }, { "n" => "integer" }) }
   end

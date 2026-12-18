@@ -118,11 +118,11 @@ class HttpRuntimeRailsCoverageTest < Minitest::Test
       r_up.assert_json_path("file_keys.0", "doc")
       r_up.assert_json_path("user.id", 77)
 
-      # Exercise parse_param_default for [], {}, unknown & coerce_endpoint_param non-matching fallback
+      # Exercise parse_param_default for [], {}, unknown; a typed value that doesn't fit is INVALID (an endpoint answers 400)
       assert_equal [], app.send(:parse_param_default, "[]")
       assert_equal({}, app.send(:parse_param_default, "{}"))
       assert_nil app.send(:parse_param_default, "some_expr")
-      assert_equal "notanint", app.send(:coerce_endpoint_param, "notanint", "10")
+      assert_same Lyn::Http::ParamTypes::INVALID, Lyn::Http::ParamTypes.coerce("notanint", Lyn::Http::ParamTypes.type_of("10"))
 
       # 4. internal_error when error_logger itself raises StandardError
       app.project.config.error_logger = ->(_err, _req) { raise RuntimeError, "logger broken" }
