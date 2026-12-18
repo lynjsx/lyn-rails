@@ -4,6 +4,7 @@ require "json"
 require "fileutils"
 require_relative "../lyn_rails"
 require_relative "lsp/server"
+require_relative "scaffold"
 
 module Lyn
   class Cli
@@ -37,6 +38,9 @@ module Lyn
       when "migrate:status" then cmd_migrate_status
       when "make:migration" then cmd_make_migration
       when "make:page", "make:component", "make:model" then cmd_make(cmd.split(":", 2).last)
+      when "make:crud" then cmd_make_crud
+      when "ui:list" then cmd_ui_list
+      when "ui:add" then cmd_ui_add
       when "lsp" then cmd_lsp
       when "version", "-v", "--version"
         puts "lyn-rails #{Lyn::VERSION} (Ruby #{RUBY_VERSION})"
@@ -50,7 +54,7 @@ module Lyn
     private
 
     # Options without a value: `queue:work --once my_app` is --once, then the folder my_app
-    FLAGS = %w[once all json hot no-hot sql force no-migration].freeze
+    FLAGS = %w[once all json hot no-hot sql force public].freeze
 
     def parse_opts(args)
       opts = {}
@@ -380,6 +384,103 @@ module Lyn
       0
     end
 
+    CRUD_USAGE = "Usage: lynr make:crud <Model> [target] [--fields=title:string,price:float:nullable,status:enum(open|closed)] " \
+                 "[--ability=NAME | --public] [--force]"
+
+    # Reads the table (or makes it, from --fields), and writes ui/pages/<table>.lynr behind sign-in
+    def cmd_make_crud
+      pos, opts = parse_opts(@argv)
+      unknown = opts.keys - %w[fields ability public force]
+      if pos.empty? || unknown.any? || (opts["ability"] && opts["public"]) || opts["ability"] == true
+        warn "Unknown option --#{unknown.first}" if unknown.any?
+        warn CRUD_USAGE
+        return 1
+      end
+      target = pos[1] || Dir.pwd
+      crud = Scaffold.names(pos[0])
+      fields = opts["fields"] ? Scaffold.parse_fields(opts["fields"]) : nil
+      project = Project.from_config(target)
+      unless Db.connected?
+        warn "make:crud needs a database: connect one in bootstrap.rb, e.g. Lyn::Db.connect(File.expand_path(\"storage/app.sqlite3\", __dir__))"
+        return 1
+      end
+      pages = project.config.pages_path
+      raise Scaffold::Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
+      path = File.join(pages, crud.file)
+      raise Scaffold::Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !opts["force"]
+      taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions).select(&:called_from_handlers).map(&:name)
+      clash = [crud.list_fn, crud.save_fn, crud.delete_fn] & taken
+      raise Scaffold::Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
+
+      left_out = []
+      new_table = !Db.table_exists?(crud.table)
+      if new_table
+        raise Scaffold::Error, "There is no table #{crud.table}: say what it holds with --fields=title:string,done:boolean" unless fields
+      elsif fields
+        missing = fields.map(&:name) - Db.columns(crud.table)
+        raise Scaffold::Error, "The table #{crud.table} has no column #{missing.first}" if missing.any?
+      else
+        fields, left_out = Scaffold.read_fields(Db.connection, crud.table)
+      end
+      raise Scaffold::Error, "#{crud.table} has no columns to show: name them with --fields" if fields.empty?
+      crud.fields = fields
+
+      guard = opts["public"] ? "" : opts["ability"] ? "auth #{opts['ability'].dump}" : "auth"
+      code = Scaffold.page(crud, guard: guard)
+      Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
+
+      if new_table
+        dir = project.config.migrations_path
+        FileUtils.mkdir_p(dir)
+        file = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_#{crud.table}.rb")
+        write_new(file, ruby_migration(crud.table, Scaffold.migration_columns(fields)))
+        name = File.basename(file, ".rb")
+        _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }
+        Db::Migrator.new.run([[name, up]])
+        puts "Created #{file}, and the table #{crud.table}"
+      end
+      FileUtils.mkdir_p(pages)
+      File.write(path, code)
+      puts "Created #{path}: open #{crud.route}"
+      puts "Left out (name them in --fields if the page may show and change them): #{left_out.join(', ')}" if left_out.any?
+      puts opts["public"] ? "Anyone can open it and change the rows." : "It asks for sign-in (#{guard}). Without sign-in in the app yet: lynr new --preset=saas shows one."
+      0
+    rescue Scaffold::Error => e
+      warn e.message
+      1
+    end
+
+    UI_KIT = File.expand_path("ui_kit", __dir__)
+
+    def ui_kit
+      Dir.glob(File.join(UI_KIT, "*.lynr")).sort.to_h { |file| [File.basename(file, ".lynr"), file] }
+    end
+
+    def cmd_ui_list
+      ui_kit.each { |name, file| puts "#{name.ljust(14)}#{File.foreach(file).first.delete_prefix('#').strip}" }
+      0
+    end
+
+    # Copies a component of the kit into the app, where it is the app's own file
+    def cmd_ui_add
+      pos, opts = parse_opts(@argv)
+      name, file = ui_kit.find { |n, _| n.casecmp?(pos[0].to_s) }
+      unless name
+        warn "Usage: lynr ui:add <#{ui_kit.keys.join('|')}> [target] [--force]"
+        return 1
+      end
+      folder = File.join(Config.load_file(pos[1] || Dir.pwd).source_paths.first, "components")
+      path = File.join(folder, "#{name}.lynr")
+      if File.exist?(path) && !opts["force"]
+        warn "#{path} exists already: pass --force to replace it"
+        return 1
+      end
+      FileUtils.mkdir_p(folder)
+      FileUtils.cp(file, path)
+      puts "Created #{path}: use it as <#{name} ... /> on any page"
+      0
+    end
+
     # Writes a file of the new project, unless there is one already: `lynr new .` in an existing app must not replace
     # its pages with the sample ones
     def write_new(path, content)
@@ -628,6 +729,10 @@ module Lyn
           lynr migrate:status [target]           Ran and pending migrations
           lynr make:migration <name> [target] [--sql]  New timestamped migration (Ruby, or SQL)
           lynr make:page|component|model <Name> [target]  New page / component / model file
+          lynr make:crud <Model> [target] [--fields=title:string,done:boolean] [--ability=NAME | --public] [--force]
+                                                 A page to list, edit and delete a table's rows, behind sign-in
+          lynr ui:list                           The components of the UI kit
+          lynr ui:add <Component> [target] [--force]  Copy one into ui/components
           lynr lsp                               Start stdio Language Server Protocol (LSP 3.17) server
       HELP
     end

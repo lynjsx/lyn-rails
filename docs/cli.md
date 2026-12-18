@@ -71,6 +71,35 @@ static page). It does not create `.env`, `.gitignore` or `bootstrap.rb`.
 
 `lynr new` without a folder name prints `Usage: lynr new <directory>` and exits with status 1.
 
+## `lynr make:crud` and the UI kit
+
+```bash
+lynr make:crud Task --fields="title:string,price:float:nullable,status:enum(open|closed),done:boolean"
+lynr make:crud User                         # the table exists: its columns are the fields
+lynr make:crud Task --ability=tasks.manage  # who may open it; --public asks for no sign-in
+```
+
+```text
+Created /app/db/migrations/20261218101530_create_tasks.rb, and the table tasks
+Created /app/ui/pages/tasks.lynr: open /tasks
+It asks for sign-in (auth). Without sign-in in the app yet: lynr new --preset=saas shows one.
+```
+
+The page lists, searches, sorts, creates, edits and deletes rows, with the form checked on the server; it is your file
+from then on. Made from an existing table, it leaves out passwords, tokens and roles, and prints which.
+
+Field types: `string` `text` `integer` `float` `boolean` `email` `date` `datetime` `enum(a|b)`, each with `:nullable`
+when it may stay empty. It needs a database connected in `bootstrap.rb`.
+
+```bash
+lynr ui:list                # DataTable, Pagination, VirtualList
+lynr ui:add DataTable       # ui/components/DataTable.lynr
+```
+
+```ruby
+<DataTable rows={people} columns={[{ "key" => "name", "label" => "Name" }]} title="People" />
+```
+
 ## `lynr serve`
 
 Starts the built-in web server for development.

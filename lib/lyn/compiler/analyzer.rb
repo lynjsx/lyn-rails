@@ -547,6 +547,10 @@ module Lyn
         live_vars = []
         call_specs = []
 
+        if def_node.body.is_a?(Prism::BeginNode) && def_node.body.begin_keyword_loc.nil?
+          raise CompileError.new("The component #{name} can't have a rescue or ensure of its own: put the code that may fail in " \
+                                 "begin ... rescue ... end, or in a server function", file: @file, line: def_node.location.start_line, col: def_node.location.start_column + 1)
+        end
         stmts = def_node.body.is_a?(Prism::StatementsNode) ? def_node.body.body : []
 
         stmts.each do |stmt|

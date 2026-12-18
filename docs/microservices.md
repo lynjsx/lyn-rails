@@ -159,9 +159,7 @@ signs a request and calls `charge_invoice` on the billing node; the receipt come
 
 `Lyn::Service.call` raises `Lyn::Service::Error` when the other node answers with an error (the message is the
 other node's `error`). When the node can't be reached it raises the network error itself (`Errno::ECONNREFUSED`
-is a `SystemCallError`; timeouts are `Timeout::Error`), which is why the `rescue` lists them. Use the
-`begin ... rescue ... end` block inside the method as shown: a `rescue` directly on the `def` (without `begin`)
-currently compiles wrongly in `.lynr` files.
+is a `SystemCallError`; timeouts are `Timeout::Error`), which is why the `rescue` lists them.
 
 ### Running it
 
@@ -342,9 +340,6 @@ loading it from `.env` in `bootstrap.rb`.
 
 **`Unknown server function 'charge_invoice'`.** The function is not an RPC on the receiving node. Add a component
 in the same file that calls it from a handler (see `BillingPanel`), and check `lynr list`.
-
-**The function returns its own name (`"result":"pay_invoice"`).** The function uses `rescue` directly on the `def`.
-Put the code in a `begin ... rescue ... end` block inside the method.
 
 **`Errno::ECONNREFUSED` / timeouts.** The other node is down or the URL is wrong. Check `BILLING_URL` and that the
 node listens on that host and port (`lynr serve` listens on `127.0.0.1` unless you pass `--host`).
