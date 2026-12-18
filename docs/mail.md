@@ -37,9 +37,16 @@ Lyn ships three drivers:
 | `Lyn::Mail::ArrayDriver.new` | Keeps it in memory, in `driver.sent` | tests |
 | `Lyn::Mail::LogDriver.new` | Prints one line (to, from, subject; **not** the body) to stdout | quick checks |
 | `Lyn::Mail::SmtpDriver.new(host:, port:, domain:, tls:, username:, password:)` | Sends it to an SMTP server (plain TCP, STARTTLS or TLS) | Mailpit / MailHog, a mail relay, a hosted SMTP service |
+| `Lyn::Mail::HttpApiDriver.new(provider:, api_key:, domain: nil)` | Sends it through Resend, Postmark or Mailgun's HTTP API | production without SMTP |
 
-> **If you configure nothing, the driver is `ArrayDriver`.** `Mail.deliver` then succeeds, but the email only sits
-> in memory and nobody receives it. Always pick a driver in `bootstrap.rb`.
+```ruby
+Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(provider: :resend, api_key: ENV["RESEND_API_KEY"]))
+Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(provider: :postmark, api_key: ENV["POSTMARK_TOKEN"]))
+Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(provider: :mailgun, api_key: ENV["MAILGUN_KEY"], domain: "mg.example.com"))
+```
+
+> **If you configure nothing,** `Mail.deliver` raises `Lyn::Mail::DeliveryError` in production; elsewhere it keeps
+> the email (`Lyn::Mail.sent`) and prints "not sent (no mail driver configured)" to stderr.
 
 Pick the driver and the default sender in `bootstrap.rb` (the file `lyn.json` names as `"bootstrap"`, run once at
 startup):
@@ -489,6 +496,14 @@ Logging in with `new-password-123` now works. Details worth copying into your ow
 
 ## Sending email in the background
 
+```ruby
+Lyn::Mail.queue(to: user["email"], subject: "Welcome", html: html, delay: 0) # => job id
+```
+
+`Mail.queue` dispatches Lyn's built-in `lyn.mail` job: whichever process runs the queue (`lynr queue:work`, or
+`Lyn::Queue.work_next` in the web process) sends it, with the queue's retries. The longer example below defines its
+own job instead.
+
 A job queue sends the email in a separate worker process, so the request answers at once and a slow or failing
 mail server doesn't break it. The queue retries failed jobs. (More in
 [queue & schedule](queue-and-schedule.md).)
@@ -705,52 +720,33 @@ Use it exactly like `SmtpDriver` (`Lyn::Mail.use(LineSafeSmtpDriver.new(host: ..
 
 ## Testing emails
 
-Swap in an `ArrayDriver` in your test's `setup`, then look at `driver.sent`:
-
 ```ruby
-# test/signup_mail_test.rb — run with: ruby test/signup_mail_test.rb
-require "minitest/autorun"
-require "lyn_rails"
+def setup
+  @app = Lyn::Testing::AppTester.from_config(File.expand_path("..", __dir__)) # runs bootstrap.rb
+  Lyn::Mail.fake!                                    # after bootstrap: nothing leaves this process
+end
 
-class SignupMailTest < Minitest::Test
-  def setup
-    @app = Lyn::Testing::AppTester.from_config(File.expand_path("..", __dir__)) # also runs bootstrap.rb
-    @mail = Lyn::Mail::ArrayDriver.new
-    Lyn::Mail.use(@mail) # replaces the driver bootstrap.rb picked: nothing leaves this process
-  end
+def test_signup_sends_a_welcome_email
+  @app.post_json("/signup", { email: "ada@example.com", password: "correct-horse-battery" }).assert_status(302)
+  Lyn::Mail.assert_sent(to: "ada@example.com", subject: /Welcome/, count: 1) { |m| m.html.include?("dashboard") }
+  Lyn::Mail.sent(to: "ada@example.com").first.subject  # => "Welcome to My App"
+end
 
-  def test_signup_sends_a_welcome_email
-    email = "test-#{Time.now.to_f}@example.com"
-    @app.post_json("/signup", { email: email, password: "correct-horse-battery" }).assert_status(302)
-
-    assert_equal 1, @mail.sent.size
-    sent = @mail.sent.first
-    assert_equal email, sent.to
-    assert_equal "Welcome to My App", sent.subject
-    assert_includes sent.html, "Open your dashboard"
-  end
-
-  def test_short_password_sends_nothing
-    @app.post_json("/signup", { email: "short@example.com", password: "123" }).assert_status(422)
-    assert_empty @mail.sent
-  end
+def test_short_password_sends_nothing
+  @app.post_json("/signup", { email: "short@example.com", password: "123" }).assert_status(422)
+  Lyn::Mail.assert_nothing_sent
 end
 ```
 
-```text
-2 runs, 7 assertions, 0 failures, 0 errors, 0 skips
-```
-
-Call `Lyn::Mail.use(...)` **after** `AppTester.from_config`: building the app runs `bootstrap.rb`, which picks its
-own driver. `@mail.clear!` empties the list between steps of a longer test. `Lyn::Mail.reset!` puts back a fresh
-`ArrayDriver` and clears `default_from`.
+`assert_sent` fails the test (a `Minitest::Assertion`) when no message matches; `Lyn::Mail.reset!` goes back to
+the unconfigured driver.
 
 ---
 
 ## Common mistakes
 
-- **Configuring no driver.** The default `ArrayDriver` keeps emails in memory: no error, no email. Pick a driver
-  in `bootstrap.rb`.
+- **Configuring no driver.** Production raises `DeliveryError`; development only prints a line. Pick a driver in
+  `bootstrap.rb`.
 - **Expecting `LogDriver` to show the email.** It prints only to / from / subject. Use the `FileMailDriver`, a
   preview URL or Mailpit to see the content.
 - **Pointing `SmtpDriver` at a hosted provider** (port 587 or 465, with a username and password). It can't log in
