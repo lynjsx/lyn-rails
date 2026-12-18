@@ -541,8 +541,16 @@ module Lyn
         self
       end
 
+      # Leaves these columns out of the rows get/first return (Model.query sets the model's hidden columns)
+      def hide(*cols)
+        @hidden = cols.flatten.map { |c| c.to_s.downcase }
+        self
+      end
+
       def get
-        @conn.query(build_select_sql, @params)
+        rows = @conn.query(build_select_sql, @params)
+        return rows if @hidden.nil? || @hidden.empty?
+        rows.map { |row| row.reject { |k, _| @hidden.include?(k.to_s.downcase) } }
       end
 
       def first
@@ -655,8 +663,24 @@ module Lyn
         end
         private :normalize_column
 
+        # Columns left out of every row the model returns (all, find, where(...).get, create, update_by_id).
+        # Password columns are always left out: password, password_hash and Lyn::Auth.password_column.
+        #   hidden :api_token, :two_factor_secret
+        # To read one (to check a password), go around the model: Lyn::Db.table("users").where("email", e).first
+        def hidden(*cols)
+          @hidden = cols.flatten.map { |c| normalize_column(c) } unless cols.empty?
+          (Array(@hidden) + ["password", "password_hash", (defined?(Lyn::Auth) ? Lyn::Auth.password_column.downcase : nil)]).compact.uniq
+        end
+
+        # Drops the hidden columns from a row (a hash): for rows read another way
+        def to_public(row)
+          return row unless row.is_a?(Hash)
+          hide = hidden
+          row.reject { |k, _| hide.include?(k.to_s.downcase) }
+        end
+
         def query
-          Db.table(table_name)
+          Db.table(table_name).hide(hidden)
         end
 
         def all
@@ -678,7 +702,7 @@ module Lyn
           id = query.insert(attrs)
           id = nil unless id.is_a?(Integer)
           broadcast(:create, id)
-          id ? find(id) : attrs
+          id ? find(id) : to_public(attrs)
         end
 
         # The updated row; nil inside a sqlite3 CLI Db.transaction, where it can't be read back before COMMIT

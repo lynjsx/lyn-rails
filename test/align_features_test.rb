@@ -110,4 +110,25 @@ class AlignFeaturesTest < Minitest::Test
     writer.join
     assert_equal [{ "a" => "another request" }], db.query("SELECT a FROM t")
   end
+
+  # --- Models never hand out password hashes ----------------------------------------------------------------------------
+
+  class AccountUser < Lyn::Db::Model
+    table_name "users"
+    fillable :email, :password_hash, :api_token
+    hidden :api_token
+  end
+
+  def test_model_rows_leave_out_password_hash_and_hidden_columns
+    db = Lyn::Db.connect(File.join(@dir, "users.sqlite3"))
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, password_hash TEXT, api_token TEXT)")
+    created = AccountUser.create("email" => "a@x.io", "password_hash" => Lyn::Auth.hash_password("pw", iterations: 1000),
+                                 "api_token" => "t0k")
+    assert_equal({ "id" => 1, "email" => "a@x.io" }, created)
+    assert_equal [{ "id" => 1, "email" => "a@x.io" }], AccountUser.all
+    assert_equal({ "id" => 1, "email" => "a@x.io" }, AccountUser.find(1))
+    assert_equal [{ "id" => 1, "email" => "a@x.io" }], AccountUser.where("email", "a@x.io").get
+    assert_equal({ "id" => 1, "email" => "a@x.io" }, AccountUser.update_by_id(1, "email" => "a@x.io"))
+    assert_match(/\Apbkdf2/, Lyn::Db.table("users").first["password_hash"].to_s, "the table itself still has it")
+  end
 end
