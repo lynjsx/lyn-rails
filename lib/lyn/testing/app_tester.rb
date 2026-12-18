@@ -4,6 +4,7 @@ require "json"
 require "securerandom"
 require_relative "../http/request"
 require_relative "../http/app"
+require_relative "browser"
 
 module Lyn
   module Testing
@@ -115,6 +116,38 @@ module Lyn
         )
       end
 
+      %w[put patch delete].each do |verb|
+        define_method("#{verb}_json") do |path, data = {}, headers: {}|
+          dispatch(verb.upcase, path, headers: { "Content-Type" => "application/json", "Accept" => "application/json" }.merge(headers),
+                                      body: JSON.generate(data))
+        end
+      end
+
+      # The live() events on these channels since `since` that the acting user may see, as the browser gets them
+      def live(*channels, since: 0)
+        query = URI.encode_www_form("channels" => channels.join(","), "since" => since)
+        get("#{@app.project.config.live_path}?#{query}").assert_ok.json["events"]
+      end
+
+      # The block must publish on the channel, and the acting user must be allowed to hear it
+      #   t.assert_live("notes") { t.rpc("save_note", ["hi"]) }
+      def assert_live(channel)
+        events = live_during(channel) { yield }
+        raise AssertionError, "Expected an event on #{channel.inspect} that the acting user may see" if events.empty?
+        events
+      end
+
+      def assert_no_live(channel)
+        events = live_during(channel) { yield }
+        raise AssertionError, "Expected no event on #{channel.inspect}, got #{events.inspect}" unless events.empty?
+        self
+      end
+
+      # A headless browser on the app, as the same user (see Browser)
+      def browser(path = nil, timeout: 20)
+        Browser.new(@app, path, timeout: timeout)
+      end
+
       def post_multipart(path, fields: {}, files: {}, headers: {})
         boundary = "----LynBoundary#{SecureRandom.hex(8)}"
         body = +"".b
@@ -146,6 +179,12 @@ module Lyn
       end
 
       private
+
+      def live_during(channel)
+        before = Runtime::LiveHub.cursor
+        yield
+        live(channel, since: before)
+      end
 
       def dispatch(method, path, headers: {}, body: "")
         req = Http::Request.build(
