@@ -21,7 +21,15 @@ module Lyn
       def []=(name, value)
         key = name.to_s.downcase
         raise ArgumentError, "Invalid header name #{name.inspect}" unless HEADER_NAME.match?(key)
-        @headers[key] = self.class.clean_header_value(value)
+        @headers[key] = value.is_a?(Array) ? value.map { |v| self.class.clean_header_value(v) } : self.class.clean_header_value(value)
+      end
+
+      # Adds a value to a header that may be sent several times (set-cookie): the value becomes an Array, which Rack 3
+      # and the built-in server send as one header line each
+      def add_header(name, value)
+        key = name.to_s.downcase
+        prev = @headers[key]
+        self[key] = prev.nil? ? value : [*Array(prev), value]
       end
 
       def self.clean_header_value(value)
@@ -29,7 +37,12 @@ module Lyn
       end
 
       def to_rack
-        [@status, @headers, @body]
+        headers = @headers
+        # Rack 2 takes repeated headers as one value with a newline between them
+        if defined?(::Rack::RELEASE) && ::Rack::RELEASE.to_i < 3 && headers.values.any?(Array)
+          headers = headers.transform_values { |v| v.is_a?(Array) ? v.join("\n") : v }
+        end
+        [@status, headers, @body]
       end
 
       def body_string

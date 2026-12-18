@@ -239,7 +239,7 @@ module Lyn
         headers.each do |k, v|
           name = k.to_s
           next unless Response::HEADER_NAME.match?(name)
-          sock.write("#{name}: #{Response.clean_header_value(v)}\r\n")
+          Array(v).each { |one| sock.write("#{name}: #{Response.clean_header_value(one)}\r\n") }
         end
       end
 

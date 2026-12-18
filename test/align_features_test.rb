@@ -7,6 +7,7 @@ require "json"
 require "stringio"
 require "open3"
 require "rbconfig"
+require "uri"
 require_relative "../lib/lyn_rails"
 
 # Feature alignment with the other Lyn ports (align-features branch): each test names the gap or bug it closes.
@@ -304,5 +305,168 @@ class AlignFeaturesTest < Minitest::Test
     bad = get(app, "/api/notes/abc")
     assert_equal 400, bad.status
     assert_includes bad.body_string, "expected an integer"
+  end
+
+  # --- F30 / F31: attempt, session cookies, typed tokens, OAuth -------------------------------------------------------
+
+  def auth_app
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    db = Lyn::Db.connect(File.join(@dir, "auth.sqlite3"))
+    db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT, role TEXT, password_hash TEXT)")
+    Lyn::Db.table("users").insert("email" => "ada@x.io", "role" => "admin",
+                                  "password_hash" => Lyn::Auth.hash_password("correct horse", iterations: 10_000))
+    write_project(
+      "ui/api.lynr" => <<~'LYNR'
+        route "/login", method: "POST"
+        def sign_in(email, password)
+          user = Lyn::Auth.attempt("email" => email, "password" => password)
+          user ? { "ok" => true, "user" => user } : Lyn::Http::Response.json({ "ok" => false }, status: 401)
+        end
+
+        route "/logout", method: "POST"
+        def sign_out
+          Lyn::Auth.logout
+          { "ok" => true }
+        end
+
+        auth
+        route "/api/me", method: "GET"
+        def me(request)
+          { "user" => request.user }
+        end
+      LYNR
+    )
+  end
+
+  def form_post(app, path, body, cookie: nil)
+    headers = { "Content-Type" => "application/x-www-form-urlencoded" }
+    headers["Cookie"] = cookie if cookie
+    app.handle(Lyn::Http::Request.build(method: "POST", path: path, headers: headers, body: body, remote_addr: "203.0.113.9"))
+  end
+
+  def test_attempt_signs_in_with_a_session_cookie_and_logout_ends_it
+    app = auth_app
+    assert_equal 401, form_post(app, "/login", "email=ada@x.io&password=wrong").status
+    assert_equal 401, form_post(app, "/login", "email=nobody@x.io&password=correct+horse").status
+    res = form_post(app, "/login", "email=ada@x.io&password=correct+horse")
+    assert_equal 200, res.status
+    body = JSON.parse(res.body_string)
+    refute body["user"].key?("password_hash"), "the hash never leaves the server"
+    cookie = Array(res.headers["set-cookie"]).first.to_s[/\Alyn_session=[^;]+/]
+    assert cookie, "login writes the session cookie"
+    assert_match(/HttpOnly; SameSite=Lax; Max-Age=/, Array(res.headers["set-cookie"]).first)
+
+    me = app.handle(Lyn::Http::Request.build(method: "GET", path: "/api/me", headers: { "Cookie" => cookie }))
+    assert_equal 200, me.status
+    assert_equal({ "id" => 1, "email" => "ada@x.io", "role" => "admin" }, JSON.parse(me.body_string)["user"])
+    assert_equal 401, app.handle(Lyn::Http::Request.build(method: "GET", path: "/api/me")).status
+    assert Lyn::Auth.needs_rehash?(Lyn::Db.table("users").first["password_hash"]) == false, "the old hash was upgraded"
+
+    out = form_post(app, "/logout", "", cookie: cookie)
+    assert_match(/\Alyn_session=; .*Max-Age=0/, Array(out.headers["set-cookie"]).first)
+    again = app.handle(Lyn::Http::Request.build(method: "GET", path: "/api/me", headers: { "Cookie" => cookie }))
+    assert_equal 401, again.status, "the old cookie was revoked"
+  ensure
+    Lyn::Auth.secret = nil
+  end
+
+  def test_bearer_tokens_with_type_audience_and_leeway
+    app = auth_app
+    user = Lyn::Db.table("users").first
+    token = Lyn::Auth.issue_token(user, ttl: 60)
+    me = app.handle(Lyn::Http::Request.build(method: "GET", path: "/api/me", headers: { "Authorization" => "Bearer #{token}" }))
+    assert_equal 200, me.status
+    assert_equal "ada@x.io", JSON.parse(me.body_string)["user"]["email"]
+
+    refresh = Lyn::Auth.issue_token(user, type: "refresh")
+    bad = app.handle(Lyn::Http::Request.build(method: "GET", path: "/api/me", headers: { "Authorization" => "Bearer #{refresh}" }))
+    assert_equal 401, bad.status, "a refresh token is not an access token"
+
+    aud = Lyn::Auth.sign_token({ "x" => 1 }, purpose: "api", audience: "mobile")
+    assert_equal({ "x" => 1, "_exp" => Lyn::Auth.send(:token_claims, aud)["_exp"] }, Lyn::Auth.verify_token(aud, purpose: "api", audience: "mobile"))
+    assert_nil Lyn::Auth.verify_token(aud, purpose: "api", audience: "web")
+    assert_nil Lyn::Auth.verify_token(aud, purpose: "api"), "made for an audience: refused without it"
+
+    old = Lyn::Auth.sign_token({ "x" => 1 }, purpose: "api", ttl: -5)
+    assert_nil Lyn::Auth.verify_token(old, purpose: "api")
+    assert Lyn::Auth.verify_token(old, purpose: "api", leeway: 30)
+  ensure
+    Lyn::Auth.secret = nil
+  end
+
+  def test_oauth_provider_preset_state_cookie_code_exchange_and_user_fetch
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    oauth = Lyn::Auth::OAuth
+    oauth.reset!
+    oauth.provider(:github, client_id: "cid", client_secret: "csecret", redirect_uri: "http://localhost/cb")
+    calls = []
+    oauth.http = lambda do |method, url, _headers, body|
+      calls << [method, url, body]
+      case url
+      when /access_token/ then [200, '{"access_token":"gho_1"}']
+      when %r{/user\z} then [200, '{"id":42,"login":"ada","name":null,"email":null,"avatar_url":"a.png"}']
+      when /emails/ then [200, '[{"email":"x@y.z","primary":false,"verified":true},{"email":"ada@x.io","primary":true,"verified":true}]']
+      end
+    end
+    res = oauth.redirect(:github, req: nil)
+    assert_equal 302, res.status
+    loc = URI(res.headers["location"])
+    assert_equal "github.com", loc.host
+    q = URI.decode_www_form(loc.query).to_h
+    assert_equal "S256", q["code_challenge_method"]
+    cookie = res.headers["set-cookie"][/\Alyn_oauth=[^;]+/]
+
+    cb = ->(qs, c = cookie) { Lyn::Http::Request.build(method: "GET", path: "/cb?#{qs}", headers: { "Cookie" => c.to_s }) }
+    assert_raises(oauth::Error) { oauth.callback(:github, cb.call("code=c1&state=forged")) }
+    assert_raises(oauth::Error) { oauth.callback(:github, cb.call("code=c1&state=#{q['state']}", nil)) }
+    profile = oauth.callback(:github, cb.call("code=c1&state=#{q['state']}"))
+    assert_equal({ "provider" => "github", "id" => "42", "email" => "ada@x.io", "name" => "ada" },
+                 profile.slice("provider", "id", "email", "name"))
+    token_body = URI.decode_www_form(calls.first[2]).to_h
+    assert_equal "c1", token_body["code"]
+    refute_empty token_body["code_verifier"], "PKCE verifier sent with the exchange"
+  ensure
+    Lyn::Auth::OAuth.reset!
+    Lyn::Auth.secret = nil
+  end
+
+  def test_oauth_custom_oidc_provider_over_real_http_to_a_local_fake
+    require "socket"
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    server = TCPServer.new("127.0.0.1", 4760)
+    seen = []
+    thread = Thread.new do
+      2.times do
+        c = server.accept
+        line = c.gets.to_s
+        headers = {}
+        while (h = c.gets) && h != "\r\n"
+          k, v = h.split(":", 2)
+          headers[k.downcase] = v.to_s.strip
+        end
+        c.read(headers["content-length"].to_i) if headers["content-length"]
+        seen << [line.split[0, 2].join(" "), headers["authorization"]]
+        body = line.include?("/token") ? '{"access_token":"at1"}' : '{"sub":"u-9","email":"g@x.io","name":"Grace"}'
+        c.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
+        c.close
+      end
+    end
+    oauth = Lyn::Auth::OAuth
+    oauth.reset!
+    oauth.provider(:acme, client_id: "c", client_secret: "s", redirect_uri: "http://localhost/cb", scope: "openid email",
+                          authorize_url: "http://127.0.0.1:4760/authorize", token_url: "http://127.0.0.1:4760/token",
+                          user_url: "http://127.0.0.1:4760/userinfo")
+    res = oauth.redirect(:acme, req: nil)
+    state = URI.decode_www_form(URI(res.headers["location"]).query).to_h["state"]
+    cookie = res.headers["set-cookie"][/\Alyn_oauth=[^;]+/]
+    req = Lyn::Http::Request.build(method: "GET", path: "/cb?code=abc&state=#{state}", headers: { "Cookie" => cookie })
+    profile = oauth.callback(:acme, req)
+    thread.join(5)
+    assert_equal({ "provider" => "acme", "id" => "u-9", "email" => "g@x.io", "name" => "Grace" }, profile.slice("provider", "id", "email", "name"))
+    assert_equal [["POST /token", nil], ["GET /userinfo", "Bearer at1"]], seen
+  ensure
+    server&.close
+    Lyn::Auth::OAuth.reset!
+    Lyn::Auth.secret = nil
   end
 end

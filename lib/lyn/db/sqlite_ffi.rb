@@ -169,12 +169,13 @@ module Lyn
           end
           @api[:busy_timeout].call(@db, @busy_timeout_ms)
           @pid = Process.pid
-          ObjectSpace.define_finalizer(self, self.class.closer(@api[:close], @db))
+          ObjectSpace.define_finalizer(self, self.class.closer(@api[:close], @db, @pid))
         end
 
-        # Built outside the instance, so the finalizer doesn't keep the object it finalizes alive
-        def self.closer(close_fn, db)
-          proc { close_fn.call(db) }
+        # Built outside the instance, so the finalizer doesn't keep the object it finalizes alive. Only the process
+        # that opened the connection closes it: a forked child that exits must not touch its parent's handle.
+        def self.closer(close_fn, db, pid)
+          proc { close_fn.call(db) if Process.pid == pid }
         end
 
         # A forked child (a preforking server, a worker) gets its own connection: sharing the parent's corrupts it

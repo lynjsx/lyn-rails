@@ -126,7 +126,8 @@ module Lyn
         dispatch_with_middleware(req).to_rack
       end
 
-      AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request].freeze
+      AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request
+                      lyn_response_cookies lyn_http_request].freeze
 
       # Runs the block with this thread's signed-in user and Permissions.grant put back as they were afterwards. A web
       # server's threads serve one visitor after another: without this, a user a middleware or page signed in with
@@ -213,7 +214,11 @@ module Lyn
           next_fn = chain
           chain = ->(r) { mw.call(r, next_fn) }
         end
+        # Cookies Lyn::Auth.login/logout set while the request runs go on its response
+        jar = Thread.current[:lyn_response_cookies] = []
+        Thread.current[:lyn_http_request] = req
         res = chain.call(req)
+        jar.each { |c| res.add_header("set-cookie", c) }
         cfg = @project.config
         (cfg.security_headers || {}).each do |k, v|
           key = k.to_s.downcase
@@ -334,6 +339,7 @@ module Lyn
         return req.user = @project.config.auth_resolver.call(req) if @project.config.auth_resolver
         user = req.user
         user = @admin_panel.session_user(req) if user.nil? && @admin_panel
+        user = Lyn::Auth.user_from_request(req) if user.nil?
         user = Lyn::Auth.current_user if user.nil?
         req.user = user
       end
