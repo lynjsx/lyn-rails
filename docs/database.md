@@ -2,7 +2,7 @@
 
 `Lyn::Db` is the database layer that ships with lyn-rails. It gives you:
 
-- a **SQLite driver** that needs no gems (it talks to the `sqlite3` command-line program),
+- a **SQLite driver** that needs no gems (libsqlite3 in process through Fiddle, or the `sqlite3` program),
 - a **query builder** that writes safe SQL for you (`Lyn::Db.table("posts").where(...).get`),
 - a small **`Model` base class** that can tell open browser pages when data changes (`live_channel`),
 - a **migrator** that creates and changes tables in order, once each,
@@ -15,23 +15,31 @@ browser tab. If a word is new to you, the [concepts](concepts.md) page has a glo
 > **Who this is for:** you know basic Ruby, HTML and a little SQL (`SELECT`, `INSERT`, `WHERE`).
 > You don't need to know Rails or ActiveRecord.
 
-## Before you start: how the built-in SQLite driver works
+## Before you start: the built-in SQLite drivers
 
-SQLite keeps a whole database in one file (for example `storage/app.sqlite3`). There is no database
-server to install or run.
+```ruby
+db = Lyn::Db.connect("storage/app.sqlite3")             # :sqlite, in process (libsqlite3 through Fiddle)
+db.driver                                                # => :sqlite
+Lyn::Db.connect("storage/app.sqlite3", driver: :sqlite_cli) # the sqlite3 program, a process per query
+```
 
-The built-in driver does **not** use a Ruby gem. For every query it starts the `sqlite3` program,
-sends it the SQL, and reads the rows back as JSON. Some consequences are worth knowing early:
+The default driver opens libsqlite3 inside Ruby with Fiddle (no gem): values are bound with `sqlite3_bind_*`,
+transactions are real, and a query costs microseconds. If Fiddle or libsqlite3 can't be loaded it falls back to the
+`sqlite3` program, which gets values as hex literals (`CAST(X'..' AS TEXT)`), so no value can end its literal.
 
-| Fact | What it means for you |
-| --- | --- |
-| The `sqlite3` program must be installed and on your `PATH`. | macOS ships it. On Debian/Ubuntu: `apt install sqlite3`. Check with `sqlite3 --version`. |
-| Each query starts a new process (a few milliseconds each). | Fine for prototypes, internal tools and small sites. For busy apps, use a [native connection](#using-activerecord-or-another-native-driver). |
-| `":memory:"` (the default path) doesn't keep data between queries. | Each process gets its own empty in-memory database. **Always pass a file path.** |
-| `transaction { }` collects the block's writes and runs them as one `BEGIN IMMEDIATE ... COMMIT`. | All or nothing, but reads inside the block raise. See [Raw SQL and transactions](#raw-sql-and-transactions). |
-| A write waits up to 5 seconds for another one to finish, then fails with `database is locked`. | SQLite allows one writer at a time. Fine for low write traffic; otherwise use a native connection. |
+| Driver | Needs | Transactions | `":memory:"` |
+| --- | --- | --- | --- |
+| `:sqlite` | Fiddle (in Ruby; on Ruby 3.5+ under Bundler add `gem "fiddle"`) and libsqlite3 | `BEGIN IMMEDIATE` / savepoints, reads inside work | one database, kept |
+| `:sqlite_cli` | the `sqlite3` program on `PATH` | writes collected, run as one script; reads inside raise | empty for each query |
 
-Rows always come back as Ruby hashes with **string keys**: `post["title"]`, not `post[:title]`.
+```ruby
+Lyn::Db::SqliteFfi.available?   # => true when the in-process driver can be used
+ENV["LYN_SQLITE_LIB"] = "/opt/homebrew/opt/sqlite/lib/libsqlite3.dylib" # pick a libsqlite3
+ENV["LYN_SQLITE_DRIVER"] = "cli" # force the sqlite3 program
+```
+
+Rows always come back as Ruby hashes with **string keys**: `post["title"]`, not `post[:title]`. A write waits up
+to 5 seconds for another one to finish, then fails with `database is locked`.
 
 ## Lazy Registration vs Eager Connection
 
@@ -343,9 +351,8 @@ becomes this SQL, with the values `["published", "ada", "grace"]` bound to the `
 SELECT "id", "title" FROM "posts" WHERE "status" = ? AND "author" IN (?, ?) ORDER BY "id" DESC LIMIT 10 OFFSET 0
 ```
 
-On the built-in SQLite driver, each value is quoted (single quotes are doubled) and written in place of
-its `?` just before the SQL goes to `sqlite3`. On a native connection the adapter's own quoting does it.
-Either way, a value can't change the shape of the query.
+The in-process driver binds each value to its `?`; the `sqlite3` program gets it as a hex literal; a native
+connection's adapter quotes it. Either way, a value can't change the shape of the query.
 
 ### Query builder reference
 
@@ -410,7 +417,7 @@ Output, run after `script/try_db.rb`:
 [{"n" => 1}]
 true
 []
-SQLite error: Parse error near line 1: no such table: nope (SQL: SELECT * FROM nope)
+SQLite error: no such table: nope (SQL: SELECT * FROM nope)
 ```
 
 - `query(sql, params)` returns an array of hashes. `query_one` returns the first hash or `nil`.
@@ -421,12 +428,17 @@ SQLite error: Parse error near line 1: no such table: nope (SQL: SELECT * FROM n
   `Lyn::Db::Error` instead of being sent.
 - SQL errors raise `Lyn::Db::Error` with SQLite's message and the SQL.
 
-`db.transaction { |db| ... }` runs the block inside the native driver's transaction when the connection
-is native. On the built-in SQLite driver, each statement would be its own `sqlite3` process, so the block's
-writes are collected and run at the end as one `BEGIN IMMEDIATE; ...; COMMIT;` script that stops at the first
-error: all of them happen or none do, and if the block raises nothing is written. A read inside the block raises
-`Lyn::Db::Error` (it couldn't see the pending writes), and `insert` returns `true` there instead of the new id.
-Migrations run this way, so one that fails half way is not recorded and leaves no partial changes.
+```ruby
+db.transaction do
+  id = db.table("posts").insert("title" => "Draft")   # the new id, also inside the transaction
+  db.query_one("SELECT title FROM posts WHERE id = ?", [id]) # reads see the transaction's writes
+  db.transaction { db.execute("DELETE FROM posts"); raise "undo" } rescue nil # a savepoint: only this is undone
+end
+```
+
+On the in-process driver (and native ones) this is a real transaction; if the block raises, nothing is written.
+On `:sqlite_cli` the writes are collected and run as one `BEGIN IMMEDIATE ... COMMIT` script, a read inside raises
+and `insert` returns `true` instead of the id.
 
 A transaction belongs to the thread that opened it. Writes made by other threads meanwhile (other requests, or a thread
 started inside the block) are not part of it.
@@ -517,7 +529,8 @@ Every method is a **class method**, and every row is a plain hash. There are no 
 | `table_name "posts"` | Set the table. Without it: the lowercased class name plus `s`. `User` → `users`, but `BlogPost` → `blogposts`. |
 | `fillable :a, :b` / `guarded :role` / `guarded` | Columns `create` and `update_by_id` may set: only these / all but these / all. With neither, they raise `Lyn::Db::Error`. Names are compared case-folded, as SQL reads them (`" ROLE"` is `role`). |
 | `live_channel "posts"` | After `create`, `update_by_id` and `destroy`, notify this live channel (inside a transaction: once it commits). |
-| `Post.query` | A fresh query builder for the table. |
+| `hidden :api_token` | Columns left out of every row the model returns. `password`, `password_hash` and `Lyn::Auth.password_column` are always left out; read them with `Lyn::Db.table("users")`. |
+| `Post.query` | A fresh query builder for the table (its rows without the hidden columns). |
 | `Post.all` | Every row. There's no limit, so be careful on big tables. |
 | `Post.find(id)` | One row by `id`, or `nil`. |
 | `Post.where(...)` | Same as `Post.query.where(...)`. Finish with `.get`, `.first`, `.count`, ... |
@@ -844,8 +857,8 @@ created in one process only reaches browsers connected to that same process.
 
 - **Pasting values into SQL.** `"... WHERE title = '#{title}'"` lets users run their own SQL. Always use
   the builder or a `?` placeholder with a values array, even for values you "know" are safe.
-- **Using `:memory:` or no path with the built-in driver.** Each query starts a new `sqlite3` process
-  with its own empty in-memory database. Pass a file path.
+- **Using `:memory:` or no path.** In process it lasts as long as the process; on `:sqlite_cli` each query gets
+  a new empty database. Pass a file path.
 - **A relative database path.** `"storage/app.sqlite3"` depends on where you start the server. Use
   `File.expand_path("storage/app.sqlite3", __dir__)` in `bootstrap.rb`.
 - **Symbol keys.** Rows have string keys: `post["title"]`. `post[:title]` is `nil`.

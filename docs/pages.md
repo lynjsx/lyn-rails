@@ -80,14 +80,21 @@ title "Posts from 12/2026". `/archive` alone and `/archive/2026` are not matched
 
 Things to know:
 
-- **Parameters are always strings.** Convert them yourself: `year.to_i`.
-- They are URL-decoded: `/archive/2026/d%C3%A9c` gives `month = "déc"`.
-- Arguments **with** a default (`def Archive(year:, month: "1")`) are not part of the URL, and the router never fills
-  them in.
-- Visitors can type anything into a URL. Check parameters before you use them (does the post exist? is the number in
-  range?).
-- A page component cannot read the query string (`?page=2`) on the server in this version. Put values you need on
-  the server in the path instead, as in [Pagination in the URL](#example-pagination-in-the-url).
+- Untyped parameters are strings, URL-decoded: `/archive/2026/d%C3%A9c` gives `month = "déc"`.
+- Visitors can type anything into a URL. Check parameters before you use them (does the post exist?).
+
+### Typed parameters and the query string
+
+```ruby
+# ui/pages/user.lynr  ->  /user/:id
+def User(id: Integer, tab: "profile", page: 1)
+  sort = Page.query("sort") # any query value, nil when absent
+  return <h1>User {id + 1}, tab {tab}, page {page}, sort {sort}</h1>
+end
+```
+
+`id: Integer` (or `Float`, `String`) is a required, typed path segment: `/user/abc` is a 404. Keywords with a
+default come from the query string (`/user/7?tab=posts&page=2`), typed by their default; a wrong type answers 400.
 
 ---
 
@@ -514,6 +521,7 @@ browser code.
 | `Page.status(404)` | Sets the HTTP status code of the page. | no |
 | `Page.redirect("/new", status: 301)` | Answers with a redirect instead of the page (default status 302). | yes: navigates |
 | `Page.path` | The current path, such as `/posts/hello-lyn` (no query string). | yes |
+| `Page.query("tab")` / `Page.query` | One value of the request's query string (nil when absent) / all of them. | no |
 
 ---
 
@@ -629,16 +637,17 @@ without the ability get `403`. How users sign in, and how abilities are checked,
 **2. Using bracket file names.** `ui/pages/users/[id].lynr` gets no URL in Lyn Rails. Use `def User(id:)` in
 `ui/pages/user.lynr`, or `route "/users/:id"`.
 
-**3. Forgetting that parameters are strings.** `id == 5` is always false for `id = "5"`. Use `id.to_i == 5`.
+**3. Forgetting that untyped parameters are strings.** `id == 5` is always false for `id = "5"`. Write
+`def User(id: Integer)`, or use `id.to_i == 5`.
 
-**4. Giving a route parameter a default value.** `def User(id: nil)` makes `id` optional, so it is not added to the
-URL and is always `nil`. Route parameters must be required keyword arguments.
+**4. Giving a route parameter a value default.** `def User(id: nil)` makes `id` a query parameter (`?id=`), not
+part of the URL. For a typed segment, use `id: Integer`.
 
 **5. Calling a helper from another page file.** Helpers are private to their file. Move shared code to
 `bootstrap.rb`.
 
-**6. Expecting the server to see the query string.** Page components only get path parameters. Use the path for
-values the server needs.
+**6. Reading the query string by hand.** Give the page a keyword with a default (`page: 1`) or call
+`Page.query("page")`.
 
 **7. Expecting all state to survive navigation.** With `"spa"`, the islands of a layout both pages share keep their
 state, and `context()` values carry over; the islands of the page itself start again from what the server renders,

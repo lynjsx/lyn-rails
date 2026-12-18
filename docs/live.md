@@ -21,7 +21,8 @@ If words like "island" or "server function" are new to you, read [concepts](conc
 - **Server-sent events (SSE)**: one long HTTP response that the server keeps open and writes events into as they
   happen. Lyn's server offers this too, for your own scripts and tools (see
   [below](#built-in-scalability-architecture)).
-- **LiveHub**: the part of Lyn that keeps the recent events in memory and answers the browsers.
+- **LiveHub**: the part of Lyn that keeps the recent events (in memory, or in the database with
+  `Lyn::Live.use_database`) and answers the browsers.
   `Lyn::Live` is a short name for `Lyn::Runtime::LiveHub`.
 
 ## How it works, in four steps
@@ -511,12 +512,16 @@ data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
 
 ### Limits to know
 
-- **Events live in the memory of one Ruby process.** LiveHub keeps the last 1000 events in that process. A
-  notification made in another process (a separate `lynr queue:work` worker, a second server, a Rails console,
-  Sidekiq, a second Puma worker in cluster mode) does not reach browsers polling this one. Run the web server as
-  a single process (threads are fine) and publish from that process. The
-  [queue guide](queue-and-schedule.md#running-the-worker) shows how to run jobs inside the web process for this
-  reason.
+- **Several processes: use the database transport.**
+
+  ```ruby
+  # bootstrap.rb, after Lyn::Db.connect
+  Lyn::Live.use_database   # events in _lyn_live_events, kept an hour
+  ```
+
+  Without it, events live in one process's memory (the last 1000), and a notification from another process (a
+  `lynr queue:work` worker, a second server, a console) never reaches this one's browsers. With it, polls and SSE
+  streams read the table, so every process that loads `bootstrap.rb` shares them.
 - Restarting the server clears the events and restarts the cursor at 0. Open pages keep their higher cursor and
   may miss events until the counter passes it, so reload open pages after a restart.
 
@@ -544,7 +549,7 @@ data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
 2. Is `bootstrap.rb` loaded at all? `lyn.json` needs `"bootstrap": "bootstrap.rb"`. After editing `bootstrap.rb`,
    restart the server.
 3. Do the names match exactly? `live("order", ...)` and `live_notify("orders")` are different channels.
-4. Was the notification made in the same process as the server? See [Limits to know](#limits-to-know).
+4. Was the notification made in another process without `Lyn::Live.use_database`? See [Limits to know](#limits-to-know).
 5. Is the guard returning false for this user? Test it with `Lyn::Live.authorized?`.
 
 **The browser console shows `[Lyn] live refresh job_progress failed: ... Unknown server function`.** The second
