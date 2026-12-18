@@ -95,7 +95,9 @@ module Lyn
       class Database
         attr_reader :lock
 
-        def initialize(path, busy_timeout_ms:)
+        # on_open: statements each new connection starts with (its PRAGMAs)
+        def initialize(path, busy_timeout_ms:, on_open: [])
+          @on_open = on_open
           @api = SqliteFfi.api or raise Error, "libsqlite3 could not be loaded"
           @path = path
           @busy_timeout_ms = busy_timeout_ms
@@ -170,6 +172,7 @@ module Lyn
           @api[:busy_timeout].call(@db, @busy_timeout_ms)
           @pid = Process.pid
           ObjectSpace.define_finalizer(self, self.class.closer(@api[:close], @db, @pid))
+          @on_open.each { |sql| run(sql) }
         end
 
         # Built outside the instance, so the finalizer doesn't keep the object it finalizes alive. Only the process

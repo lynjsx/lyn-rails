@@ -151,90 +151,81 @@ ActiveRecord.
 
 Differences on a native connection:
 
-- `insert` returns `true`, not the new id.
-- `Lyn::Db::Model.create` relies on that id, so on a native connection it **can't find the row it just
-  created** (it looks up `id = TRUE`). In Rails, create rows with your ActiveRecord models. See
-  [Rails integration](rails-integration.md) for `Lyn::Rails::LiveModel`, which sends live updates from
-  ActiveRecord.
+- `insert` returns the new id on ActiveRecord connections and the `sqlite3` gem, and `true` on a driver that
+  can't say (there `Model.create` returns the attributes it was given).
+- In a Rails app, keep using your ActiveRecord models. See [Rails integration](rails-integration.md) for
+  `Lyn::Rails::LiveModel`, which sends live updates from ActiveRecord.
 - `transaction { }` uses the native driver's transaction (ActiveRecord's, for an adapter).
 - The block passed to `register` runs once, so every request shares the connection object it returned.
 
-## Schema Migrations (`Lyn::Db::Migrator`)
+## Schema Migrations
 
-A **migration** is a named, numbered change to your database structure: "create the posts table", "add
-an author column". You keep them in a list, in order. The migrator runs the ones the database hasn't
-seen yet and records each name in a table called `_lyn_migrations`. Running it again does nothing. Every
-copy of the app (your laptop, a teammate's, production) ends up with the same tables.
-
-Lyn doesn't impose a folder for migrations. A simple layout is one Ruby file with the list and one
-script that runs it:
-
-```ruby
-# db/migrations.rb
-MIGRATIONS = [
-  ["001_create_posts", <<~SQL],
-    CREATE TABLE posts (
-      id         INTEGER PRIMARY KEY AUTOINCREMENT,
-      title      TEXT    NOT NULL,
-      body       TEXT    NOT NULL DEFAULT '',
-      status     TEXT    NOT NULL DEFAULT 'draft',
-      created_at TEXT    NOT NULL DEFAULT (datetime('now'))
-    );
-  SQL
-  ["002_add_author_to_posts", "ALTER TABLE posts ADD COLUMN author TEXT NOT NULL DEFAULT 'anonymous';"],
-  ["003_create_users", <<~SQL],
-    CREATE TABLE users (
-      id         INTEGER PRIMARY KEY AUTOINCREMENT,
-      name       TEXT NOT NULL,
-      avatar_key TEXT
-    );
-  SQL
-]
+```bash
+lynr make:migration create_posts      # db/migrations/20261218101530_create_posts.rb
+lynr migrate                          # run the ones this database hasn't had, as one batch
+lynr migrate:status
+lynr migrate:rollback --steps 1       # undo the last batch
 ```
 
 ```ruby
-# db/migrate.rb
-require "lyn_rails"
-require_relative "../bootstrap"
-require_relative "migrations"
+# db/migrations/20261218101530_create_posts.rb
+Lyn::Db.migration do
+  up do |schema, db|
+    schema.create("users") do |t|
+      t.id
+      t.string("name", 80)
+      t.string("email").unique.nullable
+      t.string("avatar_key").nullable
+    end
+    schema.create("posts") do |t|
+      t.id
+      t.string("title", 140)
+      t.text("body").default("")
+      t.string("status", 20).default("draft")
+      t.string("author", 80).default("anonymous")
+      t.timestamps                                            # created_at, updated_at
+      t.index("author", "status")
+    end
+    schema.create("comments") do |t|
+      t.id
+      t.foreign_id("post_id").constrained.cascade_on_delete   # references posts (id)
+      t.text("body")
+    end
+  end
 
-ran = Lyn::Db::Migrator.new.run(MIGRATIONS)
-puts ran.empty? ? "Nothing to migrate." : "Ran: #{ran.join(', ')}"
+  down { |schema| %w[comments posts users].each { |name| schema.drop(name) } }
+end
 ```
-
-Run it from the app folder (with Bundler: `bundle exec ruby db/migrate.rb`):
-
-```text
-$ ruby db/migrate.rb
-Ran: 001_create_posts, 002_add_author_to_posts, 003_create_users
-$ ruby db/migrate.rb
-Nothing to migrate.
-```
-
-`run` returns the names it ran, in order. `Migrator.new` uses the `:default` connection; for another one,
-pass it: `Lyn::Db::Migrator.new(Lyn::Db.connection(:analytics))`. The record of what ran looks like this:
 
 ```ruby
-Lyn::Db.connection.query("SELECT name, applied_at FROM _lyn_migrations ORDER BY name")
-# => [{"name" => "001_create_posts", "applied_at" => "2026-12-16T04:40:55Z"},
-#     {"name" => "002_add_author_to_posts", "applied_at" => "2026-12-16T04:40:55Z"},
-#     {"name" => "003_create_users", "applied_at" => "2026-12-16T04:40:55Z"}]
+# Columns: string(name, length) text integer big_integer float decimal(name, 10, 2) boolean date datetime json foreign_id
+# Modifiers: .nullable .default(value) .default(:now) .unique .index .references("users", "id") .on_delete("set null")
+schema.table("posts") { |t| t.string("color").nullable; t.drop_column("author") }
+schema.rename("posts", "articles")
+schema.drop_if_exists("articles")
+schema.table?("posts")             # => true
+schema.column?("posts", "title")   # => true
+schema.raw("CREATE VIEW recent AS SELECT * FROM posts ORDER BY id DESC LIMIT 10")
 ```
 
-Rules that keep migrations safe:
+The builder writes the SQL of the connection's database (SQLite, PostgreSQL, MySQL/MariaDB). A migration and its
+record commit together; never edit one that already ran somewhere, add a new one.
 
-- **Never edit a migration that already ran somewhere.** The migrator matches by name only, so an edited
-  `001_create_posts` won't run again. Add a new migration (`004_...`) instead.
-- **Only add to the end of the list.** Migrations run in list order.
-- **Keep one statement per migration when you can.** If a migration with several statements fails half
-  way, the statements before the error stay applied and the name is *not* recorded. The next run repeats
-  them and fails again (`table ... already exists`). A single SQLite statement either fully applies or
-  doesn't apply at all.
-- Migrations only go forward. To undo something, write a new migration that undoes it.
+```sql
+-- db/migrations/20261218101600_add_author.sql: plain SQL works too (lynr make:migration add_author --sql)
+ALTER TABLE posts ADD COLUMN author TEXT NOT NULL DEFAULT 'anonymous';
+-- down
+ALTER TABLE posts DROP COLUMN author;
+```
 
-Where to run migrations: a deploy step (`ruby db/migrate.rb`) is the usual choice. For a small app you
-can also call `Lyn::Db::Migrator.new.run(MIGRATIONS)` at the end of `bootstrap.rb`. That opens the
-database at startup instead of lazily.
+```ruby
+# From Ruby: a folder, or a list of [name, SQL or callable]
+Lyn::Db::Migrator.new.run_dir("db/migrations")                          # => ["20261218101530_create_posts", ...]
+Lyn::Db::Migrator.new(Lyn::Db.connection(:analytics)).run([["001_hits", "CREATE TABLE hits (url TEXT);"]])
+```
+
+SQLite checks `REFERENCES` only on a connection that asks for it:
+`Lyn::Db.connect("storage/app.sqlite3", foreign_keys: true)`.
 
 ## Fluent Query Builder
 
@@ -359,26 +350,58 @@ connection's adapter quotes it. Either way, a value can't change the shape of th
 | Method | What it does |
 | --- | --- |
 | `Lyn::Db.table(name, connection: :default)` | Start a query on a table. |
-| `.select("col", ...)` | Pick columns. Default is `*` (all). Plain column names only, no `COUNT(*)` or `AS`. |
+| `.select("col", ...)` | Pick columns. Default is `*` (all). Also `"posts.*"`, `"users.name AS author"`, `"COUNT(*) AS n"`. |
 | `.where(col, value)` | `col = value`. Several `where`s are joined with `AND`. |
-| `.where(col, op, value)` | `op` is one of `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `IN` (any case). `IN` takes an array. |
+| `.where(col, op, value)` | `op` is one of `=`, `!=`, `<>`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE`, `IN`, `NOT IN` (any case). `IN` takes an array. |
+| `.where("a" => 1, "b" => [2, 3])` | Several conditions at once. |
+| `.where { \|q\| ... }` / `.or_where(...)` | A group in parentheses / a condition joined with `OR`. |
+| `.where_in` / `.where_not_in` / `.where_null` / `.where_not_null` | Lists and `NULL` (also `.or_where_null`). |
+| `.join(table, left, op, right)` / `.left_join(...)` | Rows of another table. |
+| `.group_by(col)` / `.having("COUNT(*)", ">", 1)` | Groups, and a condition on them. |
 | `.order_by(col, :asc / :desc)` | Sort. Call it again to add a second sort column. |
 | `.limit(n)` / `.offset(n)` | Take `n` rows / skip `n` rows. |
 | `.get` | Run the query, return an array of hashes. |
 | `.first` | Run with `LIMIT 1`, return a hash or `nil`. |
 | `.count` | Return the number of matching rows (an Integer). |
 | `.exists?` | `true` if `count > 0`. |
-| `.insert(hash)` | Insert one row. Returns the new id (SQLite driver) or `true` (native). |
-| `.update(hash)` | Update the matching rows. |
-| `.delete` | Delete the matching rows. |
+| `.sum(col)` / `.avg` / `.min` / `.max` | One number over the matching rows. |
+| `.pluck(col)` / `.pluck(col, key: "id")` | The values of one column / a hash of id => value. |
+| `.insert(hash)` | Insert one row. Returns the new id, or `true` when the database doesn't give one. |
+| `.upsert(rows, unique_by:, update:)` | Insert, or update the rows whose `unique_by` columns are taken. |
+| `.update(hash)` / `.delete` | Change / delete the matching rows. After a `join`, `group_by`, `limit` or `offset` they raise. |
+| `.lock_for_update` | In a transaction: nobody else changes these rows until it ends. |
+| `.to_sql` | `[sql, params]`, to look at. |
 
-Things the builder does **not** do: `OR`, `NOT IN`, `NOT LIKE`, joins, `GROUP BY`.
+```ruby
+# Drafts by Ada or Ben, newest first, with the author's name
+Lyn::Db.table("posts")
+  .join("users", "users.id", "=", "posts.user_id")
+  .select("posts.id", "posts.title", "users.name AS author")
+  .where("posts.status", "draft")
+  .where { |q| q.where("users.name", "Ada").or_where("users.name", "Ben") }
+  .order_by("posts.id", :desc)
+  .get
+
+# Posts per status, only where there are more than 10
+Lyn::Db.table("posts").select("status", "COUNT(*) AS n").group_by("status").having("COUNT(*)", ">", 10).get
+
+Lyn::Db.table("users").pluck("name", key: "id")   # => {1 => "Ada", 2 => "Ben"}
+
+# One row per key, also when two requests write it at once ("key" has a unique index)
+Lyn::Db.table("settings").upsert({ "key" => "theme", "value" => "dark" }, unique_by: "key")
+
+db = Lyn::Db.connection
+db.transaction do
+  account = db.table("accounts").where("id", 7).lock_for_update.first
+  db.table("accounts").where("id", 7).update("balance" => account["balance"] - 100)
+end
+```
 
 - `where("avatar_key", nil)` (or `where("avatar_key", "=", nil)`) writes `"avatar_key" IS NULL`;
   `where("avatar_key", "!=", nil)` writes `IS NOT NULL`.
-- An operator that isn't in the list above (for example `"NOT IN"`) raises `Lyn::Db::Error`.
+- An operator that isn't in the list above raises `Lyn::Db::Error`.
 
-For those, write the SQL yourself, still with `?` placeholders.
+For anything else, write the SQL yourself, still with `?` placeholders.
 
 ### Raw SQL and transactions
 
@@ -538,7 +561,7 @@ Every method is a **class method**, and every row is a plain hash. There are no 
 | `Post.update_by_id(id, hash)` | Update one row, return it fresh (or `nil` if it doesn't exist, or inside a built-in-driver transaction). |
 | `Post.destroy(id)` | Delete one row, return `true`. |
 
-There are no built-in validations, associations or callbacks. You add them as plain class methods, the
+There are no built-in validations or callbacks. You add them as plain class methods, the
 way `publish!` and `by_author` do above. Raising `Lyn::ValidationError.new({ "field" => ["message"] })`
 raises the same error as the built-in `validate()` helper (see [endpoints](endpoints.md)). Lyn turns
 it into an HTTP 422 response.
@@ -580,6 +603,37 @@ true
 nil
 {"title" => ["is required"]}
 [["posts", {action: "delete", id: 4}], ["posts", {action: "update", id: 4}], ["posts", {action: "create", id: 4}]]
+```
+
+### Relations, soft deletes, edits
+
+```ruby
+class Post < Lyn::Db::Model
+  fillable :title, :body, :user_id
+  belongs_to :user                                                # posts.user_id -> users.id
+  has_many :comments                                              # comments.post_id -> posts.id
+  has_one :cover, class_name: "Image", foreign_key: "owner_id"    # images.owner_id -> posts.id
+  has_many :tags, through: "post_tags"                            # post_tags.post_id, post_tags.tag_id
+  timestamps                                                      # writes created_at, updated_at
+  soft_deletes                                                    # destroy sets deleted_at
+end
+
+posts = Post.with(:user, "comments.author", :tags).order_by("id", :desc).limit(20).get # one query per relation
+posts[0]["user"]["name"]
+posts[0]["comments"].map { |c| c["author"]["name"] }
+Post.related(posts[0], :comments).where("approved", 1).count                           # a query for one row
+```
+
+Related rows are hashes inside the row, without their model's hidden columns. A relation the model doesn't have raises.
+
+```ruby
+Post.destroy(7)                      # deleted_at is set; find, all, where and relations leave it out
+Post.only_trashed.get                # with_trashed: these too
+Post.restore(7)
+Post.force_delete(7)                 # really gone
+
+Post.edit(7) { |post| post["title"] = params["title"].strip }  # writes only the columns that changed, if any
+Post.changes(before, after)          # => {"title" => ["Old", "New"]}
 ```
 
 ### Live notifications

@@ -49,6 +49,9 @@ module Lyn
 
     private
 
+    # Options without a value: `queue:work --once my_app` is --once, then the folder my_app
+    FLAGS = %w[once all json hot no-hot sql force no-migration].freeze
+
     def parse_opts(args)
       opts = {}
       pos = []
@@ -59,7 +62,7 @@ module Lyn
           if a.include?("=")
             k, v = a.delete_prefix("--").split("=", 2)
             opts[k] = v
-          elsif args[i + 1] && !args[i + 1].start_with?("--")
+          elsif !FLAGS.include?(a.delete_prefix("--")) && args[i + 1] && !args[i + 1].start_with?("--")
             opts[a.delete_prefix("--")] = args[i + 1]
             i += 1
           else
@@ -199,21 +202,25 @@ module Lyn
       write_new(File.join(target, "bootstrap.rb"), <<~'RUBY')
         # Runs once per process (lynr serve, lynr migrate, lynr queue:work)
         Lyn::Env.load(File.join(__dir__, ".env")) if File.exist?(File.join(__dir__, ".env"))
-        Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+        Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true, foreign_keys: true)
         Lyn::Queue.use_database
         Lyn::Live.use_database
       RUBY
-      write_new(File.join(target, "db/migrations/#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_users.sql"), <<~SQL)
-        CREATE TABLE users (
-          id INTEGER PRIMARY KEY AUTOINCREMENT,
-          email TEXT NOT NULL UNIQUE,
-          password_hash TEXT NOT NULL,
-          role TEXT NOT NULL DEFAULT 'member',
-          created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        );
-        -- down
-        DROP TABLE users;
-      SQL
+      write_new(File.join(target, "db/migrations/#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_users.rb"), <<~'RUBY')
+        Lyn::Db.migration do
+          up do |schema|
+            schema.create("users") do |t|
+              t.id
+              t.string("email").unique
+              t.string("password_hash")
+              t.string("role", 40).default("member")
+              t.timestamps
+            end
+          end
+
+          down { |schema| schema.drop("users") }
+        end
+      RUBY
       write_new(File.join(target, "ui/api_auth.lynr"), <<~'LYNR')
         rate_limit max: 5, per: 60
         route "/signup", method: "POST"
@@ -312,17 +319,19 @@ module Lyn
     end
 
     def cmd_make_migration
-      pos, _opts = parse_opts(@argv)
+      pos, opts = parse_opts(@argv)
       name = pos.first.to_s.strip.downcase.gsub(/[^a-z0-9]+/, "_").gsub(/\A_|_\z/, "")
       if name.empty?
-        warn "Usage: lynr make:migration <name> [target]"
+        warn "Usage: lynr make:migration <name> [target] [--sql]"
         return 1
       end
       dir = migrations_dir(pos[1] || Dir.pwd)
       FileUtils.mkdir_p(dir)
-      path = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_#{name}.sql")
+      path = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_#{name}.#{opts['sql'] ? 'sql' : 'rb'}")
       table = name[/\Acreate_(\w+)\z/, 1]
-      body = if table
+      body = if !opts["sql"]
+               ruby_migration(table)
+             elsif table
                "CREATE TABLE #{table} (\n  id INTEGER PRIMARY KEY AUTOINCREMENT,\n  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP\n);\n-- down\nDROP TABLE #{table};\n"
              else
                "-- SQL that makes the change\n\n-- down\n-- SQL that undoes it\n"
@@ -330,6 +339,16 @@ module Lyn
       write_new(path, body)
       puts "Created #{path}"
       0
+    end
+
+    def ruby_migration(table, columns = [])
+      unless table
+        return "Lyn::Db.migration do\n  up do |schema|\n    # schema.table(\"posts\") { |t| t.string(\"color\").nullable }\n  end\n\n" \
+               "  down do |schema|\n    # schema.table(\"posts\") { |t| t.drop_column(\"color\") }\n  end\nend\n"
+      end
+      lines = ["t.id", *columns, "t.timestamps"].map { |l| "      #{l}\n" }.join
+      "Lyn::Db.migration do\n  up do |schema|\n    schema.create(\"#{table}\") do |t|\n#{lines}    end\n  end\n\n" \
+        "  down { |schema| schema.drop(\"#{table}\") }\nend\n"
     end
 
     def cmd_make(kind)
@@ -604,10 +623,10 @@ module Lyn
           lynr schedule:run [target]             Execute due cron scheduled tasks (once, from cron)
           lynr schedule:work [target]            Run due tasks every minute (a long-running process)
           lynr schedule:list [target]            Scheduled tasks and their next run
-          lynr migrate [target]                  Run pending db/migrations/*.sql
-          lynr migrate:rollback [target] [--steps N]  Undo the last batch ("-- down" parts)
+          lynr migrate [target]                  Run pending db/migrations/*.rb and *.sql
+          lynr migrate:rollback [target] [--steps N]  Undo the last batch (their down steps)
           lynr migrate:status [target]           Ran and pending migrations
-          lynr make:migration <name> [target]    New timestamped SQL migration
+          lynr make:migration <name> [target] [--sql]  New timestamped migration (Ruby, or SQL)
           lynr make:page|component|model <Name> [target]  New page / component / model file
           lynr lsp                               Start stdio Language Server Protocol (LSP 3.17) server
       HELP

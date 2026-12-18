@@ -610,8 +610,10 @@ class AlignFeaturesTest < Minitest::Test
     cli("make:model", "Invoice", app_dir)
     assert_includes File.read(File.join(app_dir, "app/models/invoice.rb")), "class Invoice < Lyn::Db::Model"
     cli("make:migration", "create_invoices", app_dir)
-    file = Dir[File.join(app_dir, "db/migrations/*_create_invoices.sql")].first
-    assert_includes File.read(file), "-- down\nDROP TABLE invoices;"
+    file = Dir[File.join(app_dir, "db/migrations/*_create_invoices.rb")].first
+    assert_includes File.read(file), 'down { |schema| schema.drop("invoices") }'
+    cli("make:migration", "add_total", "--sql", app_dir)
+    assert_includes File.read(Dir[File.join(app_dir, "db/migrations/*_add_total.sql")].first), "-- down"
     assert_equal 0, cli("check", app_dir)[0]
     assert_equal 1, cli("make:page", "", app_dir)[0]
   end

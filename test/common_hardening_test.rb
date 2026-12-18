@@ -405,7 +405,7 @@ class CommonHardeningTest < Minitest::Test
       db.execute("INSERT INTO t (v) VALUES (NULL), ('a');")
       assert_equal 1, db.table("t").where("v", nil).count
       assert_equal 1, db.table("t").where("v", "!=", nil).count
-      assert_raises(Lyn::Db::Error) { db.table("t").where("v", "NOT IN", ["a"]) }
+      assert_raises(Lyn::Db::Error) { db.table("t").where("v", "REGEXP", "a") }
 
       assert_raises(Lyn::Db::Error) do
         db.transaction do |tx|
