@@ -2,14 +2,19 @@
 
 require "socket"
 require "openssl"
+require "net/http"
+require "uri"
+require "json"
 require_relative "errors"
 require_relative "config"
+require_relative "queue"
 
 module Lyn
   # Zero-dependency Mailer supporting .lynr component HTML emails, ArrayDriver (tests),
   # LogDriver (dev), and a pure-Ruby TCP SmtpDriver.
   module Mail
     Message = Struct.new(:to, :from, :subject, :html, :text, :headers, keyword_init: true)
+    QUEUE_JOB = "lyn.mail"
 
     class ArrayDriver
       attr_reader :sent
@@ -25,6 +30,89 @@ module Lyn
 
       def clear!
         @sent.clear
+      end
+    end
+
+    class DeliveryError < Lyn::Error; end
+
+    # Used when no driver was set. In production it refuses to deliver (a password-reset mail must not vanish into
+    # memory); elsewhere it keeps the message (Mail.sent) and says on stderr that it wasn't sent.
+    class UnconfiguredDriver < ArrayDriver
+      def deliver(msg)
+        if Lyn::Config.production?
+          raise DeliveryError, "No mail driver configured: call Lyn::Mail.use(Lyn::Mail::SmtpDriver.new(...)) or " \
+                               "Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(...)) in bootstrap.rb"
+        end
+        warn "[Lyn::Mail] not sent (no mail driver configured): To: #{Config.log_safe(Array(msg.to).join(', '))} | " \
+             "Subject: #{Config.log_safe(msg.subject)}"
+        super
+      end
+    end
+
+    # Resend, Postmark or Mailgun over their HTTP APIs (Net::HTTP, no gem):
+    #   Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(provider: :resend, api_key: ENV["RESEND_API_KEY"]))
+    #   Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(provider: :mailgun, api_key: key, domain: "mg.example.com"))
+    class HttpApiDriver
+      ENDPOINTS = {
+        resend: "https://api.resend.com/emails",
+        postmark: "https://api.postmarkapp.com/email",
+        mailgun: "https://api.mailgun.net/v3/%<domain>s/messages"
+      }.freeze
+
+      attr_writer :http # ->(url, headers, body) { [status, body] }: tests replace it
+
+      def initialize(provider:, api_key:, domain: nil, endpoint: nil, timeout: 15)
+        @provider = provider.to_sym
+        raise ArgumentError, "Unknown mail provider #{provider} (resend, postmark, mailgun)" unless ENDPOINTS.key?(@provider)
+        raise ArgumentError, "Mailgun needs domain:" if @provider == :mailgun && domain.to_s.empty? && endpoint.nil?
+        @api_key = api_key.to_s
+        @url = endpoint || format(ENDPOINTS[@provider], domain: domain.to_s)
+        @timeout = timeout
+      end
+
+      def deliver(msg)
+        headers, body = request_for(msg)
+        status, answer = http.call(@url, headers, body)
+        return true if status.to_i.between?(200, 299)
+        raise DeliveryError, "#{@provider} refused the message (HTTP #{status}): #{answer.to_s[0, 200]}"
+      end
+
+      def request_for(msg)
+        to = Array(msg.to).map { |a| Mail.format_address(a) }
+        extra = (msg.headers || {}).to_h
+        case @provider
+        when :resend
+          [{ "authorization" => "Bearer #{@api_key}", "content-type" => "application/json" },
+           JSON.generate({ "from" => Mail.format_address(msg.from), "to" => to, "subject" => msg.subject, "html" => msg.html,
+                           "text" => msg.text, "headers" => extra.empty? ? nil : extra }.compact)]
+        when :postmark
+          [{ "x-postmark-server-token" => @api_key, "content-type" => "application/json", "accept" => "application/json" },
+           JSON.generate({ "From" => Mail.format_address(msg.from), "To" => to.join(", "), "Subject" => msg.subject,
+                           "HtmlBody" => msg.html, "TextBody" => msg.text,
+                           "Headers" => extra.map { |k, v| { "Name" => k.to_s, "Value" => v.to_s } } }.compact)]
+        when :mailgun
+          form = [["from", Mail.format_address(msg.from)], *to.map { |a| ["to", a] }, ["subject", msg.subject.to_s]]
+          form << ["html", msg.html] if msg.html
+          form << ["text", msg.text] if msg.text
+          extra.each { |k, v| form << ["h:#{k}", v.to_s] }
+          [{ "authorization" => "Basic #{["api:#{@api_key}"].pack('m0')}", "content-type" => "application/x-www-form-urlencoded" },
+           URI.encode_www_form(form)]
+        end
+      end
+
+      private
+
+      def http
+        @http ||= lambda do |url, headers, body|
+          uri = URI(url)
+          Net::HTTP.start(uri.host, uri.port, use_ssl: uri.scheme == "https", open_timeout: @timeout, read_timeout: @timeout) do |h|
+            req = Net::HTTP::Post.new(uri)
+            headers.each { |k, v| req[k] = v }
+            req.body = body
+            res = h.request(req)
+            [res.code.to_i, res.body.to_s]
+          end
+        end
       end
     end
 
@@ -213,7 +301,46 @@ module Lyn
       end
 
       def driver
-        @driver ||= ArrayDriver.new
+        @driver ||= UnconfiguredDriver.new
+      end
+
+      # Sends the message from a background job (Lyn::Queue) instead of now; returns the job id
+      def queue(to:, subject:, html: nil, text: nil, from: nil, headers: {}, delay: 0)
+        msg = Message.new(to: to, from: from || default_from || "noreply@localhost", subject: subject, html: html,
+                          text: text, headers: headers)
+        check_message!(msg)
+        Lyn::Queue.dispatch(QUEUE_JOB, msg.to_h.transform_keys(&:to_s), delay: delay)
+      end
+
+      # Tests: every message is kept instead of sent. Returns the driver (driver.sent)
+      def fake!
+        use(ArrayDriver.new)
+      end
+
+      # The messages kept by an ArrayDriver (fake!), optionally only those to an address / with a subject
+      def sent(to: nil, subject: nil)
+        list = driver.respond_to?(:sent) ? driver.sent : []
+        list.select do |m|
+          (to.nil? || Array(m.to).any? { |a| address_of(a).casecmp?(address_of(to)) }) &&
+            (subject.nil? || (subject.is_a?(Regexp) ? subject.match?(m.subject.to_s) : m.subject.to_s == subject.to_s))
+        end
+      end
+
+      # Raises unless a message matching to:/subject: (and the block, if given) was sent. Returns the messages.
+      def assert_sent(to: nil, subject: nil, count: nil, &block)
+        found = sent(to: to, subject: subject)
+        found = found.select(&block) if block
+        ok = count.nil? ? !found.empty? : found.length == count
+        unless ok
+          raise assertion_error, "Expected #{count || 'a'} mail#{" to #{to}" if to}#{" with subject #{subject.inspect}" if subject}, " \
+                                 "found #{found.length} (#{sent.length} sent in all)"
+        end
+        found
+      end
+
+      def assert_nothing_sent
+        raise assertion_error, "Expected no mail, #{sent.length} sent" unless sent.empty?
+        true
       end
 
       def use(drv)
@@ -240,9 +367,23 @@ module Lyn
       end
 
       def reset!
-        @driver = ArrayDriver.new
+        @driver = UnconfiguredDriver.new
         @default_from = nil
+      end
+
+      private
+
+      def assertion_error
+        defined?(::Minitest::Assertion) ? ::Minitest::Assertion : Lyn::Error
       end
     end
   end
 end
+
+# A queued mail is delivered by whichever process runs the job, even one that never called Mail.queue
+Lyn::Queue.builtin(Lyn::Mail::QUEUE_JOB) do |payload, _job|
+  m = payload.to_h
+  Lyn::Mail.deliver(to: m["to"], subject: m["subject"], html: m["html"], text: m["text"], from: m["from"],
+                    headers: m["headers"] || {})
+  { "sent_to" => m["to"] }
+end if defined?(Lyn::Queue)

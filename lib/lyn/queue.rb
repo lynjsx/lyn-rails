@@ -186,7 +186,7 @@ module Lyn
         return fail_job(expired, "The worker running the job stopped before it finished (lease expired)") if expired
 
         publish_progress(rec)
-        spec = @handlers[rec["name"]]
+        spec = @handlers[rec["name"]] || Queue.builtins[rec["name"]]
         return fail_job(rec, "No job handler defined for '#{rec['name']}'") unless spec
 
         begin
@@ -250,7 +250,7 @@ module Lyn
       private
 
       def lease_for(rec)
-        (@handlers.dig(rec["name"], :lease_seconds) || DEFAULT_LEASE_SECONDS).to_f
+        ((@handlers[rec["name"]] || Queue.builtins[rec["name"]])&.dig(:lease_seconds) || DEFAULT_LEASE_SECONDS).to_f
       end
 
       # What a job returns is stored with it as JSON: a value that isn't (an object, a record containing itself)
@@ -507,6 +507,15 @@ module Lyn
     class << self
       def manager
         @manager ||= Manager.new
+      end
+
+      # Jobs Lyn itself defines (queued mail): every manager runs them, without a define
+      def builtin(name, max_attempts: 3, lease_seconds: DEFAULT_LEASE_SECONDS, &handler)
+        builtins[name.to_s] = { handler: handler, max_attempts: max_attempts, lease_seconds: lease_seconds }
+      end
+
+      def builtins
+        @builtins ||= {}
       end
 
       def use_directory(dir)

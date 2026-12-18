@@ -402,6 +402,11 @@ module Lyn
           return handle_live(req)
         end
 
+        # 4b. Signed links to stored files (Lyn::Storage LocalDisk#signed_url)
+        if path.start_with?("#{Lyn::Storage::FILES_PATH}/") && (req.method == "GET" || req.method == "HEAD")
+          return serve_signed_file(req)
+        end
+
         # 5. Static files in `public/`
         if req.method == "GET" || req.method == "HEAD"
           static_res = try_static(path, head_only: req.method == "HEAD")
@@ -699,6 +704,26 @@ module Lyn
           end
           Response.html(rendered[:html], status: rendered[:status], headers: headers)
         end
+      end
+
+      INLINE_TYPES = { "png" => "image/png", "jpg" => "image/jpeg", "jpeg" => "image/jpeg", "gif" => "image/gif",
+                       "webp" => "image/webp", "pdf" => "application/pdf" }.freeze
+
+      # A stored file behind a signed, unexpired link. Only images and PDFs are shown inline; anything else is a
+      # download, and nothing it contains can run as this site's page (sandbox, nosniff).
+      def serve_signed_file(req)
+        file = Lyn::Storage.resolve_signed(req.path, req.query)
+        return Response.text("Forbidden", status: 403) unless file
+        ext = File.extname(file).delete_prefix(".").downcase
+        type = INLINE_TYPES[ext]
+        headers = {
+          "content-type" => type || "application/octet-stream",
+          "x-content-type-options" => "nosniff",
+          "content-security-policy" => "sandbox; default-src 'none'",
+          "cache-control" => "private, max-age=60"
+        }
+        headers["content-disposition"] = %(attachment; filename="#{File.basename(file)}") unless type
+        Response.new(req.method == "HEAD" ? "" : File.binread(file), status: 200, headers: headers)
       end
 
       def try_static(path, head_only: false)

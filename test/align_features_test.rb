@@ -469,4 +469,95 @@ class AlignFeaturesTest < Minitest::Test
     Lyn::Auth::OAuth.reset!
     Lyn::Auth.secret = nil
   end
+
+  # --- F27: mail -------------------------------------------------------------------------------------------------------
+
+  def with_env(key, value)
+    old = ENV[key]
+    ENV[key] = value
+    yield
+  ensure
+    old.nil? ? ENV.delete(key) : ENV[key] = old
+  end
+
+  def test_unconfigured_mail_raises_in_production_and_is_kept_elsewhere
+    Lyn::Mail.reset!
+    with_env("LYN_ENV", "production") do
+      assert_raises(Lyn::Mail::DeliveryError) { Lyn::Mail.deliver(to: "a@x.io", subject: "Reset", text: "x") }
+    end
+    _out, err = capture_io { Lyn::Mail.deliver(to: "a@x.io", subject: "Reset", text: "x") }
+    assert_includes err, "not sent (no mail driver configured)"
+    Lyn::Mail.assert_sent(to: "a@x.io", subject: "Reset")
+  ensure
+    Lyn::Mail.reset!
+  end
+
+  def test_http_api_drivers_build_each_providers_request
+    msg = Lyn::Mail::Message.new(to: "Ada <ada@x.io>", from: "app@x.io", subject: "Hi", html: "<p>Hi</p>", text: "Hi",
+                                 headers: { "X-Tag" => "welcome" })
+    seen = []
+    { resend: "https://api.resend.com/emails", postmark: "https://api.postmarkapp.com/email",
+      mailgun: "https://api.mailgun.net/v3/mg.x.io/messages" }.each do |provider, url|
+      d = Lyn::Mail::HttpApiDriver.new(provider: provider, api_key: "k1", domain: "mg.x.io")
+      d.http = ->(u, h, b) { seen << [u, h, b]; [200, "{}"] }
+      assert d.deliver(msg)
+      assert_equal url, seen.last[0]
+    end
+    assert_equal "Bearer k1", seen[0][1]["authorization"]
+    assert_equal ["\"Ada\" <ada@x.io>"], JSON.parse(seen[0][2])["to"]
+    assert_equal "k1", seen[1][1]["x-postmark-server-token"]
+    assert_equal [{ "Name" => "X-Tag", "Value" => "welcome" }], JSON.parse(seen[1][2])["Headers"]
+    form = URI.decode_www_form(seen[2][2]).to_h
+    assert_equal "welcome", form["h:X-Tag"]
+    assert_equal "Basic #{['api:k1'].pack('m0')}", seen[2][1]["authorization"]
+
+    failing = Lyn::Mail::HttpApiDriver.new(provider: :resend, api_key: "k")
+    failing.http = ->(*) { [422, '{"message":"bad from"}'] }
+    assert_raises(Lyn::Mail::DeliveryError) { failing.deliver(msg) }
+  end
+
+  def test_queued_mail_is_sent_by_the_worker
+    Lyn::Queue.reset!
+    fake = Lyn::Mail.fake!
+    id = Lyn::Mail.queue(to: "ada@x.io", subject: "Welcome", html: "<p>Hi</p>")
+    Lyn::Mail.assert_nothing_sent
+    Lyn::Queue.work_all
+    assert_equal "completed", Lyn::Queue.progress(id)["status"]
+    Lyn::Mail.assert_sent(to: "ada@x.io", subject: /Welc/, count: 1)
+    assert_equal 1, fake.sent.length
+    assert_raises(Minitest::Assertion) { Lyn::Mail.assert_sent(to: "bob@x.io") }
+  ensure
+    Lyn::Queue.reset!
+    Lyn::Mail.reset!
+  end
+
+  # --- F28: signed links to local files, store/temporary_url ------------------------------------------------------------
+
+  def test_local_disk_signed_urls_are_served_until_they_expire
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    Lyn::Storage.register(:local, Lyn::Storage::LocalDisk.new(root: File.join(@dir, "files")))
+    up = Lyn::Http::UploadedFile.new(field_name: "f", filename: "x.php", content_type: "text/plain",
+                                     bytes: "\x89PNG\r\n\x1a\nrest".b)
+    key = Lyn::Storage.store(up, dir: "avatars")
+    assert_match(%r{\Aavatars/\h{32}\.png\z}, key)
+    note = Lyn::Storage.store("<script>alert(1)</script>", dir: "notes", extension: "html")
+    app = write_project("ui/pages/index.lynr" => "def Index\n  <p>hi</p>\nend\n")
+    url = Lyn::Storage.temporary_url(key, expires: 60)
+    assert_match(%r{\A/_lyn/files/local/avatars/\h+\.png\?expires=\d+&sig=\h{64}\z}, url)
+    ok = get(app, url)
+    assert_equal 200, ok.status
+    assert_equal "image/png", ok.headers["content-type"]
+    assert ok.body_string.start_with?("\x89PNG".b)
+
+    assert_equal 403, get(app, url.sub(/sig=\h/, "sig=0")).status, "tampered"
+    assert_equal 403, get(app, url.sub("avatars/", "notes/")).status, "another key"
+    expired = Lyn::Storage.disk(:local).signed_url(key, expires: 60, now: Time.now.to_i - 120)
+    assert_equal 403, get(app, expired).status
+    html = get(app, Lyn::Storage.temporary_url(note))
+    assert_equal "application/octet-stream", html.headers["content-type"], "never served as a page"
+    assert_match(/attachment/, html.headers["content-disposition"])
+  ensure
+    Lyn::Storage.reset!
+    Lyn::Auth.secret = nil
+  end
 end
