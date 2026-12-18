@@ -1,157 +1,160 @@
-def list_tasks
-  TaskBoardStore.all
-end
-
-def create_task(title, priority)
-  clean = validate(
-    { title: title.to_s.strip, priority: priority.to_s },
-    title: "required|min:2|max:120",
-    priority: "required|in:low,medium,high"
-  )
-  TaskBoardStore.create(clean["title"], clean["priority"])
-end
-
-def move_task(id, column)
-  clean = validate({ column: column.to_s }, column: "required|in:todo,doing,done")
-  TaskBoardStore.move(id.to_i, clean["column"])
-end
-
-def delete_task(id)
-  TaskBoardStore.delete(id.to_i)
-end
-
-def col_label(col)
-  case col
-  when "todo" then "To Do"
-  when "doing" then "In Progress"
-  else "Done"
+module Taskboard::Ui::Pages
+  def list_tasks
+    TaskBoardStore.all
   end
-end
 
-def Index
-  tasks = live("tasks", list_tasks())
-  draft = state("")
-  priority = state("medium")
-  filter = state("all")
-  dragging = state(0)
-  over_col = state("")
-  err_msg = state("")
-  uploaded, upload_status, upload_err, uploading, do_upload, progress = call("/api/upload", method: "POST")
+  def create_task(title, priority)
+    clean = validate(
+      { title: title.to_s.strip, priority: priority.to_s },
+      title: "required|min:2|max:120",
+      priority: "required|in:low,medium,high"
+    )
+    TaskBoardStore.create(clean["title"], clean["priority"])
+  end
 
-  visible = tasks.select { |t| filter == "all" || t["priority"] == filter }
-  open_count = tasks.count { |t| t["column"] != "done" }
-  can_manage_board = isAllowed("board.manage")
+  def move_task(id, column)
+    clean = validate({ column: column.to_s }, column: "required|in:todo,doing,done")
+    TaskBoardStore.move(id.to_i, clean["column"])
+  end
 
-  Page.title("Ruby TaskBoard (#{open_count} open)")
+  def delete_task(id)
+    TaskBoardStore.delete(id.to_i)
+  end
 
-  add_task = ->(e) do
-    e.preventDefault()
-    err_msg = ""
-    begin
-      tasks = create_task(draft, priority)
-      draft = ""
-    rescue => ex
-      err_msg = ex.message
+  def col_label(col)
+    case col
+    when "todo" then "To Do"
+    when "doing" then "In Progress"
+    else "Done"
     end
   end
 
-  set_filter = ->(next_filter) do
-    filter = next_filter
-    navigate(next_filter == "all" ? "/" : "/?priority=#{next_filter}", shallow: true)
-  end
+  def Index
+    tasks = live("tasks", list_tasks())
+    draft = state("")
+    priority = state("medium")
+    filter = state("all")
+    dragging = state(0)
+    over_col = state("")
+    err_msg = state("")
+    uploaded, upload_status, upload_err, uploading, do_upload, progress = call("/api/upload", method: "POST")
 
-  return (
-    <div>
-      <section class="toolbar">
-        <form class="form-row" onSubmit={add_task}>
-          <input value={draft} onInput={->(e) { draft = e.target.value }} placeholder="Add a Ruby task..." />
-          <select value={priority} onChange={->(e) { priority = e.target.value }}>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-          </select>
-          <button type="submit" disabled={draft.strip.empty?}>Add Task</button>
-        </form>
+    visible = tasks.select { |t| filter == "all" || t["priority"] == filter }
+    open_count = tasks.count { |t| t["column"] != "done" }
+    can_manage_board = isAllowed("board.manage")
 
-        <div class="form-row">
-          <button type="button" class={filter == "all" ? "sec active" : "sec"} onClick={-> { set_filter.call("all") }}>All</button>
-          <button type="button" class={filter == "high" ? "sec active" : "sec"} onClick={-> { set_filter.call("high") }}>High</button>
-          <button type="button" class={filter == "medium" ? "sec active" : "sec"} onClick={-> { set_filter.call("medium") }}>Medium</button>
-          <button type="button" class={filter == "low" ? "sec active" : "sec"} onClick={-> { set_filter.call("low") }}>Low</button>
-        </div>
+    Page.title("Ruby TaskBoard (#{open_count} open)")
 
-        <div class="form-row">
-          <input type="file" disabled={uploading} onChange={->(e) { do_upload.call(e.target.files[0]) if e.target.files[0] }} />
-          {uploading ? <progress max="100" value={progress}>{progress}%</progress> : nil}
-          {upload_status == "success" ? <span class="ok">Uploaded: {uploaded["filename"]}</span> : nil}
-          {upload_err != nil ? <span class="err">{upload_err}</span> : nil}
-        </div>
-      </section>
+    add_task = ->(e) do
+      e.preventDefault()
+      err_msg = ""
+      begin
+        tasks = create_task(draft, priority)
+        draft = ""
+      rescue => ex
+        err_msg = ex.message
+      end
+    end
 
-      {err_msg != "" ? <p class="err">{err_msg}</p> : nil}
+    set_filter = ->(next_filter) do
+      filter = next_filter
+      navigate(next_filter == "all" ? "/" : "/?priority=#{next_filter}", shallow: true)
+    end
 
-      <section class="board">
-        {["todo", "doing", "done"].map { |col|
-          <div
-            key={col}
-            data-col={col}
-            class={over_col == col ? "col drop-active" : "col"}
-            onDragOver={->(e) {
-              e.preventDefault()
-              e.dataTransfer.dropEffect = "move" if e.dataTransfer
-              over_col = col if over_col != col
-            }}
-            onDrop={->(e) {
-              e.preventDefault()
-              over_col = ""
-              id = dragging > 0 ? dragging : (e.dataTransfer ? e.dataTransfer.getData("text/plain").to_i : 0)
-              dragging = 0
-              tasks = move_task(id, col) if id > 0
-            }}
-          >
-            <div class="col-head">
-              <span>{col_label(col)}</span>
-              <span>{visible.count { |t| t["column"] == col }}</span>
+    return (
+      <div>
+        <section class="toolbar">
+          <form class="form-row" onSubmit={add_task}>
+            <input value={draft} onInput={->(e) { draft = e.target.value }} placeholder="Add a Ruby task..." />
+            <select value={priority} onChange={->(e) { priority = e.target.value }}>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <button type="submit" disabled={draft.strip.empty?}>Add Task</button>
+          </form>
+
+          <div class="form-row">
+            <button type="button" class={filter == "all" ? "sec active" : "sec"} onClick={-> { set_filter.call("all") }}>All</button>
+            <button type="button" class={filter == "high" ? "sec active" : "sec"} onClick={-> { set_filter.call("high") }}>High</button>
+            <button type="button" class={filter == "medium" ? "sec active" : "sec"} onClick={-> { set_filter.call("medium") }}>Medium</button>
+            <button type="button" class={filter == "low" ? "sec active" : "sec"} onClick={-> { set_filter.call("low") }}>Low</button>
+          </div>
+
+          <div class="form-row">
+            <input type="file" disabled={uploading} onChange={->(e) { do_upload.call(e.target.files[0]) if e.target.files[0] }} />
+            {uploading ? <progress max="100" value={progress}>{progress}%</progress> : nil}
+            {upload_status == "success" ? <span class="ok">Uploaded: {uploaded["filename"]}</span> : nil}
+            {upload_err != nil ? <span class="err">{upload_err}</span> : nil}
+          </div>
+        </section>
+
+        {err_msg != "" ? <p class="err">{err_msg}</p> : nil}
+
+        <section class="board">
+          {["todo", "doing", "done"].map { |col|
+            <div
+              key={col}
+              data-col={col}
+              class={over_col == col ? "col drop-active" : "col"}
+              onDragOver={->(e) {
+                e.preventDefault()
+                e.dataTransfer.dropEffect = "move" if e.dataTransfer
+                over_col = col if over_col != col
+              }}
+              onDrop={->(e) {
+                e.preventDefault()
+                over_col = ""
+                id = dragging > 0 ? dragging : (e.dataTransfer ? e.dataTransfer.getData("text/plain").to_i : 0)
+                dragging = 0
+                tasks = move_task(id, col) if id > 0
+              }}
+            >
+              <div class="col-head">
+                <span>{col_label(col)}</span>
+                <span>{visible.count { |t| t["column"] == col }}</span>
+              </div>
+              {visible.select { |t| t["column"] == col }.map { |t|
+                <article
+                  key={t["id"]}
+                  data-task-id={t["id"]}
+                  class="task"
+                  draggable="true"
+                  onDragStart={->(e) {
+                    dragging = t["id"]
+                    if e.dataTransfer
+                      e.dataTransfer.effectAllowed = "move"
+                      e.dataTransfer.setData("text/plain", t["id"].to_s)
+                    end
+                  }}
+                  onDragEnd={-> { dragging = 0; over_col = "" }}
+                >
+                  <div class="task-title">{t["title"]}</div>
+                  <div class="task-meta">
+                    <span class={"prio prio-#{t['priority']}"}>{t["priority"]}</span>
+                    <button type="button" class="sec" onClick={-> { tasks = delete_task(t["id"]) }}>Delete</button>
+                  </div>
+                </article>
+              }}
             </div>
-            {visible.select { |t| t["column"] == col }.map { |t|
-              <article
-                key={t["id"]}
-                data-task-id={t["id"]}
-                class="task"
-                draggable="true"
-                onDragStart={->(e) {
-                  dragging = t["id"]
-                  if e.dataTransfer
-                    e.dataTransfer.effectAllowed = "move"
-                    e.dataTransfer.setData("text/plain", t["id"].to_s)
-                  end
-                }}
-                onDragEnd={-> { dragging = 0; over_col = "" }}
-              >
-                <div class="task-title">{t["title"]}</div>
-                <div class="task-meta">
-                  <span class={"prio prio-#{t['priority']}"}>{t["priority"]}</span>
-                  <button type="button" class="sec" onClick={-> { tasks = delete_task(t["id"]) }}>Delete</button>
-                </div>
-              </article>
-            }}
-          </div>
-        }}
-      </section>
+          }}
+        </section>
 
-      <section class="toolbar" style="margin-top: 18px;">
-        <div class="form-row">
-          <BoardAnalyticsChip permission="analytics.view" open_count={open_count} total_count={tasks.length} />
-          <div permission="tasks.delete">
-            <span class="ok">Bulk Delete Enabled</span>
+        <section class="toolbar" style="margin-top: 18px;">
+          <div class="form-row">
+            <BoardAnalyticsChip permission="analytics.view" open_count={open_count} total_count={tasks.length} />
+            <div permission="tasks.delete">
+              <span class="ok">Bulk Delete Enabled</span>
+            </div>
+            {is_allowed("tasks.export") ? <a class="pill" href="/_lyn/admin#tasks">Export / Import in Admin</a> : nil}
+            {can_manage_board ? <span class="pill">Board Manager</span> : nil}
           </div>
-          {is_allowed("tasks.export") ? <a class="pill" href="/_lyn/admin#tasks">Export / Import in Admin</a> : nil}
-          {can_manage_board ? <span class="pill">Board Manager</span> : nil}
-        </div>
-        <div class="form-row">
-          <a href="/_lyn/admin" data-reload>Lyn Admin Console</a>
-        </div>
-      </section>
-    </div>
-  )
+          <div class="form-row">
+            <a href="/_lyn/admin" data-reload>Lyn Admin Console</a>
+          </div>
+        </section>
+        <SizeCheck />
+      </div>
+    )
+  end
 end

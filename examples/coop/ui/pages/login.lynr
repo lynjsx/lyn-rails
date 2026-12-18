@@ -1,91 +1,93 @@
-def login_switch_persona_rpc(member_id)
-  CoopStore.switch_persona(member_id.to_i)
-end
-
-def fmt_login_php(val)
-  raw_str = format("%.2f", val.to_f)
-  parts = raw_str.split(".")
-  whole = parts[0]
-  frac = parts[1]
-  neg = whole.start_with?("-")
-  digits = neg ? whole.slice(1, whole.length) : whole
-  len = digits.length
-  grouped = (0...len).map { |idx|
-    ch = digits.slice(idx, 1)
-    rem = len - idx
-    idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
-  }.join
-  neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
-end
-
-def Login
-  Page.title("Switch Demo Persona — BayaniCoop")
-
-  personas = state(CoopStore.all_personas)
-  member = context("coop_member", CoopStore.active_member)
-  busy = state(false)
-
-  pick_persona = ->(mid) do
-    busy = true
-    next_mem = login_switch_persona_rpc(mid)
-    member = next_mem
-    navigate("/")
+module Coop::Ui::Pages
+  def login_switch_persona_rpc(member_id)
+    CoopStore.switch_persona(member_id.to_i)
   end
 
-  return (
-    <div class="stack">
-      <div class="page-head">
-        <div>
-          <h1>One-Click Demo Persona Switcher</h1>
-          <p class="card-sub">
-            Elena Santos (Board Chair) is active by default on first visit. Pick any persona below to test Member vs Officer workflows.
-          </p>
-        </div>
-        <a href="/" class="btn btn-sm">Back to Dashboard</a>
-      </div>
+  def fmt_login_php(val)
+    raw_str = format("%.2f", val.to_f)
+    parts = raw_str.split(".")
+    whole = parts[0]
+    frac = parts[1]
+    neg = whole.start_with?("-")
+    digits = neg ? whole.slice(1, whole.length) : whole
+    len = digits.length
+    grouped = (0...len).map { |idx|
+      ch = digits.slice(idx, 1)
+      rem = len - idx
+      idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
+    }.join
+    neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
+  end
 
-      <section class="persona-grid">
-        {personas.map { |per|
-          <button
-            key={per["id"]}
-            type="button"
-            disabled={busy}
-            class={member["id"] == per["id"] ? "persona-card active" : "persona-card"}
-            onClick={-> { pick_persona.call(per["id"]) }}
-          >
-            <div class="card-header" style="margin-bottom: 0; width: 100%;">
-              <div class="row-actions">
-                <div class="avatar">{per["initials"]}</div>
+  def Login
+    Page.title("Switch Demo Persona — BayaniCoop")
+
+    personas = state(CoopStore.all_personas)
+    member = context("coop_member", CoopStore.active_member)
+    busy = state(false)
+
+    pick_persona = ->(mid) do
+      busy = true
+      next_mem = login_switch_persona_rpc(mid)
+      member = next_mem
+      navigate("/")
+    end
+
+    return (
+      <div class="stack">
+        <div class="page-head">
+          <div>
+            <h1>One-Click Demo Persona Switcher</h1>
+            <p class="card-sub">
+              Elena Santos (Board Chair) is active by default on first visit. Pick any persona below to test Member vs Officer workflows.
+            </p>
+          </div>
+          <a href="/" class="btn btn-sm">Back to Dashboard</a>
+        </div>
+
+        <section class="persona-grid">
+          {personas.map { |per|
+            <button
+              key={per["id"]}
+              type="button"
+              disabled={busy}
+              class={member["id"] == per["id"] ? "persona-card active" : "persona-card"}
+              onClick={-> { pick_persona.call(per["id"]) }}
+            >
+              <div class="card-header" style="margin-bottom: 0; width: 100%;">
+                <div class="row-actions">
+                  <div class="avatar">{per["initials"]}</div>
+                  <div>
+                    <strong>{per["name"]}</strong>
+                    <div class="card-sub">{per["member_code"]} · {per["department"]}</div>
+                  </div>
+                </div>
+                <span class={per["is_officer"] ? "badge badge-primary" : "badge"}>
+                  {per["role_title"]}
+                </span>
+              </div>
+
+              <div class="grid grid-2" style="width: 100%;">
                 <div>
-                  <strong>{per["name"]}</strong>
-                  <div class="card-sub">{per["member_code"]} · {per["department"]}</div>
+                  <span class="card-sub">Share Capital (CBU)</span>
+                  <div><strong>{fmt_login_php(per["share_capital"])}</strong></div>
+                </div>
+                <div>
+                  <span class="card-sub">Regular Savings</span>
+                  <div><strong>{fmt_login_php(per["regular_savings"])}</strong></div>
                 </div>
               </div>
-              <span class={per["is_officer"] ? "badge badge-primary" : "badge"}>
-                {per["role_title"]}
-              </span>
-            </div>
 
-            <div class="grid grid-2" style="width: 100%;">
-              <div>
-                <span class="card-sub">Share Capital (CBU)</span>
-                <div><strong>{fmt_login_php(per["share_capital"])}</strong></div>
+              <div class="row-actions" style="justify-content: space-between; width: 100%;">
+                <span class="card-sub">{per["is_officer"] ? "Can approve/decline loans & disburse funds" : "Standard member: savings, loans & co-maker"}</span>
+                <span class={member["id"] == per["id"] ? "badge badge-success" : "badge"}>
+                  {member["id"] == per["id"] ? "Active Now" : "Enter Portal"}
+                </span>
               </div>
-              <div>
-                <span class="card-sub">Regular Savings</span>
-                <div><strong>{fmt_login_php(per["regular_savings"])}</strong></div>
-              </div>
-            </div>
-
-            <div class="row-actions" style="justify-content: space-between; width: 100%;">
-              <span class="card-sub">{per["is_officer"] ? "Can approve/decline loans & disburse funds" : "Standard member: savings, loans & co-maker"}</span>
-              <span class={member["id"] == per["id"] ? "badge badge-success" : "badge"}>
-                {member["id"] == per["id"] ? "Active Now" : "Enter Portal"}
-              </span>
-            </div>
-          </button>
-        }}
-      </section>
-    </div>
-  )
+            </button>
+          }}
+        </section>
+      </div>
+    )
+  end
 end

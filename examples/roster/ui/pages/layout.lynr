@@ -1,132 +1,134 @@
-def roster_set_theme(next_theme)
-  RosterStore.set_theme(next_theme)
-end
-
-def roster_switch_user(emp_id)
-  RosterStore.switch_user(emp_id.to_i)
-end
-
-def Layout(children:)
-  Page.head('<link rel="stylesheet" href="/style.css">')
-
-  theme = context("roster_theme", RosterStore.theme)
-  active_user = context("roster_user", RosterStore.active_user)
-  pending_count = context("roster_pending", RosterStore.pending_count)
-  personas = state(RosterStore.demo_personas)
-  cur_path = Page.path
-
-  toggle_theme = -> do
-    next_mode = theme == "dark" ? "light" : "dark"
-    theme = next_mode
-    roster_set_theme(next_mode)
+module Roster::Ui::Pages
+  def roster_set_theme(next_theme)
+    RosterStore.set_theme(next_theme)
   end
 
-  pick_persona = ->(emp_id) do
-    active_user = roster_switch_user(emp_id)
+  def roster_switch_user(emp_id)
+    RosterStore.switch_user(emp_id.to_i)
   end
 
-  return (
-    <div class={theme == "dark" ? "app-shell dark" : "app-shell"}>
-      <aside class="sidebar">
-        <a href="/" class="brand">
-          <span class="brand-mark" aria-hidden="true">
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 6v12" />
-              <path d="M6 12h12" />
-              <rect x="3" y="3" width="18" height="18" rx="4" />
-            </svg>
-          </span>
-          <div>
-            <div class="brand-name">ShiftGrid</div>
-            <div class="brand-sub">Hospital Roster · .lynr</div>
-          </div>
-        </a>
+  def Layout(children:)
+    Page.head('<link rel="stylesheet" href="/style.css">')
 
-        <nav class="nav-list" aria-label="Primary navigation">
-          <a href="/" class={cur_path == "/" ? "nav-item active" : "nav-item"}>
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="4" width="18" height="18" rx="2" />
-              <path d="M16 2v4" />
-              <path d="M8 2v4" />
-              <path d="M3 10h18" />
-            </svg>
-            <span>Weekly Schedule</span>
-          </a>
+    theme = context("roster_theme", RosterStore.theme)
+    active_user = context("roster_user", RosterStore.active_user)
+    pending_count = context("roster_pending", RosterStore.pending_count)
+    personas = state(RosterStore.demo_personas)
+    cur_path = Page.path
 
-          <a href="/requests" class={cur_path == "/requests" ? "nav-item active" : "nav-item"}>
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="m16 3 4 4-4 4" />
-              <path d="M20 7H4" />
-              <path d="m8 21-4-4 4-4" />
-              <path d="M4 17h16" />
-            </svg>
-            <span>Swaps &amp; Time Off</span>
-            {pending_count > 0 ? <span class="nav-badge">{pending_count}</span> : nil}
-          </a>
+    toggle_theme = -> do
+      next_mode = theme == "dark" ? "light" : "dark"
+      theme = next_mode
+      roster_set_theme(next_mode)
+    end
 
-          <a href="/staff" class={cur_path == "/staff" ? "nav-item active" : "nav-item"}>
-            <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
-              <circle cx="9" cy="7" r="4" />
-              <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
-              <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-            </svg>
-            <span>Staff Directory</span>
-          </a>
-        </nav>
+    pick_persona = ->(emp_id) do
+      active_user = roster_switch_user(emp_id)
+    end
 
-        <div class="sidebar-spacer"></div>
-
-        <div class="sidebar-section">
-          <div class="section-label">Appearance</div>
-          <button type="button" class="btn btn-ghost btn-block btn-sm" onClick={toggle_theme}>
-            {theme == "dark" ? (
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <circle cx="12" cy="12" r="4" />
-                <path d="M12 2v2" />
-                <path d="M12 20v2" />
-                <path d="m4.93 4.93 1.41 1.41" />
-                <path d="m17.66 17.66 1.41 1.41" />
-                <path d="M2 12h2" />
-                <path d="M20 12h2" />
+    return (
+      <div class={theme == "dark" ? "app-shell dark" : "app-shell"}>
+        <aside class="sidebar">
+          <a href="/" class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 6v12" />
+                <path d="M6 12h12" />
+                <rect x="3" y="3" width="18" height="18" rx="4" />
               </svg>
-            ) : (
-              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
-              </svg>
-            )}
-            <span>{theme == "dark" ? "Switch to Light" : "Switch to Dark"}</span>
-          </button>
-        </div>
-
-        <div class="sidebar-section">
-          <div class="section-label">1-Click Role Switcher</div>
-          <div class="persona-row">
-            <div class="avatar" style={"background: #{active_user['dept_color']}"}>{active_user["initials"]}</div>
+            </span>
             <div>
-              <div class="persona-name">{active_user["name"]}</div>
-              <div class="persona-role">{active_user["role"].upcase} · {active_user["title"]}</div>
+              <div class="brand-name">ShiftGrid</div>
+              <div class="brand-sub">Hospital Roster · .lynr</div>
+            </div>
+          </a>
+
+          <nav class="nav-list" aria-label="Primary navigation">
+            <a href="/" class={cur_path == "/" ? "nav-item active" : "nav-item"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="18" rx="2" />
+                <path d="M16 2v4" />
+                <path d="M8 2v4" />
+                <path d="M3 10h18" />
+              </svg>
+              <span>Weekly Schedule</span>
+            </a>
+
+            <a href="/requests" class={cur_path == "/requests" ? "nav-item active" : "nav-item"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m16 3 4 4-4 4" />
+                <path d="M20 7H4" />
+                <path d="m8 21-4-4 4-4" />
+                <path d="M4 17h16" />
+              </svg>
+              <span>Swaps &amp; Time Off</span>
+              {pending_count > 0 ? <span class="nav-badge">{pending_count}</span> : nil}
+            </a>
+
+            <a href="/staff" class={cur_path == "/staff" ? "nav-item active" : "nav-item"}>
+              <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
+              <span>Staff Directory</span>
+            </a>
+          </nav>
+
+          <div class="sidebar-spacer"></div>
+
+          <div class="sidebar-section">
+            <div class="section-label">Appearance</div>
+            <button type="button" class="btn btn-ghost btn-block btn-sm" onClick={toggle_theme}>
+              {theme == "dark" ? (
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="12" r="4" />
+                  <path d="M12 2v2" />
+                  <path d="M12 20v2" />
+                  <path d="m4.93 4.93 1.41 1.41" />
+                  <path d="m17.66 17.66 1.41 1.41" />
+                  <path d="M2 12h2" />
+                  <path d="M20 12h2" />
+                </svg>
+              ) : (
+                <svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" />
+                </svg>
+              )}
+              <span>{theme == "dark" ? "Switch to Light" : "Switch to Dark"}</span>
+            </button>
+          </div>
+
+          <div class="sidebar-section">
+            <div class="section-label">1-Click Role Switcher</div>
+            <div class="persona-row">
+              <div class="avatar" style={"background: #{active_user['dept_color']}"}>{active_user["initials"]}</div>
+              <div>
+                <div class="persona-name">{active_user["name"]}</div>
+                <div class="persona-role">{active_user["role"].upcase} · {active_user["title"]}</div>
+              </div>
+            </div>
+
+            <div class="role-switcher" role="group" aria-label="Switch hospital role">
+              {personas.map { |per|
+                <button
+                  key={per["id"]}
+                  type="button"
+                  class={active_user["id"] == per["id"] ? "role-btn active" : "role-btn"}
+                  onClick={-> { pick_persona.call(per["id"]) }}
+                >
+                  {per["role"].capitalize}
+                </button>
+              }}
             </div>
           </div>
+        </aside>
 
-          <div class="role-switcher" role="group" aria-label="Switch hospital role">
-            {personas.map { |per|
-              <button
-                key={per["id"]}
-                type="button"
-                class={active_user["id"] == per["id"] ? "role-btn active" : "role-btn"}
-                onClick={-> { pick_persona.call(per["id"]) }}
-              >
-                {per["role"].capitalize}
-              </button>
-            }}
-          </div>
-        </div>
-      </aside>
-
-      <main class="main-area">
-        {children}
-      </main>
-    </div>
-  )
+        <main class="main-area">
+          {children}
+        </main>
+      </div>
+    )
+  end
 end

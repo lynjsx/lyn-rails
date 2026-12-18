@@ -1,213 +1,215 @@
-def fetch_savings
-  CoopStore.savings_payload
-end
-
-def savings_deposit_rpc(account_type, amount, note)
-  CoopStore.deposit(account_type: account_type, amount: amount.to_f, note: note)
-end
-
-def savings_withdraw_rpc(account_type, amount, note)
-  CoopStore.withdraw(account_type: account_type, amount: amount.to_f, note: note)
-end
-
-def fmt_sav_php(val)
-  raw_str = format("%.2f", val.to_f)
-  parts = raw_str.split(".")
-  whole = parts[0]
-  frac = parts[1]
-  neg = whole.start_with?("-")
-  digits = neg ? whole.slice(1, whole.length) : whole
-  len = digits.length
-  grouped = (0...len).map { |idx|
-    ch = digits.slice(idx, 1)
-    rem = len - idx
-    idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
-  }.join
-  neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
-end
-
-def Savings
-  Page.title("Savings & CBU — BayaniCoop")
-
-  data = live("coop", fetch_savings())
-  member = context("coop_member", CoopStore.active_member)
-
-  tab = state("deposit")
-  dep_acct = state("regular_savings")
-  dep_amt = state("2500")
-  dep_note = state("")
-
-  wdr_acct = state("regular_savings")
-  wdr_amt = state("1000")
-  wdr_note = state("")
-
-  busy = state(false)
-  msg = state("")
-  err_msg = state("")
-
-  cur_member = data["member"]
-
-  do_deposit = ->(e) do
-    e.preventDefault()
-    busy = true
-    msg = ""
-    err_msg = ""
-    begin
-      res = savings_deposit_rpc(dep_acct, dep_amt, dep_note)
-      data = res
-      member = res["member"]
-      dep_note = ""
-      msg = "Deposit recorded and ledger updated."
-    rescue => ex
-      err_msg = ex.message
-    end
-    busy = false
+module Coop::Ui::Pages
+  def fetch_savings
+    CoopStore.savings_payload
   end
 
-  do_withdraw = ->(e) do
-    e.preventDefault()
-    busy = true
-    msg = ""
-    err_msg = ""
-    begin
-      res = savings_withdraw_rpc(wdr_acct, wdr_amt, wdr_note)
-      data = res
-      member = res["member"]
-      wdr_note = ""
-      msg = "Withdrawal processed and ledger updated."
-    rescue => ex
-      err_msg = ex.message
-    end
-    busy = false
+  def savings_deposit_rpc(account_type, amount, note)
+    CoopStore.deposit(account_type: account_type, amount: amount.to_f, note: note)
   end
 
-  return (
-    <div class="stack">
-      <div class="page-head">
-        <div>
-          <h1>Savings &amp; Share Capital (CBU)</h1>
-          <p class="card-sub">Record deposits or withdrawals — balances and ledger persist live in SQLite</p>
-        </div>
-      </div>
+  def savings_withdraw_rpc(account_type, amount, note)
+    CoopStore.withdraw(account_type: account_type, amount: amount.to_f, note: note)
+  end
 
-      <section class="grid grid-3">
-        <div class="stat-card">
-          <span class="stat-label">Share Capital (CBU)</span>
-          <span class="stat-value">{fmt_sav_php(cur_member["share_capital"])}</span>
-          <span class="stat-note">Min ₱1,000.00 retained · Earns 8.5% est. dividend</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label">Regular Savings</span>
-          <span class="stat-value">{fmt_sav_php(cur_member["regular_savings"])}</span>
-          <span class="stat-note">Liquid balance for withdrawals &amp; loan repayments</span>
-        </div>
-        <div class="stat-card">
-          <span class="stat-label">Time Deposit</span>
-          <span class="stat-value">{fmt_sav_php(cur_member["time_deposit"])}</span>
-          <span class="stat-note">Fixed-term high-yield cooperative deposit</span>
-        </div>
-      </section>
+  def fmt_sav_php(val)
+    raw_str = format("%.2f", val.to_f)
+    parts = raw_str.split(".")
+    whole = parts[0]
+    frac = parts[1]
+    neg = whole.start_with?("-")
+    digits = neg ? whole.slice(1, whole.length) : whole
+    len = digits.length
+    grouped = (0...len).map { |idx|
+      ch = digits.slice(idx, 1)
+      rem = len - idx
+      idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
+    }.join
+    neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
+  end
 
-      {msg != "" ? <div class="alert alert-success">{msg}</div> : nil}
-      {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+  def Savings
+    Page.title("Savings & CBU — BayaniCoop")
 
-      <section class="card">
-        <div class="tabs" role="tablist">
-          <button type="button" class={tab == "deposit" ? "tab-btn active" : "tab-btn"} onClick={-> { tab = "deposit"; err_msg = "" }}>
-            Deposit Funds
-          </button>
-          <button type="button" class={tab == "withdraw" ? "tab-btn active" : "tab-btn"} onClick={-> { tab = "withdraw"; err_msg = "" }}>
-            Withdraw Funds
-          </button>
-        </div>
+    data = live("coop", fetch_savings())
+    member = context("coop_member", CoopStore.active_member)
 
-        {tab == "deposit" ? (
-          <form class="form-grid" onSubmit={do_deposit}>
-            <div class="field">
-              <label for="dep-acct">Target Account</label>
-              <select id="dep-acct" value={dep_acct} onChange={->(e) { dep_acct = e.target.value }}>
-                <option value="regular_savings">Regular Savings</option>
-                <option value="share_capital">Share Capital (CBU)</option>
-                <option value="time_deposit">Time Deposit</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="dep-amt">Amount (PHP)</label>
-              <input id="dep-amt" type="number" min="100" step="100" value={dep_amt} onInput={->(e) { dep_amt = e.target.value }} required />
-            </div>
-            <div class="field full">
-              <label for="dep-note">Reference / Note</label>
-              <input id="dep-note" type="text" value={dep_note} onInput={->(e) { dep_note = e.target.value }} placeholder="e.g. Payroll deduction, counter cash deposit" />
-            </div>
-            <div class="field full">
-              <button type="submit" class="btn btn-primary" disabled={busy}>
-                {busy ? "Recording..." : "Record Deposit"}
-              </button>
-            </div>
-          </form>
-        ) : (
-          <form class="form-grid" onSubmit={do_withdraw}>
-            <div class="field">
-              <label for="wdr-acct">Source Account</label>
-              <select id="wdr-acct" value={wdr_acct} onChange={->(e) { wdr_acct = e.target.value }}>
-                <option value="regular_savings">Regular Savings ({fmt_sav_php(cur_member["regular_savings"])})</option>
-                <option value="time_deposit">Time Deposit ({fmt_sav_php(cur_member["time_deposit"])})</option>
-                <option value="share_capital">Share Capital — min ₱1,000 retained</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="wdr-amt">Amount (PHP)</label>
-              <input id="wdr-amt" type="number" min="100" step="100" value={wdr_amt} onInput={->(e) { wdr_amt = e.target.value }} required />
-            </div>
-            <div class="field full">
-              <label for="wdr-note">Purpose / Note</label>
-              <input id="wdr-note" type="text" value={wdr_note} onInput={->(e) { wdr_note = e.target.value }} placeholder="e.g. Personal expense withdrawal" />
-            </div>
-            <div class="field full">
-              <button type="submit" class="btn btn-primary" disabled={busy}>
-                {busy ? "Processing..." : "Process Withdrawal"}
-              </button>
-            </div>
-          </form>
-        )}
-      </section>
+    tab = state("deposit")
+    dep_acct = state("regular_savings")
+    dep_amt = state("2500")
+    dep_note = state("")
 
-      <section class="card">
-        <div class="card-header">
+    wdr_acct = state("regular_savings")
+    wdr_amt = state("1000")
+    wdr_note = state("")
+
+    busy = state(false)
+    msg = state("")
+    err_msg = state("")
+
+    cur_member = data["member"]
+
+    do_deposit = ->(e) do
+      e.preventDefault()
+      busy = true
+      msg = ""
+      err_msg = ""
+      begin
+        res = savings_deposit_rpc(dep_acct, dep_amt, dep_note)
+        data = res
+        member = res["member"]
+        dep_note = ""
+        msg = "Deposit recorded and ledger updated."
+      rescue => ex
+        err_msg = ex.message
+      end
+      busy = false
+    end
+
+    do_withdraw = ->(e) do
+      e.preventDefault()
+      busy = true
+      msg = ""
+      err_msg = ""
+      begin
+        res = savings_withdraw_rpc(wdr_acct, wdr_amt, wdr_note)
+        data = res
+        member = res["member"]
+        wdr_note = ""
+        msg = "Withdrawal processed and ledger updated."
+      rescue => ex
+        err_msg = ex.message
+      end
+      busy = false
+    end
+
+    return (
+      <div class="stack">
+        <div class="page-head">
           <div>
-            <h2 class="card-title">Savings &amp; CBU Ledger ({data["ledger"].length})</h2>
-            <div class="card-sub">Full transaction history for {cur_member["name"]}</div>
+            <h1>Savings &amp; Share Capital (CBU)</h1>
+            <p class="card-sub">Record deposits or withdrawals — balances and ledger persist live in SQLite</p>
           </div>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Date</th>
-                <th>Reference</th>
-                <th>Account</th>
-                <th>Type</th>
-                <th>Description</th>
-                <th class="num">Amount</th>
-                <th class="num">Balance After</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data["ledger"].map { |txn|
-                <tr key={txn["id"]}>
-                  <td class="mono">{txn["created_at"]}</td>
-                  <td class="mono">{txn["reference"]}</td>
-                  <td><span class="badge">{txn["account_type"]}</span></td>
-                  <td>{txn["txn_type"]}</td>
-                  <td>{txn["note"]}</td>
-                  <td class="num">{fmt_sav_php(txn["amount"])}</td>
-                  <td class="num"><strong>{fmt_sav_php(txn["balance_after"])}</strong></td>
+
+        <section class="grid grid-3">
+          <div class="stat-card">
+            <span class="stat-label">Share Capital (CBU)</span>
+            <span class="stat-value">{fmt_sav_php(cur_member["share_capital"])}</span>
+            <span class="stat-note">Min ₱1,000.00 retained · Earns 8.5% est. dividend</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Regular Savings</span>
+            <span class="stat-value">{fmt_sav_php(cur_member["regular_savings"])}</span>
+            <span class="stat-note">Liquid balance for withdrawals &amp; loan repayments</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Time Deposit</span>
+            <span class="stat-value">{fmt_sav_php(cur_member["time_deposit"])}</span>
+            <span class="stat-note">Fixed-term high-yield cooperative deposit</span>
+          </div>
+        </section>
+
+        {msg != "" ? <div class="alert alert-success">{msg}</div> : nil}
+        {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+
+        <section class="card">
+          <div class="tabs" role="tablist">
+            <button type="button" class={tab == "deposit" ? "tab-btn active" : "tab-btn"} onClick={-> { tab = "deposit"; err_msg = "" }}>
+              Deposit Funds
+            </button>
+            <button type="button" class={tab == "withdraw" ? "tab-btn active" : "tab-btn"} onClick={-> { tab = "withdraw"; err_msg = "" }}>
+              Withdraw Funds
+            </button>
+          </div>
+
+          {tab == "deposit" ? (
+            <form class="form-grid" onSubmit={do_deposit}>
+              <div class="field">
+                <label for="dep-acct">Target Account</label>
+                <select id="dep-acct" value={dep_acct} onChange={->(e) { dep_acct = e.target.value }}>
+                  <option value="regular_savings">Regular Savings</option>
+                  <option value="share_capital">Share Capital (CBU)</option>
+                  <option value="time_deposit">Time Deposit</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="dep-amt">Amount (PHP)</label>
+                <input id="dep-amt" type="number" min="100" step="100" value={dep_amt} onInput={->(e) { dep_amt = e.target.value }} required />
+              </div>
+              <div class="field full">
+                <label for="dep-note">Reference / Note</label>
+                <input id="dep-note" type="text" value={dep_note} onInput={->(e) { dep_note = e.target.value }} placeholder="e.g. Payroll deduction, counter cash deposit" />
+              </div>
+              <div class="field full">
+                <button type="submit" class="btn btn-primary" disabled={busy}>
+                  {busy ? "Recording..." : "Record Deposit"}
+                </button>
+              </div>
+            </form>
+          ) : (
+            <form class="form-grid" onSubmit={do_withdraw}>
+              <div class="field">
+                <label for="wdr-acct">Source Account</label>
+                <select id="wdr-acct" value={wdr_acct} onChange={->(e) { wdr_acct = e.target.value }}>
+                  <option value="regular_savings">Regular Savings ({fmt_sav_php(cur_member["regular_savings"])})</option>
+                  <option value="time_deposit">Time Deposit ({fmt_sav_php(cur_member["time_deposit"])})</option>
+                  <option value="share_capital">Share Capital — min ₱1,000 retained</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="wdr-amt">Amount (PHP)</label>
+                <input id="wdr-amt" type="number" min="100" step="100" value={wdr_amt} onInput={->(e) { wdr_amt = e.target.value }} required />
+              </div>
+              <div class="field full">
+                <label for="wdr-note">Purpose / Note</label>
+                <input id="wdr-note" type="text" value={wdr_note} onInput={->(e) { wdr_note = e.target.value }} placeholder="e.g. Personal expense withdrawal" />
+              </div>
+              <div class="field full">
+                <button type="submit" class="btn btn-primary" disabled={busy}>
+                  {busy ? "Processing..." : "Process Withdrawal"}
+                </button>
+              </div>
+            </form>
+          )}
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Savings &amp; CBU Ledger ({data["ledger"].length})</h2>
+              <div class="card-sub">Full transaction history for {cur_member["name"]}</div>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Reference</th>
+                  <th>Account</th>
+                  <th>Type</th>
+                  <th>Description</th>
+                  <th class="num">Amount</th>
+                  <th class="num">Balance After</th>
                 </tr>
-              }}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
-  )
+              </thead>
+              <tbody>
+                {data["ledger"].map { |txn|
+                  <tr key={txn["id"]}>
+                    <td class="mono">{txn["created_at"]}</td>
+                    <td class="mono">{txn["reference"]}</td>
+                    <td><span class="badge">{txn["account_type"]}</span></td>
+                    <td>{txn["txn_type"]}</td>
+                    <td>{txn["note"]}</td>
+                    <td class="num">{fmt_sav_php(txn["amount"])}</td>
+                    <td class="num"><strong>{fmt_sav_php(txn["balance_after"])}</strong></td>
+                  </tr>
+                }}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    )
+  end
 end

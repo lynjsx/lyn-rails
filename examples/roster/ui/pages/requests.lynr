@@ -1,296 +1,298 @@
-def fetch_requests
-  RosterStore.requests_payload
-end
-
-def decide_swap_rpc(req_id, decision)
-  RosterStore.review_swap(req_id.to_i, decision)
-end
-
-def decide_time_off_rpc(req_id, decision)
-  RosterStore.review_time_off(req_id.to_i, decision)
-end
-
-def submit_swap_rpc(shift_id, target_id, reason)
-  RosterStore.create_swap(shift_id: shift_id.to_i, target_employee_id: target_id.to_i, reason: reason)
-end
-
-def submit_time_off_rpc(start_date, end_date, leave_type, reason)
-  RosterStore.create_time_off(start_date: start_date, end_date: end_date, leave_type: leave_type, reason: reason)
-end
-
-def Requests
-  data = live("roster_requests", fetch_requests())
-  active_user = context("roster_user", RosterStore.active_user)
-  pending_count = context("roster_pending", RosterStore.pending_count)
-
-  active_tab = state("pending")
-  notice = state("")
-  err_msg = state("")
-
-  first_shift_id = data["my_shifts"].empty? ? 0 : data["my_shifts"][0]["id"]
-  swap_shift_id = state(first_shift_id)
-  swap_target_id = state(0)
-  swap_reason = state("")
-  swap_err = state("")
-
-  days = RosterStore.week_days
-  off_start = state(days[4]["date"])
-  off_end = state(days[5]["date"])
-  off_type = state("pto")
-  off_reason = state("")
-  off_err = state("")
-
-  can_approve = active_user["role"] == "manager" || active_user["role"] == "lead"
-  visible_swaps = data["swaps"].select { |sw|
-    active_tab == "all" || active_tab == "swaps" || (active_tab == "pending" && sw["status"] == "pending")
-  }
-  visible_off = data["time_off"].select { |to|
-    active_tab == "all" || active_tab == "timeoff" || (active_tab == "pending" && to["status"] == "pending")
-  }
-
-  Page.title(data["pending_count"] > 0 ? "(#{data['pending_count']}) Swaps & Time Off — ShiftGrid" : "Swaps & Time Off — ShiftGrid")
-
-  handle_swap = ->(req_id, decision) do
-    err_msg = ""
-    begin
-      res = decide_swap_rpc(req_id, decision)
-      data = res
-      pending_count = res["pending_count"]
-      notice = "Swap request #{decision}."
-    rescue => ex
-      err_msg = ex.message
-    end
+module Roster::Ui::Pages
+  def fetch_requests
+    RosterStore.requests_payload
   end
 
-  handle_off = ->(req_id, decision) do
-    err_msg = ""
-    begin
-      res = decide_time_off_rpc(req_id, decision)
-      data = res
-      pending_count = res["pending_count"]
-      notice = "Time-off request #{decision}."
-    rescue => ex
-      err_msg = ex.message
-    end
+  def decide_swap_rpc(req_id, decision)
+    RosterStore.review_swap(req_id.to_i, decision)
   end
 
-  post_swap = ->(e) do
-    e.preventDefault()
-    swap_err = ""
-    begin
-      res = submit_swap_rpc(swap_shift_id, swap_target_id, swap_reason)
-      data = res
-      pending_count = res["pending_count"]
-      swap_reason = ""
-      notice = "Shift swap request submitted to approvals queue."
-    rescue => ex
-      swap_err = ex.message
-    end
+  def decide_time_off_rpc(req_id, decision)
+    RosterStore.review_time_off(req_id.to_i, decision)
   end
 
-  post_off = ->(e) do
-    e.preventDefault()
-    off_err = ""
-    begin
-      res = submit_time_off_rpc(off_start, off_end, off_type, off_reason)
-      data = res
-      pending_count = res["pending_count"]
-      off_reason = ""
-      notice = "Time-off request submitted to approvals queue."
-    rescue => ex
-      off_err = ex.message
-    end
+  def submit_swap_rpc(shift_id, target_id, reason)
+    RosterStore.create_swap(shift_id: shift_id.to_i, target_employee_id: target_id.to_i, reason: reason)
   end
 
-  return (
-    <div class="page">
-      <header class="page-head">
-        <div>
-          <h1>Swaps &amp; Time-Off Approvals</h1>
-          <p class="muted">
-            {data["pending_count"]} pending request(s) · Approving a swap reassigns the shift immediately in SQLite
-          </p>
+  def submit_time_off_rpc(start_date, end_date, leave_type, reason)
+    RosterStore.create_time_off(start_date: start_date, end_date: end_date, leave_type: leave_type, reason: reason)
+  end
+
+  def Requests
+    data = live("roster_requests", fetch_requests())
+    active_user = context("roster_user", RosterStore.active_user)
+    pending_count = context("roster_pending", RosterStore.pending_count)
+
+    active_tab = state("pending")
+    notice = state("")
+    err_msg = state("")
+
+    first_shift_id = data["my_shifts"].empty? ? 0 : data["my_shifts"][0]["id"]
+    swap_shift_id = state(first_shift_id)
+    swap_target_id = state(0)
+    swap_reason = state("")
+    swap_err = state("")
+
+    days = RosterStore.week_days
+    off_start = state(days[4]["date"])
+    off_end = state(days[5]["date"])
+    off_type = state("pto")
+    off_reason = state("")
+    off_err = state("")
+
+    can_approve = active_user["role"] == "manager" || active_user["role"] == "lead"
+    visible_swaps = data["swaps"].select { |sw|
+      active_tab == "all" || active_tab == "swaps" || (active_tab == "pending" && sw["status"] == "pending")
+    }
+    visible_off = data["time_off"].select { |to|
+      active_tab == "all" || active_tab == "timeoff" || (active_tab == "pending" && to["status"] == "pending")
+    }
+
+    Page.title(data["pending_count"] > 0 ? "(#{data['pending_count']}) Swaps & Time Off — ShiftGrid" : "Swaps & Time Off — ShiftGrid")
+
+    handle_swap = ->(req_id, decision) do
+      err_msg = ""
+      begin
+        res = decide_swap_rpc(req_id, decision)
+        data = res
+        pending_count = res["pending_count"]
+        notice = "Swap request #{decision}."
+      rescue => ex
+        err_msg = ex.message
+      end
+    end
+
+    handle_off = ->(req_id, decision) do
+      err_msg = ""
+      begin
+        res = decide_time_off_rpc(req_id, decision)
+        data = res
+        pending_count = res["pending_count"]
+        notice = "Time-off request #{decision}."
+      rescue => ex
+        err_msg = ex.message
+      end
+    end
+
+    post_swap = ->(e) do
+      e.preventDefault()
+      swap_err = ""
+      begin
+        res = submit_swap_rpc(swap_shift_id, swap_target_id, swap_reason)
+        data = res
+        pending_count = res["pending_count"]
+        swap_reason = ""
+        notice = "Shift swap request submitted to approvals queue."
+      rescue => ex
+        swap_err = ex.message
+      end
+    end
+
+    post_off = ->(e) do
+      e.preventDefault()
+      off_err = ""
+      begin
+        res = submit_time_off_rpc(off_start, off_end, off_type, off_reason)
+        data = res
+        pending_count = res["pending_count"]
+        off_reason = ""
+        notice = "Time-off request submitted to approvals queue."
+      rescue => ex
+        off_err = ex.message
+      end
+    end
+
+    return (
+      <div class="page">
+        <header class="page-head">
+          <div>
+            <h1>Swaps &amp; Time-Off Approvals</h1>
+            <p class="muted">
+              {data["pending_count"]} pending request(s) · Approving a swap reassigns the shift immediately in SQLite
+            </p>
+          </div>
+
+          <div class="seg" role="group" aria-label="Filter approval queue">
+            <button type="button" class={active_tab == "pending" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "pending" }}>
+              Pending ({data["pending_count"]})
+            </button>
+            <button type="button" class={active_tab == "swaps" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "swaps" }}>
+              Swaps
+            </button>
+            <button type="button" class={active_tab == "timeoff" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "timeoff" }}>
+              Time Off
+            </button>
+            <button type="button" class={active_tab == "all" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "all" }}>
+              All
+            </button>
+          </div>
+        </header>
+
+        {!can_approve ? (
+          <div class="alert alert-warn">
+            Signed in as Staff ({active_user["name"]}). Switch to Manager or Lead in the sidebar to approve or reject requests.
+          </div>
+        ) : nil}
+        {notice != "" ? <div class="alert alert-ok">{notice}</div> : nil}
+        {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+
+        <div class="two-col">
+          <section class="panel">
+            <h2>Shift Swap Queue ({visible_swaps.length})</h2>
+            {visible_swaps.empty? ? (
+              <div class="empty-state">No shift swap requests match this filter.</div>
+            ) : (
+              <div class="req-list">
+                {visible_swaps.map { |sw|
+                  <div key={sw["id"]} class="req-card">
+                    <div class="row-between">
+                      <div class="row-gap">
+                        <span class="dot" style={"background: #{sw['dept_color']}"}></span>
+                        <strong>{sw["requester_name"]}</strong>
+                        <span class="muted">to</span>
+                        <strong>{sw["target_name"]}</strong>
+                      </div>
+                      <span class={"pill pill-#{sw['status']}"}>{sw["status"].upcase}</span>
+                    </div>
+                    <div class="small muted" style="margin-top: 4px;">
+                      {sw["dept_code"]} · {sw["work_date"]} ({sw["start_time"]}–{sw["end_time"]})
+                    </div>
+                    <p class="req-reason">{sw["reason"]}</p>
+                    {sw["status"] == "pending" && can_approve ? (
+                      <div class="row-gap">
+                        <button type="button" class="btn btn-sm btn-primary" onClick={-> { handle_swap.call(sw["id"], "approved") }}>
+                          <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5" /></svg>
+                          <span>Approve &amp; Reassign</span>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-danger" onClick={-> { handle_swap.call(sw["id"], "rejected") }}>
+                          Reject
+                        </button>
+                      </div>
+                    ) : (sw["reviewed_by"] ? <div class="small muted">Reviewed by {sw["reviewed_by"]}</div> : nil)}
+                  </div>
+                }}
+              </div>
+            )}
+          </section>
+
+          <section class="panel">
+            <h2>Time-Off Approvals ({visible_off.length})</h2>
+            {visible_off.empty? ? (
+              <div class="empty-state">No time-off requests match this filter.</div>
+            ) : (
+              <div class="req-list">
+                {visible_off.map { |to|
+                  <div key={to["id"]} class="req-card">
+                    <div class="row-between">
+                      <div class="row-gap">
+                        <span class="dot" style={"background: #{to['dept_color']}"}></span>
+                        <strong>{to["employee_name"]}</strong>
+                        <span class="pill pill-subtle">{to["leave_type"].upcase}</span>
+                      </div>
+                      <span class={"pill pill-#{to['status']}"}>{to["status"].upcase}</span>
+                    </div>
+                    <div class="small muted" style="margin-top: 4px;">
+                      {to["dept_code"]} · {to["start_date"]} to {to["end_date"]}
+                    </div>
+                    <p class="req-reason">{to["reason"]}</p>
+                    {to["status"] == "pending" && can_approve ? (
+                      <div class="row-gap">
+                        <button type="button" class="btn btn-sm btn-primary" onClick={-> { handle_off.call(to["id"], "approved") }}>
+                          <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5" /></svg>
+                          <span>Approve</span>
+                        </button>
+                        <button type="button" class="btn btn-sm btn-danger" onClick={-> { handle_off.call(to["id"], "rejected") }}>
+                          Reject
+                        </button>
+                      </div>
+                    ) : (to["reviewed_by"] ? <div class="small muted">Reviewed by {to["reviewed_by"]}</div> : nil)}
+                  </div>
+                }}
+              </div>
+            )}
+          </section>
         </div>
 
-        <div class="seg" role="group" aria-label="Filter approval queue">
-          <button type="button" class={active_tab == "pending" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "pending" }}>
-            Pending ({data["pending_count"]})
-          </button>
-          <button type="button" class={active_tab == "swaps" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "swaps" }}>
-            Swaps
-          </button>
-          <button type="button" class={active_tab == "timeoff" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "timeoff" }}>
-            Time Off
-          </button>
-          <button type="button" class={active_tab == "all" ? "seg-btn active" : "seg-btn"} onClick={-> { active_tab = "all" }}>
-            All
-          </button>
-        </div>
-      </header>
+        <div class="two-col">
+          <section class="panel">
+            <h2>Request a Shift Swap</h2>
+            {data["my_shifts"].empty? ? (
+              <p class="muted">No assigned shifts found for {active_user["name"]}.</p>
+            ) : (
+              <form class="stack" onSubmit={post_swap}>
+                <label class="field">
+                  <span>Your Shift</span>
+                  <select
+                    value={swap_shift_id}
+                    onChange={->(e) {
+                      raw = e.target.value
+                      swap_shift_id = raw.to_i
+                    }}
+                  >
+                    {data["my_shifts"].map { |sh|
+                      <option key={sh["id"]} value={sh["id"]}>{sh["label"]}</option>
+                    }}
+                  </select>
+                </label>
 
-      {!can_approve ? (
-        <div class="alert alert-warn">
-          Signed in as Staff ({active_user["name"]}). Switch to Manager or Lead in the sidebar to approve or reject requests.
-        </div>
-      ) : nil}
-      {notice != "" ? <div class="alert alert-ok">{notice}</div> : nil}
-      {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+                <label class="field">
+                  <span>Proposed Replacement</span>
+                  <select
+                    value={swap_target_id}
+                    onChange={->(e) {
+                      raw = e.target.value
+                      swap_target_id = raw.to_i
+                    }}
+                  >
+                    <option value="0">— Open Swap (Release to Pool) —</option>
+                    {data["peers"].map { |peer|
+                      <option key={peer["id"]} value={peer["id"]}>{peer["name"]} ({peer["dept_code"]} · {peer["title"]})</option>
+                    }}
+                  </select>
+                </label>
 
-      <div class="two-col">
-        <section class="panel">
-          <h2>Shift Swap Queue ({visible_swaps.length})</h2>
-          {visible_swaps.empty? ? (
-            <div class="empty-state">No shift swap requests match this filter.</div>
-          ) : (
-            <div class="req-list">
-              {visible_swaps.map { |sw|
-                <div key={sw["id"]} class="req-card">
-                  <div class="row-between">
-                    <div class="row-gap">
-                      <span class="dot" style={"background: #{sw['dept_color']}"}></span>
-                      <strong>{sw["requester_name"]}</strong>
-                      <span class="muted">to</span>
-                      <strong>{sw["target_name"]}</strong>
-                    </div>
-                    <span class={"pill pill-#{sw['status']}"}>{sw["status"].upcase}</span>
-                  </div>
-                  <div class="small muted" style="margin-top: 4px;">
-                    {sw["dept_code"]} · {sw["work_date"]} ({sw["start_time"]}–{sw["end_time"]})
-                  </div>
-                  <p class="req-reason">{sw["reason"]}</p>
-                  {sw["status"] == "pending" && can_approve ? (
-                    <div class="row-gap">
-                      <button type="button" class="btn btn-sm btn-primary" onClick={-> { handle_swap.call(sw["id"], "approved") }}>
-                        <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5" /></svg>
-                        <span>Approve &amp; Reassign</span>
-                      </button>
-                      <button type="button" class="btn btn-sm btn-danger" onClick={-> { handle_swap.call(sw["id"], "rejected") }}>
-                        Reject
-                      </button>
-                    </div>
-                  ) : (sw["reviewed_by"] ? <div class="small muted">Reviewed by {sw["reviewed_by"]}</div> : nil)}
-                </div>
-              }}
-            </div>
-          )}
-        </section>
+                <label class="field">
+                  <span>Reason</span>
+                  <input type="text" value={swap_reason} onInput={->(e) { swap_reason = e.target.value }} placeholder="e.g. Continuing education workshop" required />
+                </label>
+                {swap_err != "" ? <div class="alert alert-danger">{swap_err}</div> : nil}
+                <button type="submit" class="btn btn-primary">Submit Swap Request</button>
+              </form>
+            )}
+          </section>
 
-        <section class="panel">
-          <h2>Time-Off Approvals ({visible_off.length})</h2>
-          {visible_off.empty? ? (
-            <div class="empty-state">No time-off requests match this filter.</div>
-          ) : (
-            <div class="req-list">
-              {visible_off.map { |to|
-                <div key={to["id"]} class="req-card">
-                  <div class="row-between">
-                    <div class="row-gap">
-                      <span class="dot" style={"background: #{to['dept_color']}"}></span>
-                      <strong>{to["employee_name"]}</strong>
-                      <span class="pill pill-subtle">{to["leave_type"].upcase}</span>
-                    </div>
-                    <span class={"pill pill-#{to['status']}"}>{to["status"].upcase}</span>
-                  </div>
-                  <div class="small muted" style="margin-top: 4px;">
-                    {to["dept_code"]} · {to["start_date"]} to {to["end_date"]}
-                  </div>
-                  <p class="req-reason">{to["reason"]}</p>
-                  {to["status"] == "pending" && can_approve ? (
-                    <div class="row-gap">
-                      <button type="button" class="btn btn-sm btn-primary" onClick={-> { handle_off.call(to["id"], "approved") }}>
-                        <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5" /></svg>
-                        <span>Approve</span>
-                      </button>
-                      <button type="button" class="btn btn-sm btn-danger" onClick={-> { handle_off.call(to["id"], "rejected") }}>
-                        Reject
-                      </button>
-                    </div>
-                  ) : (to["reviewed_by"] ? <div class="small muted">Reviewed by {to["reviewed_by"]}</div> : nil)}
-                </div>
-              }}
-            </div>
-          )}
-        </section>
-      </div>
-
-      <div class="two-col">
-        <section class="panel">
-          <h2>Request a Shift Swap</h2>
-          {data["my_shifts"].empty? ? (
-            <p class="muted">No assigned shifts found for {active_user["name"]}.</p>
-          ) : (
-            <form class="stack" onSubmit={post_swap}>
+          <section class="panel">
+            <h2>Request Time Off</h2>
+            <form class="stack" onSubmit={post_off}>
+              <div class="form-grid">
+                <label class="field">
+                  <span>Start Date</span>
+                  <input type="date" value={off_start} onInput={->(e) { off_start = e.target.value }} required />
+                </label>
+                <label class="field">
+                  <span>End Date</span>
+                  <input type="date" value={off_end} onInput={->(e) { off_end = e.target.value }} required />
+                </label>
+              </div>
               <label class="field">
-                <span>Your Shift</span>
-                <select
-                  value={swap_shift_id}
-                  onChange={->(e) {
-                    raw = e.target.value
-                    swap_shift_id = raw.to_i
-                  }}
-                >
-                  {data["my_shifts"].map { |sh|
-                    <option key={sh["id"]} value={sh["id"]}>{sh["label"]}</option>
-                  }}
+                <span>Leave Type</span>
+                <select value={off_type} onChange={->(e) { off_type = e.target.value }}>
+                  <option value="pto">Paid Time Off (PTO)</option>
+                  <option value="sick">Sick Leave</option>
+                  <option value="unpaid">Unpaid Leave</option>
                 </select>
               </label>
-
-              <label class="field">
-                <span>Proposed Replacement</span>
-                <select
-                  value={swap_target_id}
-                  onChange={->(e) {
-                    raw = e.target.value
-                    swap_target_id = raw.to_i
-                  }}
-                >
-                  <option value="0">— Open Swap (Release to Pool) —</option>
-                  {data["peers"].map { |peer|
-                    <option key={peer["id"]} value={peer["id"]}>{peer["name"]} ({peer["dept_code"]} · {peer["title"]})</option>
-                  }}
-                </select>
-              </label>
-
               <label class="field">
                 <span>Reason</span>
-                <input type="text" value={swap_reason} onInput={->(e) { swap_reason = e.target.value }} placeholder="e.g. Continuing education workshop" required />
+                <input type="text" value={off_reason} onInput={->(e) { off_reason = e.target.value }} placeholder="e.g. Family travel" required />
               </label>
-              {swap_err != "" ? <div class="alert alert-danger">{swap_err}</div> : nil}
-              <button type="submit" class="btn btn-primary">Submit Swap Request</button>
+              {off_err != "" ? <div class="alert alert-danger">{off_err}</div> : nil}
+              <button type="submit" class="btn btn-primary">Submit Time-Off Request</button>
             </form>
-          )}
-        </section>
-
-        <section class="panel">
-          <h2>Request Time Off</h2>
-          <form class="stack" onSubmit={post_off}>
-            <div class="form-grid">
-              <label class="field">
-                <span>Start Date</span>
-                <input type="date" value={off_start} onInput={->(e) { off_start = e.target.value }} required />
-              </label>
-              <label class="field">
-                <span>End Date</span>
-                <input type="date" value={off_end} onInput={->(e) { off_end = e.target.value }} required />
-              </label>
-            </div>
-            <label class="field">
-              <span>Leave Type</span>
-              <select value={off_type} onChange={->(e) { off_type = e.target.value }}>
-                <option value="pto">Paid Time Off (PTO)</option>
-                <option value="sick">Sick Leave</option>
-                <option value="unpaid">Unpaid Leave</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Reason</span>
-              <input type="text" value={off_reason} onInput={->(e) { off_reason = e.target.value }} placeholder="e.g. Family travel" required />
-            </label>
-            {off_err != "" ? <div class="alert alert-danger">{off_err}</div> : nil}
-            <button type="submit" class="btn btn-primary">Submit Time-Off Request</button>
-          </form>
-        </section>
+          </section>
+        </div>
       </div>
-    </div>
-  )
+    )
+  end
 end

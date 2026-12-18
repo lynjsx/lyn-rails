@@ -1,11 +1,13 @@
-def NotFound
-  Page.title("Page Not Found — BayaniCoop")
+module Coop::Ui::Pages
+  def NotFound
+    Page.title("Page Not Found — BayaniCoop")
 
-  return (
-    <section class="card empty-state">
-      <h1>Page Not Found</h1>
-      <p>No BayaniCoop portal page exists at <code>{Page.path}</code>.</p>
-      <a href="/" class="btn btn-primary">Return to Dashboard</a>
-    </section>
-  )
+    return (
+      <section class="card empty-state">
+        <h1>Page Not Found</h1>
+        <p>No BayaniCoop portal page exists at <code>{Page.path}</code>.</p>
+        <a href="/" class="btn btn-primary">Return to Dashboard</a>
+      </section>
+    )
+  end
 end
