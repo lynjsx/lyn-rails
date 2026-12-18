@@ -990,8 +990,8 @@ logic belongs. To protect one page, folder, endpoint or function, use
 [`middleware :name`](endpoints.md#named-middleware).
 
 - `Lyn::Auth.session_middleware(cookie_name: "lyn_session")` reads the session cookie and sets `req.user`
-  ([step 2](#step-2-turn-on-sessions-serverrb)).
-- A middleware after it can [load the user from the database](#keep-requser-fresh-load-the-user-on-every-request).
+  ([step 2](#step-2-sessions-are-on)).
+- A middleware after it can [load the user from the database](#keep-requser-fresh).
 - A middleware can protect a whole group of paths at once:
 
 ```ruby

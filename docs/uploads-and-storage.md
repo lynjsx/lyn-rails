@@ -284,7 +284,7 @@ inline, anything else downloads, sandboxed. On an `S3Disk`, `temporary_url` is a
 
 ## Use case: avatar upload with type and size checks
 
-The `users` table from the [database guide](database.md#schema-migrations-lyndbmigrator) has an
+The `users` table from the [database guide](database.md#schema-migrations) has an
 `avatar_key` column (migration `003_create_users`), and `bootstrap.rb` loads the `User` model and
 registers the `:local` disk.
 

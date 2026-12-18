@@ -736,7 +736,7 @@ How it works:
 (it has `call(env)`), so a Rack server can run the same `app` object.
 
 The most common middleware of all, the one that reads the session cookie, is covered in the
-[auth guide](auth-and-middleware.md#step-2-turn-on-sessions-serverrb).
+[auth guide](auth-and-middleware.md#step-2-sessions-are-on).
 
 ---
 
