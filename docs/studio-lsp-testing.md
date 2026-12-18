@@ -234,7 +234,7 @@ changes `</section>` to `</div>` by mistake:
 ```text
 -> initialize
 <- {"capabilities":{"textDocumentSync":1,"documentSymbolProvider":true,"hoverProvider":true,
-    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.6.2"}}
+    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.7.0"}}
 -> textDocument/didOpen
 <- publishDiagnostics: []                                   (no errors)
 -> textDocument/documentSymbol
