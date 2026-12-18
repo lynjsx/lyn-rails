@@ -45,6 +45,8 @@ module Lyn
       AdminAnnotation = Struct.new(:meta, :line, keyword_init: true)
       MiddlewareAnnotation = Struct.new(:names, keyword_init: true)
 
+      ServiceAnnotation = Struct.new(:name, keyword_init: true)
+
       ComponentDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
         :state_vars, :context_vars, :live_vars, :call_specs,
@@ -56,7 +58,7 @@ module Lyn
 
       FunctionDef = Struct.new(
         :name, :params, :prism_node, :line, :col,
-        :route, :auth, :rate_limit, :permissions, :admin, :doc, :middleware,
+        :route, :auth, :rate_limit, :permissions, :admin, :doc, :middleware, :service,
         :called_from_handlers, :can_run_in_browser, :browser_reason,
         keyword_init: true
       )
@@ -120,13 +122,14 @@ module Lyn
         pending_permissions = []
         pending_admin = nil
         pending_middleware = []
+        pending_service = nil
         first_ann_line = nil
 
         waiting = {} # directive name => its statement, until the def they belong to
         body.each do |stmt|
           # Check top-level route/auth/rate_limit/permission/admin DSL declarations above `def`
           if (ann = extract_annotation(stmt))
-            if waiting.key?(stmt.name) && %i[auth rate_limit admin].include?(stmt.name)
+            if waiting.key?(stmt.name) && %i[auth rate_limit admin service].include?(stmt.name)
               # Only the last one counted: `auth` under `auth "admin"` let every signed-in user in
               directive_error!(stmt, "a second #{stmt.name} for the same def: keep one of them")
             end
@@ -139,6 +142,7 @@ module Lyn
             when PermissionAnnotation then pending_permissions << ann
             when AdminAnnotation then pending_admin = ann
             when MiddlewareAnnotation then pending_middleware.concat(ann.names)
+            when ServiceAnnotation then pending_service = ann.name
             end
             next
           end
@@ -146,6 +150,10 @@ module Lyn
           if stmt.is_a?(Prism::DefNode)
             if name_of_component?(stmt) && waiting.key?(:admin)
               directive_error!(waiting[:admin], "admin is for functions and does not protect #{stmt.name}: use auth")
+            end
+            if pending_service && (name_of_component?(stmt) || pending_route)
+              directive_error!(waiting[:service], "service is for server functions the browser or another node calls, not for " \
+                                                  "#{pending_route ? "endpoints" : "components"}: #{stmt.name}")
             end
             waiting = {}
             name = stmt.name.to_s
@@ -170,12 +178,13 @@ module Lyn
                 admin: pending_admin,
                 doc: extract_doc_comment(doc_line),
                 middleware: pending_middleware,
+                service: pending_service,
                 called_from_handlers: false,
                 can_run_in_browser: false
               )
               @functions << fn
             end
-            pending_route = pending_auth = pending_rate = pending_admin = first_ann_line = nil
+            pending_route = pending_auth = pending_rate = pending_admin = pending_service = first_ann_line = nil
             pending_permissions = []
             pending_middleware = []
           else
@@ -191,6 +200,8 @@ module Lyn
           fn.browser_reason = if fn.route || fn.auth || fn.admin || fn.rate_limit || !Array(fn.permissions).empty? ||
                                  !Array(fn.middleware).empty?
                                 "it has a guard (route, auth, admin, rate_limit, permission or middleware), which runs only on the server"
+                              elsif fn.service
+                                "it belongs to the #{fn.service} service"
                               else
                                 browser_obstacle(fn.prism_node, fn_by_name)
                               end
@@ -340,6 +351,13 @@ module Lyn
           end
           directive_error!(stmt, "middleware needs at least one name: middleware :verified") if names.empty?
           MiddlewareAnnotation.new(names: names)
+        when :service
+          args, = directive_args(stmt, [])
+          name = literal_name(args.first)
+          unless args.length == 1 && name&.match?(/\A[a-zA-Z][a-zA-Z0-9_-]*\z/)
+            directive_error!(stmt, "service takes one name written out, of letters, digits, - and _: service \"billing\"")
+          end
+          ServiceAnnotation.new(name: name)
         when :route
           args = stmt.arguments&.arguments || []
           return nil if args.empty?

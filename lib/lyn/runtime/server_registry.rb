@@ -15,6 +15,7 @@ module Lyn
 
       def initialize
         @entries = {}
+        @service_entries = {}
         @rate_buckets = {}
         @bucket_windows = {}
         @mutex = Mutex.new
@@ -39,6 +40,16 @@ module Lyn
         @entries[name.to_s] = Entry.new(name: name.to_s, mod: mod, fn_def: fn_def)
       end
 
+      # A function marked `service "name"`: other nodes may call it, whether or not browser code does
+      def register_service(name, mod, fn_def)
+        @service_entries[name.to_s] = Entry.new(name: name.to_s, mod: mod, fn_def: fn_def)
+      end
+
+      # { "billing" => [function definitions] }
+      def services
+        @service_entries.values.map(&:fn_def).group_by(&:service)
+      end
+
       def registered?(name)
         @entries.key?(name.to_s)
       end
@@ -47,7 +58,12 @@ module Lyn
         @entries.keys
       end
 
-      def dispatch(payload, request: nil, user: nil)
+      # signed: the request carries a valid service signature (Lyn::Service), so it comes from another node of the app
+      def dispatch(payload, request: nil, user: nil, signed: false)
+        if signed && payload["fn"].is_a?(String) && (entry = @service_entries[payload["fn"]])
+          _, args = call_parts(payload)
+          return { "ok" => true, "result" => serve_node(entry, args, payload["user"], request) }
+        end
         if payload.is_a?(Hash) && payload["batch"].is_a?(Array)
           batch = payload["batch"]
           raise RpcError.new("Batch exceeds maximum size (#{MAX_BATCH})", 400) if batch.length > MAX_BATCH
@@ -87,9 +103,24 @@ module Lyn
         with_middleware(entry.fn_def, request, current_user) do |req, acting|
           check_guard!(fn_name, args, req, acting)
           authorize!(entry.fn_def, acting, req)
-          call_with_params(entry.mod, entry.fn_def, args, req)
+          run_where_it_belongs(entry.fn_def, args, acting) { call_with_params(entry.mod, entry.fn_def, args, req) }
         end
       end
+
+      # The block, or the same call on the service the function is marked for, when that is another node. For calls from
+      # outside (the browser, the Admin Console), after their guards.
+      def run_where_it_belongs(fn_def, args, user)
+        return yield unless fn_def.respond_to?(:service) && fn_def.service && ::Lyn::Service.remote?(fn_def.service)
+        ::Lyn::Service.forward(fn_def.service, fn_def.name, args, user: user)
+      end
+
+      # A call from another node of the app, which answers for it: its guards ran there, or it is that node's own code
+      def serve_node(entry, args, user, request)
+        user = nil unless user.is_a?(Hash)
+        request.user = user if user && request.respond_to?(:user=)
+        ::Lyn::Auth.with_user(user) { call_with_params(entry.mod, entry.fn_def, args, request) }
+      end
+      private :serve_node
 
       # The block, inside the `middleware :name` above a server function (for calls from the browser and the Admin
       # Console), with the request and the user it is for. A user a middleware signs in (req.user = ...) counts,

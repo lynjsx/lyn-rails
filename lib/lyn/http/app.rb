@@ -463,7 +463,10 @@ module Lyn
         if (refusal = service_signature_refusal(req))
           return refusal
         end
-        if @project.config.csrf_verifier
+        signed = service_signed?(req) # (its signature is checked above)
+        if signed
+          # From another node of the app: no browser, so no CSRF token
+        elsif @project.config.csrf_verifier
           unless @project.config.csrf_verifier.call(req)
             return Response.json({ "ok" => false, "error" => "Invalid CSRF token" }, status: 419)
           end
@@ -478,7 +481,7 @@ module Lyn
 
         user = resolve_user(req)
         result = Lyn::Auth.with_user(user) do
-          @project.server_registry.dispatch(payload, request: req, user: user)
+          @project.server_registry.dispatch(payload, request: req, user: user, signed: signed)
         end
         Response.json(result, status: 200, headers: NO_STORE)
       end
@@ -487,6 +490,10 @@ module Lyn
 
       # Service-mesh calls (Lyn::Service.call): with config.service_secret, a signature that is present must be
       # valid and recent; with require_service_signature, it must be present too.
+      def service_signed?(req)
+        !@project.config.service_secret.to_s.empty? && !req.header("x-lyn-service-sig").to_s.empty?
+      end
+
       def service_signature_refusal(req)
         cfg = @project.config
         secret = cfg.service_secret.to_s

@@ -35,7 +35,9 @@ including in CI.
 | --- | --- |
 | `lynr new <dir>` | Scaffold a ready-to-run `.lynr` app (`lyn.json`, `ui/pages/`, `public/`) |
 | `lynr serve [dir] [--port 8080] [--host 127.0.0.1] [--no-hot]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
-| `lynr serve [dir] --split=api` | Start a microservice role (`api`, `ui`, `worker`) setting `LYN_SPLIT_ROLE` (`--only` is an alias) |
+| `lynr serve [dir] --split [--replicas=N] [--split-port=N]` | Start the app and a process for each `service "name"` ([microservices](microservices.md)) |
+| `lynr serve [dir] --split=billing` | Run as one service: only signed calls from other nodes; sets `LYN_SPLIT_ROLE` (`--only` is an alias) |
+| `lynr split:plan [dir] [--json]` | The services and their functions |
 | `lynr check [dir] [--format=text\|json\|github]` | Parse & compile every `.lynr` file via Prism; exit 1 on the first error |
 | `lynr list [dir] [--json]` | List all discovered pages, JSON endpoints, components, and RPCs |
 | `lynr compile <file.lynr>` | Print compiled Ruby SSR module and tree-shaken JS bundle for inspection |

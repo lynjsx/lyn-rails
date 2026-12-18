@@ -844,7 +844,7 @@ module Lyn
                    registry.with_middleware(fn_def, request, active_user) do |req, acting|
                      registry.check_guard!(fn_def.name, args, req, acting) unless target[:endpoint]
                      registry.authorize!(fn_def, acting, req)
-                     invoke_fn_def(target[:mod], fn_def, args, req)
+                     registry.run_where_it_belongs(fn_def, args, acting) { invoke_fn_def(target[:mod], fn_def, args, req) }
                    end
                  end
         ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)

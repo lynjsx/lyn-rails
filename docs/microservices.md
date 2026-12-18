@@ -27,29 +27,63 @@ Usually not at first. One process is simpler to run, debug and deploy. Split whe
 isolated: it needs its own machine (CPU-heavy reports), its own secrets (payment keys only on the billing
 machine), its own network (a node inside a private network), or its own deploy schedule.
 
-## 1. `--split` Service Roles & Signed RPC Mesh (`Lyn::Service`)
+## 1. `service "name"` and `serve --split`
 
-### What `--split` does, exactly
+```ruby
+# ui/pages/invoice.lynr
+service "billing"
+auth
+def charge_invoice(id, cents)
+  { "id" => id, "cents" => cents, "by" => Lyn::Auth.current_user["id"], "node" => ENV["LYN_SPLIT_ROLE"] }
+end
 
-```bash
-# Primary web/UI node
-lynr serve . --port 8080 --split=ui
-
-# Dedicated billing node (same code, different role)
-lynr serve . --port 8091 --split=billing
+def Invoice
+  receipt = state(nil)
+  return <button onClick={-> { receipt = charge_invoice(42, 4900) }}>{receipt ? "Paid" : "Pay"}</button>
+end
 ```
 
-`--split=<role>` (or its alias `--only=<role>`) does two things:
+```bash
+lynr serve              # one process: charge_invoice runs in it
+lynr serve --split      # the app, and one process for each service
+# Service billing      -> http://127.0.0.1:52817
+```
 
-1. It prints `Lyn split service role: <role>` and sets `ENV["LYN_SPLIT_ROLE"]` to the role, so your code can
-   read it while handling requests. (It is set after `bootstrap.rb` has run, so don't rely on it there; export
-   `LYN_SPLIT_ROLE` yourself if bootstrap needs it.)
-2. For any role other than `ui`, when `LYN_SERVICE_SECRET` is set, the node **refuses every RPC that is not
-   signed** with that secret. It prints `RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)`. Browsers
-   can't sign, so on such a node only other nodes can call server functions.
+The page doesn't change: the browser calls the app, which checks `auth`, `permission`, `rate_limit` and `middleware`, then
+sends the call on, signed, with the signed-in user. `RpcError` and validation errors reach the browser as before; a
+service that can't be reached answers 503.
 
-It does **not** remove pages, endpoints or functions: every node serves the whole app. Point browsers at the UI
-node and keep service nodes on a private network or behind a firewall.
+```bash
+lynr split:plan
+# billing
+#   charge_invoice               browser and other nodes
+lynr serve --split --replicas=2 --split-port=9100    # two processes for each service, on ports 9100, 9101, ...
+```
+
+Calls take turns between the replicas. A service process that stops is started again, and all stop with the app.
+
+### On more than one machine
+
+```bash
+LYN_SERVICE_SECRET=$SECRET lynr serve --host 10.0.0.7 --port 8091 --split=billing    # on the billing machine
+```
+
+```ruby
+# bootstrap.rb, on every machine
+Lyn::Service.register("billing", "http://10.0.0.7:8091, http://10.0.0.8:8091")       # secret: LYN_SERVICE_SECRET
+```
+
+A node started with `--split=billing` refuses every server function call without that signature, and runs the billing
+functions itself. `serve --split` doesn't start a service that has an address in `bootstrap.rb`.
+
+Good to know:
+
+- Only a call from the browser (or the Admin Console) is sent on. Ruby code on a page calls `charge_invoice` in its own
+  process; `Lyn::Service.call("billing", "charge_invoice", [42, 4900])` calls the node.
+- The service trusts the node that signed: the guards above the function ran there and don't run again.
+- The user arrives as a hash without keys like `password`, `token` or `secret`; of any other user object, only its `id`.
+- Every node serves the app's pages and endpoints too: keep service nodes on a private network.
+- A function only other nodes call needs `service` and nothing else; `/_lyn/rpc` answers visitors with 404.
 
 ### Example: a UI node that calls a billing node
 
@@ -84,6 +118,7 @@ The function the billing node offers:
 ```ruby
 # ui/billing/billing.lynr
 # Runs on the billing node. Other nodes call it with Lyn::Service.call("billing", "charge_invoice", [...]).
+service "billing"
 def charge_invoice(invoice_id, amount_cents)
   raise Lyn::RpcError.new("Amount must be positive", 422) unless amount_cents.to_i > 0
   # ... talk to the payment provider here ...
@@ -94,24 +129,9 @@ def charge_invoice(invoice_id, amount_cents)
     "node" => ENV["LYN_SPLIT_ROLE"]
   }
 end
-
-# Lyn turns a function into an RPC only when a component in the same file calls it from an event
-# handler, call() or live(). This small operator panel does that (it is never put on a page).
-def BillingPanel
-  last = state(nil)
-  return <button onClick={-> { last = charge_invoice("manual-test", 100) }}>Charge 1.00 test</button>
-end
 ```
 
-Why `BillingPanel`? Lyn only accepts RPC calls for lowercase functions that a component **in the same file** calls
-from an event handler, `call()` or `live()`; other functions stay private to the server. A function that only
-other nodes call needs such a component, even one that is never shown. Check with `lynr list`:
-
-```text
-Server Functions (RPC): charge_invoice, pay_invoice, greet_server
-```
-
-If your function is missing from that line, `Lyn::Service.call` gets `Unknown server function 'charge_invoice'`.
+Nothing in the browser calls it, so visitors get `404` for it; a node with the secret gets an answer.
 
 The page on the UI node:
 
@@ -269,8 +289,8 @@ sig  = Lyn::Service.sign(body, ENV.fetch("LYN_SERVICE_SECRET"), method: "POST", 
 
 | Call | What it does |
 | --- | --- |
-| `Lyn::Service.register(name, base_url, secret: nil, rpc_path: "/_lyn/rpc")` | Names a node. Without `secret:`, uses `ENV["LYN_SERVICE_SECRET"]` at that moment; with no secret at all, calls are sent unsigned |
-| `Lyn::Service.call(name, fn, args = [], timeout: 10)` | Calls `fn(*args)` on that node and returns its result. Raises `Lyn::Service::Error` on an error answer |
+| `Lyn::Service.register(name, base_url, secret: nil, rpc_path: "/_lyn/rpc", timeout: 30)` | Names a node (or several: an array, or URLs with commas between). `timeout` is for forwarded browser calls. Without `secret:`, uses `ENV["LYN_SERVICE_SECRET"]` at that moment; with no secret at all, calls are sent unsigned |
+| `Lyn::Service.call(name, fn, args = [], timeout: 10)` | Calls `fn(*args)` on that node and returns its result. Raises `Lyn::Service::Error` on an error answer (`e.status`, `e.data`) |
 | `Lyn::Service.sign(body, secret, method: "POST", path: "/_lyn/rpc")` | The `X-Lyn-Service-Sig` value for that request |
 | `Lyn::Service.verify_signature(body, sig, secret, method: "POST", path: "/_lyn/rpc")` | Whether `sig` signs that request with `secret`, is less than 5 minutes old and wasn't seen before |
 
@@ -338,8 +358,8 @@ them).
 X-Lyn-Service-Sig" line is missing from its output. Export `LYN_SERVICE_SECRET` in its environment rather than
 loading it from `.env` in `bootstrap.rb`.
 
-**`Unknown server function 'charge_invoice'`.** The function is not an RPC on the receiving node. Add a component
-in the same file that calls it from a handler (see `BillingPanel`), and check `lynr list`.
+**`Unknown server function 'charge_invoice'`.** The function isn't marked `service "billing"`, or the call isn't
+signed. Check `lynr split:plan`.
 
 **`Errno::ECONNREFUSED` / timeouts.** The other node is down or the URL is wrong. Check `BILLING_URL` and that the
 node listens on that host and port (`lynr serve` listens on `127.0.0.1` unless you pass `--host`).

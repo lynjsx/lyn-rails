@@ -390,6 +390,7 @@ module Lyn
           if fn.called_from_handlers
             @server_registry.register(fn.name, mod, fn)
           end
+          @server_registry.register_service(fn.name, mod, fn) if fn.service
           if fn.route
             regex, pnames = compile_route_pattern(fn.route.path)
             @endpoint_routes << EndpointRoute.new(
@@ -454,11 +455,11 @@ module Lyn
       seen = {}
       compiled_files.sort_by(&:file).each do |cf|
         cf.functions.each do |fn|
-          next unless fn.called_from_handlers
+          next unless fn.called_from_handlers || fn.service
           other_file, other_fn = seen[fn.name]
           if other_file && other_file != cf.file
             return CompileError.new("#{fn.name}() is also a server function in #{other_file}:#{other_fn.line}. The browser " \
-                                    "calls server functions by name, so one would answer for the other, with its own " \
+                                    "and the other nodes call server functions by name, so one would answer for the other, with its own " \
                                     "guards: give one of them another name", file: cf.file, line: fn.line, col: fn.col)
           end
           seen[fn.name] = [cf.file, fn]

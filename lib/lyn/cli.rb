@@ -5,6 +5,7 @@ require "fileutils"
 require_relative "../lyn_rails"
 require_relative "lsp/server"
 require_relative "scaffold"
+require_relative "split"
 
 module Lyn
   class Cli
@@ -38,6 +39,7 @@ module Lyn
       when "migrate:status" then cmd_migrate_status
       when "make:migration" then cmd_make_migration
       when "make:page", "make:component", "make:model" then cmd_make(cmd.split(":", 2).last)
+      when "split:plan" then cmd_split_plan
       when "make:crud" then cmd_make_crud
       when "ui:list" then cmd_ui_list
       when "ui:add" then cmd_ui_add
@@ -490,6 +492,10 @@ module Lyn
     end
 
     def cmd_serve
+      # --split alone starts every service; --split=NAME makes this process one
+      at = @argv.index("--split")
+      all_services = at && (@argv[at + 1].nil? || @argv[at + 1].start_with?("--") || File.directory?(@argv[at + 1]))
+      @argv.delete_at(at) if all_services
       pos, opts = parse_opts(@argv)
       target = pos.first || Dir.pwd
       host = opts["host"] || "127.0.0.1"
@@ -499,9 +505,10 @@ module Lyn
       hot = opts["hot"] ? true : (!opts["no-hot"] && !Config.production?)
       split_role = opts["split"] || opts["only"]
 
+      ENV["LYN_SPLIT_ROLE"] = split_role.to_s if split_role
       app = Http::App.from_config(target, hot: hot)
       if split_role
-        ENV["LYN_SPLIT_ROLE"] = split_role.to_s
+        Split.follow_parent
         puts "Lyn split service role: #{split_role}"
         # A service node takes only signed calls from its mesh, once there is a secret to check them with
         if split_role.to_s != "ui"
@@ -516,7 +523,43 @@ module Lyn
           end
         end
       end
+      split = start_services(app.project, target, opts, hot) if all_services
       Http::DevServer.new(app, host: host, port: port).start
+      0
+    rescue Split::Error => e
+      warn "[lyn-rails] #{e.message}"
+      1
+    ensure
+      split&.stop
+    end
+
+    # A process for each service of the app that bootstrap.rb gives no address
+    def start_services(project, target, opts, hot)
+      known, missing = project.server_registry.services.keys.sort.partition { |name| Service.registry.key?(name) }
+      known.each { |name| puts "Service #{name.ljust(12)} -> #{Service.registry[name][:urls].join(', ')} (from bootstrap.rb, not started)" }
+      if missing.empty?
+        puts "--split: no function says service \"name\", so there is nothing to start" if known.empty?
+        return nil
+      end
+      split = Split.new(target, missing, replicas: [opts["replicas"].to_i, 1].max, port: opts["split-port"]&.to_i,
+                                         args: hot ? ["--hot"] : ["--no-hot"]).start
+      split.nodes.group_by(&:service).each { |name, nodes| puts "Service #{name.ljust(12)} -> #{nodes.map(&:url).join(', ')}" }
+      split
+    end
+
+    def cmd_split_plan
+      pos, opts = parse_opts(@argv)
+      services = Project.from_config(pos.first || Dir.pwd).server_registry.services.sort.to_h
+      if opts["json"]
+        puts JSON.pretty_generate("services" => services.transform_values { |fns| fns.map(&:name) })
+        return 0
+      end
+      puts "No function says service \"name\": everything runs in one process." if services.empty?
+      services.each do |name, fns|
+        at = Service.registry.key?(name) ? "  (#{Service.registry[name][:urls].join(', ')})" : ""
+        puts "#{name}#{at}"
+        fns.each { |fn| puts "  #{fn.name.ljust(28)} #{fn.called_from_handlers ? 'browser and other nodes' : 'other nodes only'}" }
+      end
       0
     end
 
@@ -713,7 +756,10 @@ module Lyn
 
         Usage:
           lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-rails project
-          lynr serve [target] [--port 8080] [--split=api|ui]  Start dev server with hot reload
+          lynr serve [target] [--port 8080]      Start dev server with hot reload
+          lynr serve [target] --split [--replicas=N] [--split-port=N]  The app, and a process for each of its services
+          lynr serve [target] --split=billing    Run as one service: takes only signed calls from the other nodes
+          lynr split:plan [target] [--json]      The app's services and their functions
           lynr check [target] [--format=text]    Static-check all .lynr files (text|json|github)
           lynr list [target] [--json]            List pages, endpoints, components, and server RPCs
           lynr compile <file.lynr>               Inspect compiled Ruby & JS for a single .lynr file
