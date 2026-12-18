@@ -1,75 +1,77 @@
-# Live KPI summary across all TaskBoard columns.
-route "/api/admin/stats", method: "GET"
-admin group: "Overview", title: "Board KPIs", type: Lyn::Admin::STATS, order: 1
-def admin_board_stats
-  TaskBoardStore.stats
-end
+module Taskboard::Ui::Api
+  # Live KPI summary across all TaskBoard columns.
+  route "/api/admin/stats", method: "GET"
+  admin group: "Overview", title: "Board KPIs", type: Lyn::Admin::STATS, order: 1
+  def admin_board_stats
+    TaskBoardStore.stats
+  end
 
-# Task distribution across To Do, In Progress, and Done columns.
-route "/api/admin/breakdown", method: "GET"
-admin group: "Overview", title: "Tasks by Column", type: Lyn::Admin::CHART, order: 2
-def admin_board_breakdown
-  TaskBoardStore.breakdown
-end
+  # Task distribution across To Do, In Progress, and Done columns.
+  route "/api/admin/breakdown", method: "GET"
+  admin group: "Overview", title: "Tasks by Column", type: Lyn::Admin::CHART, order: 2
+  def admin_board_breakdown
+    TaskBoardStore.breakdown
+  end
 
-# Search, filter, and export all tasks on the board.
-route "/api/admin/tasks", method: "GET"
-admin group: "Tasks", title: "All Tasks", type: Lyn::Admin::TABLE, columns: %w[id title column priority], order: 1
-def admin_list_tasks(q = "", priority = "")
-  items = TaskBoardStore.all
-  query = q.to_s.strip.downcase
-  prio = priority.to_s.strip.downcase
-  items = items.select { |t| t["title"].downcase.include?(query) || t["column"].downcase.include?(query) } unless query.empty?
-  items = items.select { |t| t["priority"].downcase == prio } unless prio.empty?
-  items
-end
+  # Search, filter, and export all tasks on the board.
+  route "/api/admin/tasks", method: "GET"
+  admin group: "Tasks", title: "All Tasks", type: Lyn::Admin::TABLE, columns: %w[id title column priority], order: 1
+  def admin_list_tasks(q = "", priority = "")
+    items = TaskBoardStore.all
+    query = q.to_s.strip.downcase
+    prio = priority.to_s.strip.downcase
+    items = items.select { |t| t["title"].downcase.include?(query) || t["column"].downcase.include?(query) } unless query.empty?
+    items = items.select { |t| t["priority"].downcase == prio } unless prio.empty?
+    items
+  end
 
-# Bulk-import tasks from a CSV file (columns: title, priority, column).
-route "/api/admin/tasks/import", method: "POST"
-admin group: "Tasks", title: "Import Tasks CSV", type: Lyn::Admin::IMPORT, columns: %w[title priority column], fields: { dry_run: { type: "checkbox", label: "Dry run (validate without saving)", default: false } }, order: 2
-def admin_import_tasks(file = nil, csv = "", dry_run = false)
-  raw = if file.is_a?(Lyn::Http::UploadedFile)
-          file.validate!(max_bytes: 2 * 1024 * 1024)
-          file.read
-        else
-          csv.to_s
-        end
-  raise Lyn::RpcError.new("Upload a CSV file or paste CSV rows first.", 422) if raw.strip.empty?
+  # Bulk-import tasks from a CSV file (columns: title, priority, column).
+  route "/api/admin/tasks/import", method: "POST"
+  admin group: "Tasks", title: "Import Tasks CSV", type: Lyn::Admin::IMPORT, columns: %w[title priority column], fields: { dry_run: { type: "checkbox", label: "Dry run (validate without saving)", default: false } }, order: 2
+  def admin_import_tasks(file = nil, csv = "", dry_run = false)
+    raw = if file.is_a?(Lyn::Http::UploadedFile)
+            file.validate!(max_bytes: 2 * 1024 * 1024)
+            file.read
+          else
+            csv.to_s
+          end
+    raise Lyn::RpcError.new("Upload a CSV file or paste CSV rows first.", 422) if raw.strip.empty?
 
-  TaskBoardStore.import_csv(raw, dry_run: dry_run == true || dry_run.to_s.downcase == "true")
-end
+    TaskBoardStore.import_csv(raw, dry_run: dry_run == true || dry_run.to_s.downcase == "true")
+  end
 
-# Admin-only server function to create a task directly into any column (not exposed on /_lyn/rpc).
-admin group: "Tasks", title: "Create Task", type: Lyn::Admin::FORM, fields: { priority: { type: "select", options: %w[low medium high] }, column: { type: "select", options: %w[todo doing done] } }, order: 3
-def admin_create_task(title, priority = "medium", column = "todo")
-  clean = validate(
-    { title: title.to_s.strip, priority: priority.to_s, column: column.to_s },
-    title: "required|min:2|max:120",
-    priority: "required|in:low,medium,high",
-    column: "required|in:todo,doing,done"
-  )
-  TaskBoardStore.create(clean["title"], clean["priority"], clean["column"])
-  { "ok" => true, "created" => clean }
-end
+  # Admin-only server function to create a task directly into any column (not exposed on /_lyn/rpc).
+  admin group: "Tasks", title: "Create Task", type: Lyn::Admin::FORM, fields: { priority: { type: "select", options: %w[low medium high] }, column: { type: "select", options: %w[todo doing done] } }, order: 3
+  def admin_create_task(title, priority = "medium", column = "todo")
+    clean = validate(
+      { title: title.to_s.strip, priority: priority.to_s, column: column.to_s },
+      title: "required|min:2|max:120",
+      priority: "required|in:low,medium,high",
+      column: "required|in:todo,doing,done"
+    )
+    TaskBoardStore.create(clean["title"], clean["priority"], clean["column"])
+    { "ok" => true, "created" => clean }
+  end
 
-# Directory of TaskBoard accounts and their assigned base roles.
-route "/api/admin/users", method: "GET"
-admin group: "Users & Team", title: "Team Directory", type: Lyn::Admin::TABLE, columns: %w[id name email role], order: 1
-def admin_list_users
-  TaskBoardUsers.public_directory
-end
+  # Directory of TaskBoard accounts and their assigned base roles.
+  route "/api/admin/users", method: "GET"
+  admin group: "Users & Team", title: "Team Directory", type: Lyn::Admin::TABLE, columns: %w[id name email role], order: 1
+  def admin_list_users
+    TaskBoardUsers.public_directory
+  end
 
-# Chronological audit trail of TaskBoard mutations and imports.
-route "/api/admin/audit", method: "GET"
-admin group: "Operations", title: "Audit Log", type: Lyn::Admin::LOG, order: 1
-permission "ops.audit", label: "View Audit Log", group: "Operations"
-def admin_audit_log
-  TaskBoardStore.audit_log
-end
+  # Chronological audit trail of TaskBoard mutations and imports.
+  route "/api/admin/audit", method: "GET"
+  admin group: "Operations", title: "Audit Log", type: Lyn::Admin::LOG, order: 1
+  permission "ops.audit", label: "View Audit Log", group: "Operations"
+  def admin_audit_log
+    TaskBoardStore.audit_log
+  end
 
-# Live application health and Ruby runtime metadata.
-route "/api/admin/health", method: "GET"
-admin group: "Operations", title: "System Health", type: Lyn::Admin::DETAIL, order: 2
-def admin_system_health
-  { "ok" => true, "framework" => "lyn-rails", "ruby" => RUBY_VERSION, "tasks" => TaskBoardStore.all.length }
+  # Live application health and Ruby runtime metadata.
+  route "/api/admin/health", method: "GET"
+  admin group: "Operations", title: "System Health", type: Lyn::Admin::DETAIL, order: 2
+  def admin_system_health
+    { "ok" => true, "framework" => "lyn-rails", "ruby" => RUBY_VERSION, "tasks" => TaskBoardStore.all.length }
+  end
 end

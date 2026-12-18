@@ -1404,6 +1404,33 @@ Use `lynr compile ui/pages/todos.lynr` to see the exact Ruby and JavaScript Lyn 
 
 ---
 
+## A namespace for each file
+
+Optional: `module A::B`, around the whole file. One per file.
+
+```ruby
+# ui/components/card.lynr
+module Shop::Ui::Components
+  def Card(title:)
+    return (<b class="card">{title}</b>)
+  end
+end
+```
+
+```ruby
+# ui/pages/index.lynr
+module Shop::Ui::Pages
+  def Index
+    return (<main><Card title="Tea" /></main>)
+  end
+end
+```
+
+Components and server functions are still found by name in the whole project, with nothing to import, so two files can't
+both have a `Card`. A module with one name, `module Money`, is an ordinary Ruby module of helpers.
+
+---
+
 ## Common Mistakes
 
 **1. Using a plain local variable or a constant in reactive markup.**

@@ -1,194 +1,196 @@
-def fetch_approvals
-  CoopStore.approvals_payload
-end
-
-def review_loan_rpc(loan_id, decision, note)
-  CoopStore.review_loan(loan_id: loan_id.to_i, decision: decision, note: note)
-end
-
-def fmt_app_php(val)
-  raw_str = format("%.2f", val.to_f)
-  parts = raw_str.split(".")
-  whole = parts[0]
-  frac = parts[1]
-  neg = whole.start_with?("-")
-  digits = neg ? whole.slice(1, whole.length) : whole
-  len = digits.length
-  grouped = (0...len).map { |idx|
-    ch = digits.slice(idx, 1)
-    rem = len - idx
-    idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
-  }.join
-  neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
-end
-
-def Approvals
-  Page.title("Officer Approvals Queue — BayaniCoop")
-
-  data = live("coop", fetch_approvals())
-  member = context("coop_member", CoopStore.active_member)
-  pending_approvals = context("coop_pending", CoopStore.pending_approvals_count)
-
-  review_note = state("")
-  busy = state(false)
-  msg = state("")
-  err_msg = state("")
-
-  can_review = member["is_officer"]
-
-  decide_loan = ->(loan_id, decision) do
-    busy = true
-    msg = ""
-    err_msg = ""
-    begin
-      res = review_loan_rpc(loan_id, decision, review_note)
-      data = res
-      pending_approvals = res["pending_approvals"]
-      review_note = ""
-      msg = decision == "approve" ? "Loan approved and net proceeds credited to borrower's Regular Savings." : "Loan application declined."
-    rescue => ex
-      err_msg = ex.message
-    end
-    busy = false
+module Coop::Ui::Pages
+  def fetch_approvals
+    CoopStore.approvals_payload
   end
 
-  return (
-    <div class="stack">
-      <div class="page-head">
-        <div>
-          <h1>Officer Approvals Queue</h1>
-          <p class="card-sub">
-            {data["pending_loans"].length} pending loan application(s) · Approving disburses proceeds and logs to SQLite
-          </p>
-        </div>
-        <a href="/login" class="btn btn-sm">Switch Persona</a>
-      </div>
+  def review_loan_rpc(loan_id, decision, note)
+    CoopStore.review_loan(loan_id: loan_id.to_i, decision: decision, note: note)
+  end
 
-      {!can_review ? (
-        <div class="alert alert-warning">
-          Signed in as regular member ({member["name"]}). Switch to Elena (Board Chair), Marco (Loan Officer), or David (Treasurer) on <a href="/login">/login</a> to approve or decline applications.
-        </div>
-      ) : nil}
-      {msg != "" ? <div class="alert alert-success">{msg}</div> : nil}
-      {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+  def fmt_app_php(val)
+    raw_str = format("%.2f", val.to_f)
+    parts = raw_str.split(".")
+    whole = parts[0]
+    frac = parts[1]
+    neg = whole.start_with?("-")
+    digits = neg ? whole.slice(1, whole.length) : whole
+    len = digits.length
+    grouped = (0...len).map { |idx|
+      ch = digits.slice(idx, 1)
+      rem = len - idx
+      idx > 0 && rem % 3 == 0 ? ",#{ch}" : ch
+    }.join
+    neg ? "-₱#{grouped}.#{frac}" : "₱#{grouped}.#{frac}"
+  end
 
-      <section class="card">
-        <div class="field" style="max-width: 480px;">
-          <label for="rev-note">Officer Reviewer Remarks (optional)</label>
-          <input
-            id="rev-note"
-            type="text"
-            value={review_note}
-            onInput={->(e) { review_note = e.target.value }}
-            placeholder="e.g. CBU verified, co-makers confirmed, approved for release"
-          />
-        </div>
-      </section>
+  def Approvals
+    Page.title("Officer Approvals Queue — BayaniCoop")
 
-      <section class="card">
-        <div class="card-header">
+    data = live("coop", fetch_approvals())
+    member = context("coop_member", CoopStore.active_member)
+    pending_approvals = context("coop_pending", CoopStore.pending_approvals_count)
+
+    review_note = state("")
+    busy = state(false)
+    msg = state("")
+    err_msg = state("")
+
+    can_review = member["is_officer"]
+
+    decide_loan = ->(loan_id, decision) do
+      busy = true
+      msg = ""
+      err_msg = ""
+      begin
+        res = review_loan_rpc(loan_id, decision, review_note)
+        data = res
+        pending_approvals = res["pending_approvals"]
+        review_note = ""
+        msg = decision == "approve" ? "Loan approved and net proceeds credited to borrower's Regular Savings." : "Loan application declined."
+      rescue => ex
+        err_msg = ex.message
+      end
+      busy = false
+    end
+
+    return (
+      <div class="stack">
+        <div class="page-head">
           <div>
-            <h2 class="card-title">Pending Loan Applications ({data["pending_loans"].length})</h2>
-            <div class="card-sub">Awaiting Credit Officer / Board approval</div>
+            <h1>Officer Approvals Queue</h1>
+            <p class="card-sub">
+              {data["pending_loans"].length} pending loan application(s) · Approving disburses proceeds and logs to SQLite
+            </p>
           </div>
+          <a href="/login" class="btn btn-sm">Switch Persona</a>
         </div>
 
-        {data["pending_loans"].empty? ? (
-          <div class="empty-state">All pending loan applications have been reviewed. Submit a new application on <a href="/loans">/loans</a> to test the queue.</div>
-        ) : (
+        {!can_review ? (
+          <div class="alert alert-warning">
+            Signed in as regular member ({member["name"]}). Switch to Elena (Board Chair), Marco (Loan Officer), or David (Treasurer) on <a href="/login">/login</a> to approve or decline applications.
+          </div>
+        ) : nil}
+        {msg != "" ? <div class="alert alert-success">{msg}</div> : nil}
+        {err_msg != "" ? <div class="alert alert-danger">{err_msg}</div> : nil}
+
+        <section class="card">
+          <div class="field" style="max-width: 480px;">
+            <label for="rev-note">Officer Reviewer Remarks (optional)</label>
+            <input
+              id="rev-note"
+              type="text"
+              value={review_note}
+              onInput={->(e) { review_note = e.target.value }}
+              placeholder="e.g. CBU verified, co-makers confirmed, approved for release"
+            />
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Pending Loan Applications ({data["pending_loans"].length})</h2>
+              <div class="card-sub">Awaiting Credit Officer / Board approval</div>
+            </div>
+          </div>
+
+          {data["pending_loans"].empty? ? (
+            <div class="empty-state">All pending loan applications have been reviewed. Submit a new application on <a href="/loans">/loans</a> to test the queue.</div>
+          ) : (
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Loan #</th>
+                    <th>Borrower</th>
+                    <th>Product &amp; Purpose</th>
+                    <th>Co-Makers</th>
+                    <th class="num">Principal</th>
+                    <th class="num">Term</th>
+                    <th>Decision</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data["pending_loans"].map { |loan|
+                    <tr key={loan["id"]}>
+                      <td class="mono">{loan["loan_number"]}</td>
+                      <td>
+                        <strong>{loan["borrower_name"]}</strong>
+                        <div class="card-sub">{loan["borrower_code"]} · CBU {fmt_app_php(loan["borrower_cbu"])}</div>
+                      </td>
+                      <td>
+                        <div><strong>{loan["product_name"]}</strong></div>
+                        <div class="card-sub">{loan["purpose"]}</div>
+                      </td>
+                      <td>{loan["co_maker_names"] != "" ? loan["co_maker_names"] : "—"}</td>
+                      <td class="num"><strong>{fmt_app_php(loan["principal"])}</strong></td>
+                      <td class="num">{loan["term_months"]} mos</td>
+                      <td>
+                        {can_review ? (
+                          <div class="row-actions">
+                            <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={-> { decide_loan.call(loan["id"], "approve") }}>
+                              <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5" /></svg>
+                              <span>Approve</span>
+                            </button>
+                            <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={-> { decide_loan.call(loan["id"], "decline") }}>
+                              Decline
+                            </button>
+                          </div>
+                        ) : (
+                          <span class="badge badge-warning">Officer Only</span>
+                        )}
+                      </td>
+                    </tr>
+                  }}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Recent Reviewed Loans ({data["history_loans"].length})</h2>
+              <div class="card-sub">Approved, active, paid, and declined applications</div>
+            </div>
+          </div>
+
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
                   <th>Loan #</th>
                   <th>Borrower</th>
-                  <th>Product &amp; Purpose</th>
-                  <th>Co-Makers</th>
+                  <th>Product</th>
                   <th class="num">Principal</th>
-                  <th class="num">Term</th>
-                  <th>Decision</th>
+                  <th>Status</th>
+                  <th>Reviewed By</th>
                 </tr>
               </thead>
               <tbody>
-                {data["pending_loans"].map { |loan|
+                {data["history_loans"].map { |loan|
                   <tr key={loan["id"]}>
                     <td class="mono">{loan["loan_number"]}</td>
+                    <td><strong>{loan["borrower_name"]}</strong></td>
+                    <td>{loan["product_name"]}</td>
+                    <td class="num">{fmt_app_php(loan["principal"])}</td>
                     <td>
-                      <strong>{loan["borrower_name"]}</strong>
-                      <div class="card-sub">{loan["borrower_code"]} · CBU {fmt_app_php(loan["borrower_cbu"])}</div>
+                      <span class={loan["status"] == "active" || loan["status"] == "paid" ? "badge badge-success" : "badge badge-danger"}>
+                        {loan["status"].upcase}
+                      </span>
                     </td>
                     <td>
-                      <div><strong>{loan["product_name"]}</strong></div>
-                      <div class="card-sub">{loan["purpose"]}</div>
-                    </td>
-                    <td>{loan["co_maker_names"] != "" ? loan["co_maker_names"] : "—"}</td>
-                    <td class="num"><strong>{fmt_app_php(loan["principal"])}</strong></td>
-                    <td class="num">{loan["term_months"]} mos</td>
-                    <td>
-                      {can_review ? (
-                        <div class="row-actions">
-                          <button type="button" class="btn btn-primary btn-sm" disabled={busy} onClick={-> { decide_loan.call(loan["id"], "approve") }}>
-                            <svg class="ic-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6 9 17l-5-5" /></svg>
-                            <span>Approve</span>
-                          </button>
-                          <button type="button" class="btn btn-danger btn-sm" disabled={busy} onClick={-> { decide_loan.call(loan["id"], "decline") }}>
-                            Decline
-                          </button>
-                        </div>
-                      ) : (
-                        <span class="badge badge-warning">Officer Only</span>
-                      )}
+                      <div>{loan["reviewer_name"] || "—"}</div>
+                      <div class="card-sub">{loan["reviewer_note"] || ""}</div>
                     </td>
                   </tr>
                 }}
               </tbody>
             </table>
           </div>
-        )}
-      </section>
-
-      <section class="card">
-        <div class="card-header">
-          <div>
-            <h2 class="card-title">Recent Reviewed Loans ({data["history_loans"].length})</h2>
-            <div class="card-sub">Approved, active, paid, and declined applications</div>
-          </div>
-        </div>
-
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Loan #</th>
-                <th>Borrower</th>
-                <th>Product</th>
-                <th class="num">Principal</th>
-                <th>Status</th>
-                <th>Reviewed By</th>
-              </tr>
-            </thead>
-            <tbody>
-              {data["history_loans"].map { |loan|
-                <tr key={loan["id"]}>
-                  <td class="mono">{loan["loan_number"]}</td>
-                  <td><strong>{loan["borrower_name"]}</strong></td>
-                  <td>{loan["product_name"]}</td>
-                  <td class="num">{fmt_app_php(loan["principal"])}</td>
-                  <td>
-                    <span class={loan["status"] == "active" || loan["status"] == "paid" ? "badge badge-success" : "badge badge-danger"}>
-                      {loan["status"].upcase}
-                    </span>
-                  </td>
-                  <td>
-                    <div>{loan["reviewer_name"] || "—"}</div>
-                    <div class="card-sub">{loan["reviewer_note"] || ""}</div>
-                  </td>
-                </tr>
-              }}
-            </tbody>
-          </table>
-        </div>
-      </section>
-    </div>
-  )
+        </section>
+      </div>
+    )
+  end
 end

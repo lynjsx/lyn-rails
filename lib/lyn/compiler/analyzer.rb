@@ -114,7 +114,7 @@ module Lyn
         @module_name = nil
 
         body = prism_res.value.statements&.body || []
-        body, @private_names = apply_visibility(body)
+        body, @private_names = apply_visibility(namespace_body(body))
         @def_names = body.grep(Prism::DefNode).map { |d| d.name.to_s }
         pending_route = nil
         pending_auth = nil
@@ -230,6 +230,21 @@ module Lyn
       end
 
       private
+
+      # `module Shop::Ui::Pages ... end` around the whole file is its namespace: what stands in it is read as if it stood
+      # at the top. Defs are still found by name. `module Money` (one name) stays what it is in Ruby, a module of helpers.
+      def namespace_body(body)
+        spaces = body.select { |s| s.is_a?(Prism::ModuleNode) && s.constant_path.is_a?(Prism::ConstantPathNode) }
+        return body if spaces.empty?
+
+        space = spaces.first
+        name = space.constant_path.slice
+        if body.size > 1
+          directive_error!(spaces[1] || space, "module #{name} must hold the whole file: put everything before its end")
+        end
+        directive_error!(space, "Lyn:: is for the framework: give the module your own name") if name.match?(/\A(::)?Lyn::/)
+        space.body&.body || []
+      end
 
       def slice_node(node)
         return "" unless node
