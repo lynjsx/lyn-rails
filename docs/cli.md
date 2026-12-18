@@ -208,7 +208,7 @@ Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
 - **Server Functions (RPC)** are the lowercase methods the browser is allowed to call through `POST /_lyn/rpc`.
   Every name here is reachable by anyone who can reach your app, so each one should validate its arguments and,
   when needed, check the user (see [Auth](auth-and-middleware.md)). A method that is missing from this list cannot
-  be called from the browser.
+  be called from the browser. Two files can't each have a server function of one name: that is a compile error.
 - **Components** lists every component name. Names are shared across files; if you expected two components with
   the same name, one of them replaced the other.
 

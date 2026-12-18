@@ -986,7 +986,8 @@ accounts by the provider's id, not by email.
 ## Middleware for auth
 
 Middleware (see [endpoints](endpoints.md#middleware-pipeline-appuse) for the basics) is where request-wide auth
-logic belongs:
+logic belongs. To protect one page, folder, endpoint or function, use
+[`middleware :name`](endpoints.md#named-middleware).
 
 - `Lyn::Auth.session_middleware(cookie_name: "lyn_session")` reads the session cookie and sets `req.user`
   ([step 2](#step-2-turn-on-sessions-serverrb)).

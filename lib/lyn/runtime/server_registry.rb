@@ -84,10 +84,48 @@ module Lyn
         current_user = resolver.call(request) if current_user.nil? && resolver
         current_user = request.user if current_user.nil? && !resolver && request.respond_to?(:user)
 
-        check_guard!(fn_name, args, request, current_user)
-        authorize!(entry.fn_def, current_user, request)
-        call_with_params(entry.mod, entry.fn_def, args, request)
+        with_middleware(entry.fn_def, request, current_user) do |req, acting|
+          check_guard!(fn_name, args, req, acting)
+          authorize!(entry.fn_def, acting, req)
+          call_with_params(entry.mod, entry.fn_def, args, req)
+        end
       end
+
+      # The block, inside the `middleware :name` above a server function (for calls from the browser and the Admin
+      # Console), with the request and the user it is for. A user a middleware signs in (req.user = ...) counts,
+      # unless config.auth_resolver decides who that is. A Response a middleware answers with refuses the call.
+      def with_middleware(fn_def, request, user)
+        names = fn_def.respond_to?(:middleware) ? Array(fn_def.middleware) : []
+        return yield(request, user) if names.empty?
+        reached = false
+        before = request.user if request.respond_to?(:user)
+        result = ::Lyn::Middleware.run(names, request) do |req|
+          reached = true
+          found = req.respond_to?(:user) ? req.user : nil
+          if auth_resolver.nil? && !found.equal?(before)
+            ::Lyn::Auth.with_user(found) { yield(req, found) }
+          else
+            yield(req, user)
+          end
+        end
+        return result if reached || !result.is_a?(::Lyn::Http::Response)
+        status = result.status >= 400 ? result.status : 403
+        text = result.status >= 400 ? refusal_text(result) : ""
+        raise RpcError.new(text.empty? ? "Refused" : text, status)
+      end
+
+      # The message of a Response a middleware refused a call with: its JSON "error", or its plain text
+      def refusal_text(response)
+        body = response.body_string.to_s
+        data = begin
+          JSON.parse(body)
+        rescue JSON::ParserError
+          nil
+        end
+        return data["error"].to_s[0, 200] if data.is_a?(Hash)
+        body.lstrip.start_with?("<") ? "" : body[0, 200]
+      end
+      private :refusal_text
 
       # config.rpc_guard, which every server function call has to pass (from the Admin Console too)
       def check_guard!(fn_name, args, request, user)

@@ -549,7 +549,7 @@ class AlignFeaturesTest < Minitest::Test
     assert_equal "image/png", ok.headers["content-type"]
     assert ok.body_string.start_with?("\x89PNG".b)
 
-    assert_equal 403, get(app, url.sub(/sig=\h/, "sig=0")).status, "tampered"
+    assert_equal 403, get(app, url.sub(/sig=(\h)/) { "sig=#{$1 == '0' ? '1' : '0'}" }).status, "tampered"
     assert_equal 403, get(app, url.sub("avatars/", "notes/")).status, "another key"
     expired = Lyn::Storage.disk(:local).signed_url(key, expires: 60, now: Time.now.to_i - 120)
     assert_equal 403, get(app, expired).status

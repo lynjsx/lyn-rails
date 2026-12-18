@@ -214,6 +214,12 @@ module Lyn
           next_fn = chain
           chain = ->(r) { mw.call(r, next_fn) }
         end
+        # lyn.json "middleware": named Lyn::Middleware, outside the ones added with use. One that isn't defined, or
+        # that raises, answers with an error: the request never goes on without it
+        unless @project.config.middleware.empty?
+          inner = chain
+          chain = ->(r) { answering_errors(r) { Lyn::Middleware.run(@project.config.middleware, r) { |r2| inner.call(r2) } } }
+        end
         # Cookies Lyn::Auth.login/logout set while the request runs go on its response
         jar = Thread.current[:lyn_response_cookies] = []
         Thread.current[:lyn_http_request] = req
@@ -243,7 +249,11 @@ module Lyn
       # route_request, with errors turned into responses that don't reveal internals outside dev mode
       def safe_route(req)
         return Response.text("Bad Request", status: 400) unless req.valid_path?
-        route_request(req)
+        answering_errors(req) { route_request(req) }
+      end
+
+      def answering_errors(req)
+        yield
       rescue ValidationError => e
         Response.json({ "ok" => false, "error" => e.message, "data" => e.data }, status: 422)
       rescue RpcError => e
@@ -415,22 +425,25 @@ module Lyn
 
         # 6. Custom JSON / multipart endpoints (`route "/api/..."`)
         if (hit = @project.match_endpoint(req.method, path))
-          return handle_endpoint(hit[0], hit[1], req)
+          return with_route_middleware(hit[0].fn_def.middleware, req) { |r| handle_endpoint(hit[0], hit[1], r) }
         elsif req.method == "HEAD" && (hit = @project.match_endpoint("GET", path))
-          r = handle_endpoint(hit[0], hit[1], req)
+          r = with_route_middleware(hit[0].fn_def.middleware, req) { |rq| handle_endpoint(hit[0], hit[1], rq) }
           return Response.new("", status: r.status, headers: r.headers)
         end
 
         # 7. File-based & annotated `.lynr` Pages
         if req.method == "GET" || req.method == "HEAD"
           if (hit = @project.match_page(path))
-            r = handle_page(hit[0], hit[1], req)
+            r = with_route_middleware(page_middleware(hit[0]), req) { |rq| handle_page(hit[0], hit[1], rq) }
             return req.method == "HEAD" ? Response.new("", status: r.status, headers: r.headers) : r
           elsif @project.not_found_route
-            res = Lyn::Auth.with_user(resolve_user(req)) do
-              @project.render_page_route(@project.not_found_route, request_path: path)
+            r = with_route_middleware(page_middleware(@project.not_found_route), req) do |rq|
+              res = Lyn::Auth.with_user(resolve_user(rq)) do
+                @project.render_page_route(@project.not_found_route, request_path: path)
+              end
+              Response.html(res[:html], status: 404)
             end
-            return req.method == "HEAD" ? Response.new("", status: 404, headers: { "content-type" => "text/html; charset=utf-8" }) : Response.html(res[:html], status: 404)
+            return req.method == "HEAD" ? Response.new("", status: r.status, headers: r.headers) : r
           end
         end
 
@@ -573,6 +586,19 @@ module Lyn
           return Response.new("", status: 304, headers: { "etag" => "\"#{data['etag']}\"" })
         end
         Response.json(data, status: 200, headers: { "etag" => "\"#{data['etag']}\"", "cache-control" => "private, no-cache" })
+      end
+
+      # The middleware of a page: its layouts' (the outermost layout's first), then its own
+      def page_middleware(route)
+        [*route.layouts.flat_map { |l| Array(l.last.middleware) }, *Array(route.comp_def.middleware)]
+      end
+
+      # `middleware :name` above a page, its layouts or an endpoint, around it, with req.user already resolved
+      def with_route_middleware(names, req, &handler)
+        return handler.call(req) if Array(names).empty?
+        resolve_user(req)
+        res = Lyn::Middleware.run(names, req, &handler)
+        res.is_a?(Response) ? res : Response.json(res)
       end
 
       def handle_endpoint(route, path_params, req)

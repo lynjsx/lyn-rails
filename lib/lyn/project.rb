@@ -131,7 +131,10 @@ module Lyn
           replaced_const_names << old_cf.module_name if old_cf
         end
 
-        if (err = new_compiled.values.filter_map { |cf| misplaced_rate_limit(cf) }.first)
+        if (err = new_compiled.values.filter_map { |cf| misplaced_guard(cf) }.first)
+          raise err
+        end
+        if (err = same_name_error(new_compiled.values))
           raise err
         end
 
@@ -147,14 +150,18 @@ module Lyn
 
     def check!
       errors = []
+      compiled = []
       discover_files.each do |file|
         begin
-          err = misplaced_rate_limit(Compiler::FileCompiler.compile_file(file))
+          compiled << Compiler::FileCompiler.compile_file(file)
+          err = misplaced_guard(compiled.last)
           errors << err if err
         rescue CompileError => e
           errors << e
         end
       end
+      err = same_name_error(compiled)
+      errors << err if err
       errors
     end
 
@@ -441,18 +448,43 @@ module Lyn
       @endpoint_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
     end
 
-    # rate_limit counts requests, so it is for pages, endpoints and server functions. Above a component that is only
-    # part of a page it did nothing: a CompileError that says so, or nil.
-    def misplaced_rate_limit(compiled)
+    # The browser names a server function by its name alone, whatever file it is in. Of two with one name, the file read
+    # last took the calls of both, with its guards (or without any): a CompileError that names the two places, or nil.
+    def same_name_error(compiled_files)
+      seen = {}
+      compiled_files.sort_by(&:file).each do |cf|
+        cf.functions.each do |fn|
+          next unless fn.called_from_handlers
+          other_file, other_fn = seen[fn.name]
+          if other_file && other_file != cf.file
+            return CompileError.new("#{fn.name}() is also a server function in #{other_file}:#{other_fn.line}. The browser " \
+                                    "calls server functions by name, so one would answer for the other, with its own " \
+                                    "guards: give one of them another name", file: cf.file, line: fn.line, col: fn.col)
+          end
+          seen[fn.name] = [cf.file, fn]
+        end
+      end
+      nil
+    end
+
+    # rate_limit and middleware run around a request, so they are for pages, endpoints and server functions (middleware
+    # also for layouts). Above a component that is only part of a page they did nothing: a CompileError that says so,
+    # or nil.
+    def misplaced_guard(compiled)
       dir = @config.pages_path
       in_pages = dir && compiled.file.start_with?(dir + File::SEPARATOR)
-      comp = compiled.components.find do |c|
-        next false if c.rate_limit.nil? || c.route
-        %w[Layout NotFound].include?(c.name) || !in_pages || derive_page_pattern(compiled.file, dir, c).nil?
+      compiled.components.each do |c|
+        guard = if c.rate_limit then "rate_limit"
+                elsif !Array(c.middleware).empty? then "middleware"
+                end
+        next if guard.nil? || c.route
+        frame = in_pages && %w[Layout NotFound].include?(c.name)
+        next if frame && guard == "middleware"
+        next if !frame && in_pages && derive_page_pattern(compiled.file, dir, c)
+        return CompileError.new("#{guard} above #{c.name} does nothing, as #{c.name} is not a page: put it above the page, " \
+                                "endpoint or server function", file: compiled.file, line: c.line, col: c.col)
       end
-      return nil unless comp
-      CompileError.new("rate_limit above #{comp.name} does nothing, as #{comp.name} is not a page: put it above the page, " \
-                       "endpoint or server function", file: compiled.file, line: comp.line, col: comp.col)
+      nil
     end
 
     def collect_layouts_for(file, pages_dir, layouts_by_dir)
