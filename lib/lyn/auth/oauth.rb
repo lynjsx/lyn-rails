@@ -14,6 +14,9 @@ module Lyn
     #                             redirect_uri: "https://app.example/auth/github/callback")
     #   OAuth.redirect(:github)              # a Response to the provider, with the state cookie
     #   profile = OAuth.callback(:github, req) # {"provider", "id", "email", "name", "avatar", "raw"}
+    #
+    # "email" is an address the provider verified, else nil; one it gave without verifying is "unverified_email": fine
+    # to show or prefill, never to find an account by.
     module OAuth
       class Error < Lyn::Error; end
 
@@ -31,7 +34,7 @@ module Lyn
           token_url: "https://oauth2.googleapis.com/token",
           user_url: "https://openidconnect.googleapis.com/v1/userinfo",
           scope: "openid email profile",
-          map: ->(u) { { "id" => u["sub"], "email" => u["email_verified"] == false ? nil : u["email"], "name" => u["name"], "avatar" => u["picture"] } }
+          map: ->(u) { { "id" => u["sub"], **address(u["email"], u["email_verified"]), "name" => u["name"], "avatar" => u["picture"] } }
         },
         discord: {
           authorize_url: "https://discord.com/oauth2/authorize",
@@ -40,7 +43,7 @@ module Lyn
           scope: "identify email",
           map: lambda { |u|
             avatar = u["avatar"] && "https://cdn.discordapp.com/avatars/#{u['id']}/#{u['avatar']}.png"
-            { "id" => u["id"], "email" => u["verified"] == false ? nil : u["email"], "name" => u["global_name"] || u["username"], "avatar" => avatar }
+            { "id" => u["id"], **address(u["email"], u["verified"]), "name" => u["global_name"] || u["username"], "avatar" => avatar }
           }
         },
         microsoft: {
@@ -48,7 +51,8 @@ module Lyn
           token_url: "https://login.microsoftonline.com/common/oauth2/v2.0/token",
           user_url: "https://graph.microsoft.com/oidc/userinfo",
           scope: "openid email profile",
-          map: ->(u) { { "id" => u["sub"], "email" => u["email"], "name" => u["name"], "avatar" => nil } }
+          # Microsoft doesn't say whether somebody confirmed the address: a tenant's administrator types it in
+          map: ->(u) { { "id" => u["sub"], **address(u["email"], false), "name" => u["name"], "avatar" => nil } }
         }
       }.freeze
 
@@ -62,7 +66,7 @@ module Lyn
           base = PRESETS[name.to_sym] || {}
           conf = base.merge(custom).merge(client_id: client_id, client_secret: client_secret, redirect_uri: redirect_uri)
           conf[:scope] = scope if scope
-          conf[:map] ||= ->(u) { { "id" => u["sub"] || u["id"], "email" => u["email"], "name" => u["name"], "avatar" => u["picture"] } }
+          conf[:map] ||= ->(u) { { "id" => u["sub"] || u["id"], **address(u["email"], u["email_verified"]), "name" => u["name"], "avatar" => u["picture"] } }
           %i[authorize_url token_url user_url].each do |k|
             raise ArgumentError, "OAuth provider #{name}: #{k} is needed" if conf[k].to_s.empty?
           end
@@ -138,6 +142,12 @@ module Lyn
         end
 
         private
+
+        # An address counts only when the provider says that it checked it
+        def address(email, verified)
+          return { "email" => email, "unverified_email" => nil } if verified.to_s == "true"
+          { "email" => nil, "unverified_email" => email }
+        end
 
         def config_for(name)
           providers[name.to_sym] or raise Error, "OAuth provider #{name} is not configured (Lyn::Auth::OAuth.provider)"

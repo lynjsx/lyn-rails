@@ -430,6 +430,37 @@ class AlignFeaturesTest < Minitest::Test
     Lyn::Auth.secret = nil
   end
 
+  def test_oauth_email_is_only_an_address_the_provider_verified
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    oauth = Lyn::Auth::OAuth
+    oauth.reset!
+    urls = { authorize_url: "https://acme.test/a", token_url: "https://acme.test/t", user_url: "https://acme.test/u" }
+    %i[microsoft google discord acme].each do |name|
+      oauth.provider(name, client_id: "c", client_secret: "s", redirect_uri: "http://localhost/cb", **(name == :acme ? urls : {}))
+    end
+    sign_in = lambda do |name, raw|
+      oauth.http = ->(method, *_) { [200, method == "POST" ? '{"access_token":"t"}' : JSON.generate(raw)] }
+      res = oauth.redirect(name, req: nil)
+      state = URI.decode_www_form(URI(res.headers["location"]).query).to_h["state"]
+      cookie = res.headers["set-cookie"][/\Alyn_oauth=[^;]+/]
+      oauth.callback(name, Lyn::Http::Request.build(method: "GET", path: "/cb?code=c&state=#{state}", headers: { "Cookie" => cookie }))
+           .values_at("email", "unverified_email")
+    end
+    ann = { "sub" => "1", "id" => "1", "email" => "ann@x.io" }
+    assert_equal [nil, "ann@x.io"], sign_in.call(:microsoft, ann)
+    assert_equal [nil, "ann@x.io"], sign_in.call(:microsoft, ann.merge("email_verified" => true))
+    %i[google acme].each do |name|
+      assert_equal ["ann@x.io", nil], sign_in.call(name, ann.merge("email_verified" => true)), name
+      assert_equal [nil, "ann@x.io"], sign_in.call(name, ann.merge("email_verified" => false)), name
+      assert_equal [nil, "ann@x.io"], sign_in.call(name, ann), name
+    end
+    assert_equal ["ann@x.io", nil], sign_in.call(:discord, ann.merge("verified" => true))
+    assert_equal [nil, "ann@x.io"], sign_in.call(:discord, ann.merge("verified" => false))
+  ensure
+    Lyn::Auth::OAuth.reset!
+    Lyn::Auth.secret = nil
+  end
+
   def test_oauth_custom_oidc_provider_over_real_http_to_a_local_fake
     require "socket"
     Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
@@ -446,7 +477,7 @@ class AlignFeaturesTest < Minitest::Test
         end
         c.read(headers["content-length"].to_i) if headers["content-length"]
         seen << [line.split[0, 2].join(" "), headers["authorization"]]
-        body = line.include?("/token") ? '{"access_token":"at1"}' : '{"sub":"u-9","email":"g@x.io","name":"Grace"}'
+        body = line.include?("/token") ? '{"access_token":"at1"}' : '{"sub":"u-9","email":"g@x.io","email_verified":true,"name":"Grace"}'
         c.write("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: #{body.bytesize}\r\nconnection: close\r\n\r\n#{body}")
         c.close
       end

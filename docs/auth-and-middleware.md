@@ -981,6 +981,9 @@ end
 profile (GitHub's primary verified email when the profile hides it); anything off raises `OAuth::Error`. Match
 accounts by the provider's id, not by email.
 
+`profile["email"]` is only an address that the provider confirmed. Any other is in `profile["unverified_email"]`, always
+so for Microsoft: show it, but don't look up an account with it.
+
 ---
 
 ## Middleware for auth
