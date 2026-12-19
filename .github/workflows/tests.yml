@@ -49,5 +49,7 @@ jobs:
         run: |
           ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
           ruby -rprism -rrake -rminitest -e 'puts "Ruby #{RUBY_VERSION}, Prism #{Prism::VERSION}, rake #{Rake::VERSION}, minitest #{Minitest::VERSION}"'
+      - name: live() in several tabs
+        run: node test/live_tabs.mjs
       - name: Tests
         run: rake test
