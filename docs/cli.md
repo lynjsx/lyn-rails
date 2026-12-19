@@ -438,7 +438,7 @@ lynr version
 ```
 
 ```text
-lyn-rails 0.8.0 (Ruby 4.0.7)
+lyn-rails 0.8.1 (Ruby 4.0.7)
 ```
 
 `lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary
