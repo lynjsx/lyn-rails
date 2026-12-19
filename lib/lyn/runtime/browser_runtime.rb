@@ -80,6 +80,7 @@ module Lyn
           used_rb = {}
           comp_js_seen = {}
           island_scripts = []
+          shown = {}
 
           unless islands.empty?
             by_file = compiled_files.each_with_object({}) { |cf, h| h[cf.file] = cf }
@@ -88,11 +89,20 @@ module Lyn
               next unless cf
               cf.used_modules.each { |m| used_mods[m] = true }
               cf.used_rb.each { |r| used_rb[r] = true }
+              shown[cf.file] = cf
               unless comp_js_seen[cf.file]
                 comp_js_seen[cf.file] = true
                 island_scripts << cf.js_code unless cf.js_code.strip.empty?
               end
             end
+          end
+
+          # The components in markup the browser renders, from these files and others
+          if shown.each_value.any? { |cf| cf.used_components&.any? }
+            extra = Lyn::Compiler::BrowserComponents.new(compiled_files).for_files(shown.values, allowed: Lyn::Permissions.method(:allowed?))
+            extra[:modules].each { |m| used_mods[m] = true }
+            extra[:rb].each { |r| used_rb[r] = true }
+            island_scripts = extra[:js] + island_scripts
           end
 
           # With the version in the address, a browser that kept an older runtime loads this one

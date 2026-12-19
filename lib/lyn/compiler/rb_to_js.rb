@@ -279,7 +279,7 @@ module Lyn
       MAX_PARTS = 400
       MAX_TESTS = 2000
 
-      attr_reader :used_rb, :used_modules, :needs_async, :used_props, :plain_props, :needs, :browser_markup
+      attr_reader :used_rb, :used_modules, :needs_async, :used_props, :plain_props, :needs, :browser_markup, :used_components
 
       # unavailable_fns: { name => why } for this file's methods the browser can't run (they stay on the server)
       # markup: the code is reactive markup (or a derived local, a Page binding), which can't wait for a server call
@@ -313,15 +313,17 @@ module Lyn
         @call_runners = call_runners    # { var_name => call_index }
         @server_fns = server_fns        # { fn_name => true }
         @browser_fns = browser_fns      # { fn_name => true }
-        @component_names = component_names # { CompName => true }
+        @component_names = component_names # { CompName => its key in __pe.cmp }: this file's (others: their name)
         @unavailable_fns = unavailable_fns
         @locals = locals.dup            # lexical locals inside lambdas/blocks/try
         @used_rb = {}
         @used_modules = {}
+        @used_components = {}           # { CompName => its first tag } in markup the browser renders
         @needs_async = false
         @file = file
         @base_line = base_line
         @markup = markup
+        @server_code = false
         @frames = []                    # :fn (handler, lambda, helper), :block, :loop, :iife: where next/break/return go
         @tmp = 0
         @rescue_vars = []
@@ -357,6 +359,29 @@ module Lyn
         with_base(line) { yield }
       ensure
         @owner = saved
+      end
+
+      # The render function of a component without state, for markup the browser renders (see
+      # JsEmitter#emit_browser_component): its props are locals, a missing one gets its default as in Ruby.
+      def emit_component_render(comp)
+        bad = comp.params.find { |p| %i[rest keyrest].include?(p.kind) }
+        unsupported!(comp.prism_node, "the parameter *#{bad.name} isn't supported here") if bad
+        @server_code = true
+        params = comp.prism_node.parameters
+        defaults = [*params&.optionals, *params&.keywords].each_with_object({}) do |p, all|
+          all[p.name.to_s] = p.value if p.respond_to?(:value)
+        end
+        names = comp.params.map(&:name)
+        names << "children" unless names.include?("children")
+        names.each { |n| @locals[n] = true }
+        head = names.map do |n|
+          prop = "p[#{JSON.generate(n)}]"
+          default = defaults[n]
+          "let #{jsid(n)} = #{default ? "#{prop} === undefined ? #{emit_expr(default)} : #{prop}" : "#{prop} ?? null"};"
+        end
+        body = comp.prism_node.body
+        stmts = body.is_a?(Prism::StatementsNode) ? body.body : []
+        "(s, p) => { #{head.join(' ')} #{in_frame(:fn) { emit_body(stmts, return_last: true) }} }"
       end
 
       # What the component returns, where state decides it (a Flow::Region)
@@ -457,6 +482,8 @@ module Lyn
           emit_lambda(node)
         when Prism::ConstantReadNode
           cname = node.name.to_s
+          # (a component's body was written for the server: File there is Ruby's, not the browser's)
+          unsupported!(node, "#{cname} is the server's") if @server_code && Analyzer::SERVER_ONLY_CONSTANTS.include?(cname)
           return cname if BROWSER_GLOBALS.include?(cname)
           unsupported!(node, "the constant #{cname} isn't available in the browser: use a literal value, a state " \
                              "variable, or a pure helper method that returns it")
@@ -746,11 +773,13 @@ module Lyn
             h_js
           end
         when ComponentNode
-          # Child component rendered dynamically inside a block/list
-          component_in_branch!(jnode) if @folded
+          # A component in markup the browser renders: __pe.c calls the render function that comes with the page
+          # (see Compiler::BrowserComponents)
           @used_modules["components"] = true
+          @used_components[jnode.name] ||= jnode
           perm_attr = jnode.attrs.find { |a| a.name == "permission" }
           return emit_gated(jnode, perm_attr.value) if perm_attr&.kind == :string && !@gated.equal?(jnode)
+          key_js = nil
           props_pairs = jnode.attrs.filter_map do |a|
             next if a.name == "permission"
             k = JSON.generate(a.name)
@@ -768,13 +797,17 @@ module Lyn
                     end
                   end
                 end
+            if a.name == "key"
+              key_js = v
+              next
+            end
             "#{k}: #{v}"
           end
-          if !jnode.children.empty?
-            kids = jnode.children.map { |c| emit_jsx_vnode(c) }
-            props_pairs << "\"children\": __pe.frag(#{kids.join(', ')})"
-          end
-          comp_js = "__pe.comp(#{JSON.generate(jnode.name)}, { #{props_pairs.join(', ')} })"
+          comp_args = ["__pe.cmp[#{JSON.generate(@component_names[jnode.name] || jnode.name)}]", props_pairs.empty? ? "{}" : "{ #{props_pairs.join(', ')} }"]
+          comp_args << "__pe.frag(#{jnode.children.map { |c| emit_jsx_vnode(c) }.join(', ')})" unless jnode.children.empty?
+          comp_js = "__pe.c(#{comp_args.join(', ')})"
+          # The key of a list's row goes to the element the component returns
+          comp_js = "((v, k) => { if (v.length === 1 && k !== null) v[0].key ??= k; return v; })(#{comp_js}, #{key_js})" if key_js
           if perm_attr
             use_rb("is_allowed")
             perm_js = emit_permission_attr_js(perm_attr)
@@ -1304,13 +1337,6 @@ module Lyn
         choice = emit_choice(tree.test, -> { emit_handler_value(tree.yes, default_param, &on_async) },
                              -> { emit_handler_value(tree.no, default_param, &on_async) }, tree.stmt)
         "(s, p, ...__a) => { const __h = #{choice}; return __h ? __h(s, p, ...__a) : null; }"
-      end
-
-      # (the browser has no code to render a component tag with: see docs/components.md)
-      def component_in_branch!(jnode)
-        raise CompileError.new("<#{jnode.name}> is in markup an if/else chooses by state, so the browser renders it, and it can't " \
-                               "render a component there: write its markup in this component, or keep <#{jnode.name}> on the page " \
-                               "in an element with hidden={...}", file: @file, line: jnode.line || @base_line, col: jnode.col || 1)
       end
 
       def use_rb(name)

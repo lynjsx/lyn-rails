@@ -378,8 +378,9 @@ A few things keep a value from being recomputed, and `lynr check` reports each o
   what to return with `if` or `case`/`when`.
 - `state()`, `context()`, `live()` or `call()` inside an `if`, or after a return that depends on state. Declare them
   first.
-- In markup a state-dependent `return` (or a local assigned in an `if`) gives the browser: a component tag, or
-  `children`. Write the markup inline, or keep the component on the page in an element with `hidden={...}`.
+- In markup a state-dependent `return` (or a local assigned in an `if`) gives the browser: `children`, or a component
+  [the browser can't render](#components-in-lists-and-conditions). Write the markup inline, or keep it on the page in an
+  element with `hidden={...}`.
 - There too: a plain local whose value the browser can't compute, such as `stock = load_stock()`. Make it `state(...)`
   or a prop.
 
@@ -756,12 +757,55 @@ end
 
 What to notice:
 
-- The dialog markup is written **inline** inside the conditional. Do not move it into a separate `<ConfirmDialog />`
-  component: in this version the browser cannot re-render a component tag inside a conditional or list (see
-  [Common mistakes](#common-mistakes)).
+- The dialog markup is written **inline** inside the conditional, since it has event handlers. A component without
+  handlers or state can be there as a tag (see [Components in Lists and Conditions](#components-in-lists-and-conditions)).
 - `e.stopPropagation()` on the dialog stops a click inside the box from reaching the backdrop, which would close it.
 - `hide.call` runs the `hide` lambda from inside another handler.
 - The Escape key works while focus is inside the dialog (for example after tabbing to a button).
+
+---
+
+## Components in Lists and Conditions
+
+A component without state or event handlers also works in markup the browser renders again: in a list over state, in a
+condition on state, or with a prop that reads state. It can be in the same file or in another one.
+
+```ruby
+# ui/components/status_badge.lynr
+def StatusBadge(label:, done: false)
+  tone = done ? "green" : "gray"
+  return (<b class={"badge #{tone}"}>{label}</b>)
+end
+```
+
+```ruby
+# ui/pages/tasks.lynr
+def Tasks
+  tasks = state([{ "id" => 1, "title" => "Write docs", "done" => false }])
+  finish = -> { tasks = tasks.map { |t| t.merge("done" => true) } }
+  return (
+    <main>
+      <button onClick={finish}>Finish all</button>
+      <ul>
+        {tasks.map { |t|
+          <li key={t["id"]}>{t["title"]} <StatusBadge label={t["done"] ? "Done" : "Open"} done={t["done"]} /></li>
+        }}
+      </ul>
+    </main>
+  )
+end
+```
+
+The page gets such a component's code, with the helpers it calls, only when markup like this uses it. So don't keep
+secrets in it, and use only what [the browser has](browser-stdlib.md).
+
+These can't be there, and `lynr check` says so at the tag:
+
+| Component | What to do |
+|---|---|
+| With `state()`, `context()`, `live()`, `call()` or event handlers | Write its markup in the list or condition, or keep the tag where it always is, with props that don't change |
+| With `auth`, or a `permission` that has a `fallback:` | Put the condition inside the component, or use the `permission="..."` attribute |
+| That calls a server function, the database or a constant | Compute the value on the server and pass it as a prop |
 
 ---
 
@@ -1447,11 +1491,11 @@ columns = ["todo", "doing", "done"]
 {["todo", "doing", "done"].map { |col| <h3 key={col}>{col} ({count})</h3> }}
 ```
 
-**2. Putting a component tag inside a list or a conditional, or giving it a prop that reads state.**
-In this version the browser cannot re-render a component tag such as `<TaskRow task={t} />` inside reactive markup:
-the update fails with `__pe.comp is not a function` in the browser console. Write the markup inline instead (as the
-[todo list](#example-a-todo-list) and [modal](#example-a-modal-dialog) do). Components with fixed props
-(`<StepCounter step={10} />`), including ones with their own state, work fine outside reactive markup.
+**2. Putting a component with state or handlers inside a list or a conditional, or giving it a prop that reads state.**
+That is a compile error: the browser renders that markup, and it can only render components without state or handlers
+(see [Components in Lists and Conditions](#components-in-lists-and-conditions)). Write the markup inline instead, as the
+[todo list](#example-a-todo-list) and [modal](#example-a-modal-dialog) do. With fixed props
+(`<StepCounter step={10} />`), a component with state works fine outside reactive markup.
 
 **3. Using symbol keys.** Use `{ "id" => 1 }` and `todo["id"]` everywhere. In the browser all keys are strings,
 and so is everything returned by server functions.

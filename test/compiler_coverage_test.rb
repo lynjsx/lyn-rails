@@ -152,7 +152,7 @@ class CompilerCoverageTest < Minitest::Test
     assert_includes cf.used_rb, "is_allowed"
     assert_includes cf.js_code, "nav: true"
     assert_includes cf.js_code, "__pe.frag("
-    assert_includes cf.js_code, "__pe.comp(\"ChildWidget\""
+    assert_includes cf.js_code, "__pe.c(__pe.cmp[\"ChildWidget@"
     assert_includes cf.js_code, "new Date("
     assert_includes cf.js_code, "/abc/ims" # Ruby's /m (a dot matches a newline) is JS's s; ^ and $ always match per line
     assert_includes cf.js_code, "credentials:"
