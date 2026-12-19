@@ -150,6 +150,9 @@ module Lyn
         if (err = same_name_error(new_compiled.values))
           raise err
         end
+        if (err = Compiler::BrowserComponents.new(new_compiled.values).errors.first)
+          raise err
+        end
 
         @compiled_files = new_compiled
         @modules = new_modules
@@ -188,6 +191,8 @@ module Lyn
       end
       err = same_name_error(compiled)
       errors << err if err
+      # (not with a file missing: its components would be reported as unknown)
+      errors.concat(Compiler::BrowserComponents.new(compiled).errors) if errors.empty?
       [errors, compiled]
     end
     private :compile_all

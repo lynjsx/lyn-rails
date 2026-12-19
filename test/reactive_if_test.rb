@@ -774,6 +774,103 @@ class ReactiveIfTest < Minitest::Test
     assert_equal ["", "Ana: 4321"], run_page("/", %i[button], watch: [], selectors: %w[ul], user: { "id" => 1 })["ul"]
   end
 
+  # --- Components in markup the browser renders ---------------------------------------------------------------------------
+
+  BADGE = <<~'LYNR'
+    def tone_of(done) = done ? "green" : "gray"
+    def Badge(label:, done: false, tone: tone_of(done), children: nil)
+      text = "#{label}!"
+      return (<b class={tone}>{text}{children}</b>)
+    end
+  LYNR
+
+  def component(name, code)
+    FileUtils.mkdir_p(File.join(@dir, "ui/components"))
+    File.write(File.join(@dir, "ui/components", "#{name}.lynr"), code)
+  end
+
+  def test_components_in_a_list_a_condition_and_with_a_prop_of_state
+    component("badge", BADGE)
+    page("index", <<~'LYNR')
+      def tone_of(done) = "another helper of this name"
+      def Dot(n:) = (<i>{n}</i>)
+      def Row(item:)
+        return (<span><Badge label={item["t"]} done={item["on"]} /><Dot n={item["id"]} /></span>)
+      end
+      def Index
+        n = state(0)
+        rows = state([{ "id" => 1, "t" => "a", "on" => false }, { "id" => 2, "t" => "b", "on" => true }])
+        flip = -> { n += 1; rows = rows.map { |r| r.merge("on" => !r["on"]) } }
+        return (
+          <main>
+            <button id="go" onClick={flip}>go</button>
+            <p id="list">{rows.map { |r| <Row key={r["id"]} item={r} /> }}</p>
+            <p id="cond">{n > 0 && <Badge label="shown"><em>{n}</em></Badge>}</p>
+            <p id="prop"><Badge label={"n#{n}"} tone="red" /></p>
+            <p id="tone">{tone_of(n > 0)}</p>
+          </main>
+        )
+      end
+    LYNR
+    got = run_page("/", %w[go go], watch: %w[list cond prop tone], selectors: [".green"])
+    assert_equal ["a!1b!2"] * 3, got["list"]
+    assert_equal ["b!", "a!", "b!"], got[".green"]
+    assert_equal ["", "shown!1", "shown!2"], got["cond"]
+    assert_equal %w[n0! n1! n2!], got["prop"]
+    assert_equal ["another helper of this name"] * 3, got["tone"]
+  end
+
+  def test_two_files_of_a_page_can_have_a_component_of_one_name
+    page("Layout", "def Chip(n:) = (<b>layout {n}</b>)\ndef Layout(children: nil)\n  m = state(0)\n  return <div><button id=\"one\" onClick={-> { m += 1 }}>1</button><p id=\"a\"><Chip n={m} /></p>{children}</div>\nend\n")
+    page("index", "def Chip(n:) = (<b>page {n}</b>)\ndef Index\n  n = state(0)\n  return <div><button id=\"two\" onClick={-> { n += 1 }}>2</button><p id=\"b\"><Chip n={n} /></p></div>\nend\n")
+    got = run_page("/", %w[one two], watch: %w[a b])
+    assert_equal ["layout 0", "layout 1", "layout 1"], got["a"]
+    assert_equal ["page 0", "page 0", "page 1"], got["b"]
+  end
+
+  def test_the_components_code_comes_only_with_markup_that_uses_it
+    component("badge", BADGE)
+    page("index", "def Index\n  n = state(0)\n  return <main><button onClick={-> { n += 1 }}>{n}</button><Badge label=\"x\" /></main>\nend\n")
+    refute_includes get("/").body, "tone_of"
+    refute_includes get("/").body, "__pe.cmp"
+  end
+
+  def test_a_component_with_a_permission_is_sent_to_who_has_it
+    component("chip", "permission \"money.view\"\ndef Chip(n:)\n  return <b>secret margin {n}</b>\nend\n")
+    page("index", "def Index\n  n = state(0)\n  return <main><button id=\"go\" onClick={-> { n += 1 }}>go</button><p id=\"out\"><Chip n={n} /></p></main>\nend\n")
+    assert_equal ["", ""], click("/", "go", 1)["out"]
+    refute_includes @body, "secret margin"
+    seen = run_page("/", %w[go], user: { "id" => 1, "permissions" => ["money.view"] })["out"]
+    assert_equal ["secret margin 0", "secret margin 1"], seen
+  end
+
+  # name => [the component, part of the message]
+  NOT_THERE = {
+    "state" => ["def Bad\n  m = state(1)\n  return <b>{m}</b>\nend", "it has state of its own"],
+    "a handler" => ["def Bad\n  return <b onClick={-> { nil }}>x</b>\nend", "it has event handlers of its own"],
+    "auth" => ["auth\ndef Bad\n  return <b>x</b>\nend", "it has auth above it"],
+    "server code" => ["def Bad\n  size = File.size(\"/etc/hosts\")\n  return <b>{size}</b>\nend", "its code can't run there"],
+    "one inside it" => ["def Bad\n  return <i><Inner /></i>\nend\ndef Inner\n  m = state(1)\n  return <b>{m}</b>\nend", "it shows <Inner>: it has state of its own"]
+  }.freeze
+
+  NOT_THERE.each do |name, (code, part)|
+    define_method("test_a_component_the_browser_cannot_render_#{name.tr(' ', '_')}") do
+      component("bad", "#{code}\n")
+      page("index", "def Index\n  n = state(0)\n  return (\n    <main onClick={-> { n += 1 }}>\n      {n > 0 ? <Bad /> : nil}\n    </main>)\nend\n")
+      err = assert_raises(Lyn::CompileError) { Lyn::Http::App.from_config(@dir, hot: false) }
+      assert_match(%r{ui/pages/index\.lynr:5:\d+: <Bad> is in markup}, err.message)
+      assert_includes err.message, part
+      page("index", "def Index\n  n = state(0)\n  return <main onClick={-> { n += 1 }}>{n}<Bad /></main>\nend\n")
+      Lyn::Http::App.from_config(@dir, hot: false) # (where it always is, it's fine)
+    end
+  end
+
+  def test_an_unknown_component_there_is_an_error
+    page("index", "def Index\n  n = state(0)\n  return <main onClick={-> { n += 1 }}>{n > 0 && <Nope />}</main>\nend\n")
+    err = assert_raises(Lyn::CompileError) { Lyn::Http::App.from_config(@dir, hot: false) }
+    assert_includes err.message, "there is no component of that name"
+  end
+
   # --- Compile errors -------------------------------------------------------------------------------------------------------
 
   # name => [what stands after `n = state(0)` (line 3 on), the line, part of the message]
@@ -792,12 +889,12 @@ class ReactiveIfTest < Minitest::Test
     "assigning state in the body" => ["if n > 5\n  n = 0\nend\nreturn <p>{n}</p>", 4, "n"],
     "a server function in a branch" => ["label = \"\"\nif n > 0\n  label = load_it(n)\nend\nreturn <p>{label}</p>", 5, "load_it"],
     "a plain local in a returned branch" => ["total = File.size(\"/etc/hosts\")\nreturn <b>{total}</b> if n > 0\nreturn <p>{n}</p>", 4, "total can't be computed in the browser (line 3: File.size"],
-    "a component in a returned branch" => ["return <Other /> if n > 0\nreturn <p>{n}</p>", 3, "Other"]
+    "a component in a returned branch" => ["return <Other /> if n > 0\nreturn <p>{n}</p>", 3, "<Other> is in markup the browser renders again"]
   }.freeze
 
   ERRORS.each do |name, (code, line, part)|
     define_method("test_error_#{name.gsub(/\W+/, '_')}") do
-      src = "def Index(children: nil)\n  n = state(0)\n#{indent(code)}\nend\ndef Other\n  return <i>o</i>\nend\ndef load_it(n)\n  return File.read(\"/etc/hosts\") + n.to_s\nend\n"
+      src = "def Index(children: nil)\n  n = state(0)\n#{indent(code)}\nend\ndef Other\n  return <i onClick={-> { nil }}>o</i>\nend\ndef load_it(n)\n  return File.read(\"/etc/hosts\") + n.to_s\nend\n"
       err = assert_raises(Lyn::CompileError, name) { Lyn::Compiler::FileCompiler.compile_source(src, file: "t.lynr") }
       assert_match(/\At\.lynr:#{line}:/, err.message, name)
       assert_includes err.message, part, name

@@ -4,6 +4,7 @@ require "digest"
 require_relative "analyzer"
 require_relative "ruby_emitter"
 require_relative "js_emitter"
+require_relative "browser_components"
 
 module Lyn
   module Compiler
@@ -11,6 +12,7 @@ module Lyn
       CompiledFile = Struct.new(
         :file, :module_name, :ruby_code, :js_code, :component_js,
         :components, :functions, :used_modules, :used_rb, :fingerprint, :line_map,
+        :used_components, :browser_components,
         keyword_init: true
       )
 
@@ -37,7 +39,7 @@ module Lyn
         ruby_code = "#{rb_res.ruby_code.rstrip}\n\n#{@module_name}::LYN_CLIENT_PROPS = #{client_props.inspect}.freeze; " \
                     "#{@module_name}::LYN_CLIENT_NEEDS = #{client_needs(analysis, js_res).inspect}.freeze\n"
 
-        CompiledFile.new(
+        compiled = CompiledFile.new(
           file: @file,
           module_name: @module_name,
           ruby_code: ruby_code,
@@ -48,8 +50,14 @@ module Lyn
           used_modules: js_res.used_modules,
           used_rb: js_res.used_rb,
           fingerprint: @fingerprint,
-          line_map: rb_res.line_map
+          line_map: rb_res.line_map,
+          used_components: js_res.used_components,
+          browser_components: js_res.browser_components
         )
+        # (tags of other files' components are checked when the project is put together)
+        error = BrowserComponents.new([compiled], partial: true).errors.first
+        raise error if error
+        compiled
       end
 
       private

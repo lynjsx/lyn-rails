@@ -2,6 +2,7 @@
 
 require "prism"
 require "json"
+require "digest"
 require_relative "rb_to_js"
 
 module Lyn
@@ -10,7 +11,8 @@ module Lyn
     # Static components emit 0 bytes of JavaScript!
     class JsEmitter
       # client_needs: { component => what each part of its browser code needs (see RubyEmitter#client_needs) }
-      EmitResult = Struct.new(:js_code, :used_modules, :used_rb, :component_js, :client_props, :client_needs, keyword_init: true)
+      EmitResult = Struct.new(:js_code, :used_modules, :used_rb, :component_js, :client_props, :client_needs, :used_components,
+                              :browser_components, keyword_init: true)
 
       def initialize(analysis, island_plans)
         @analysis = analysis
@@ -20,6 +22,7 @@ module Lyn
         @component_js = {}
         @client_props = {}
         @client_needs = {}
+        @used_components = {}
         @current_props = nil
       end
 
@@ -29,7 +32,9 @@ module Lyn
           server_fns[fn.name] = true if fn.called_from_handlers
         end
         browser_fns, @unavailable_fns = settle_browser_fns
-        component_names = @analysis.components.each_with_object({}) { |c, h| h[c.name] = true }
+        # (two files of a page can each have a component of the same name)
+        mark = Digest::SHA256.hexdigest(@analysis.raw_source)[0, 8]
+        component_names = @analysis.components.to_h { |c| [c.name, "#{c.name}@#{mark}"] }
 
         parts = []
 
@@ -42,6 +47,8 @@ module Lyn
         end
         @current_props = nil
         parts = emit_used_helpers(parts, browser_fns) + parts
+        used_components = places(@used_components)
+        browser_components = @analysis.components.to_h { |c| [c.name, emit_browser_component(c, server_fns, browser_fns, component_names)] }
 
         EmitResult.new(
           js_code: parts.join("\n"),
@@ -49,11 +56,60 @@ module Lyn
           used_rb: @used_rb.keys,
           component_js: @component_js,
           client_props: @client_props.transform_values(&:keys),
-          client_needs: @client_needs
+          client_needs: @client_needs,
+          used_components: used_components,
+          browser_components: browser_components
         )
       end
 
       private
+
+      # What a page needs to render comp in the browser, when markup there has its tag: { "js" => its render function
+      # (__pe.cmp[key]) and the helpers that calls, "key", "permissions", "modules", "rb", "uses" => the components in its own markup }, or { "why" => why the
+      # browser can't have it }. A page gets it only when some markup on it uses it (see BrowserComponents).
+      def emit_browser_component(comp, server_fns, browser_fns, component_names)
+        why = server_side_reason(comp)
+        return { "why" => why } if why
+        saved = [@used_modules, @used_rb, @used_components]
+        @used_modules = {}
+        @used_rb = {}
+        @used_components = {}
+        begin
+          trans = RbToJs.new(jsx_nodes: @analysis.jsx_nodes, server_fns: server_fns, browser_fns: browser_fns,
+                             component_names: component_names, unavailable_fns: @unavailable_fns, file: @analysis.file, markup: true)
+          render = trans.emit_component_render(comp)
+          merge_usage(trans)
+          key = component_names[comp.name]
+          js = [*emit_used_helpers([render], browser_fns), "(__pe.cmp ??= {})[#{JSON.generate(key)}] = " \
+                                                           "{ name: #{JSON.generate(comp.name)}, render: #{render} };"].join("\n")
+          # Its helpers get names of their own: the file that uses it can have others with the same names
+          js = js.gsub(/__pe\.fn\.([A-Za-z_][A-Za-z0-9_]*)/) { "__pe.fn.#{key.tr('@', '$')}$#{Regexp.last_match(1)}" }
+          { "js" => js, "key" => key, "permissions" => Array(comp.permissions).select(&:enforce).map(&:key),
+            "modules" => @used_modules.keys, "rb" => @used_rb.keys, "uses" => places(@used_components) }
+        rescue CompileError => e
+          { "why" => "its code can't run there: #{e.raw_message.delete_suffix(' (in browser code)')}, at #{e.file}:#{e.line}" }
+        rescue JSON::GeneratorError
+          { "why" => "its code can't run there: it has text that isn't UTF-8" }
+        ensure
+          @used_modules, @used_rb, @used_components = saved
+        end
+      end
+
+      def server_side_reason(comp)
+        if comp.auth
+          "it has auth above it, which runs on the server"
+        elsif Array(comp.permissions).any? { |perm| perm.enforce && !perm.fallback.to_s.empty? }
+          "its permission has a fallback, which only the server renders"
+        elsif !(comp.state_vars + comp.context_vars + comp.live_vars + comp.call_specs).empty?
+          "it has state of its own"
+        elsif comp.is_interactive
+          "it has event handlers of its own, or reads Page.path"
+        end
+      end
+
+      def places(used)
+        used.transform_values { |tag| [tag.line || 1, tag.col || 1] }
+      end
 
       # The pure Ruby helpers the components' browser code calls, compiled to JS (__pe.fn.<name>), with the ones those
       # call in turn. The rest stay on the server: a helper only server code uses (how a price or a signature is made,
@@ -339,6 +395,7 @@ module Lyn
         markup&.merge!(trans.browser_markup)
         trans.used_rb.each_key { |k| @used_rb[k] = true }
         trans.used_modules.each_key { |k| @used_modules[k] = true }
+        @used_components.merge!(trans.used_components) { |_, first, _| first }
       end
     end
   end
