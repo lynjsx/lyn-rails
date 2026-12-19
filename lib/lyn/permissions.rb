@@ -23,7 +23,7 @@ module Lyn
     end
   end
 
-  # Granular RBAC & Permission Objects Engine for lyn-rails.
+  # Granular RBAC & Permission Objects Engine for lyn-ruby.
   #
   # Developers declare Permission Objects anywhere in their app:
   #   1. JSX element tag:        `<div permission="tasks.delete">...</div>`

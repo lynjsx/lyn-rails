@@ -1,6 +1,8 @@
-# Lyn Rails (`.lynr`)
+# Lyn Ruby (`.lynr`)
 
-> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.8.1`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
+> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.9.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
+
+It was called `lyn-rails` up to 0.8. It runs on its own or inside a Ruby on Rails app.
 
 Write server-rendered HTML, reactive browser islands, HTML5 Drag-and-Drop, realtime `live()` subscriptions, durable job queues with live progress, SQLite/ActiveRecord queries, S3/R2 uploads, and component HTML emails **directly in modern Ruby 3.3+ / 4.0+** — compiled natively with Ruby's built-in **Prism** parser, with **0 external gem dependencies** and **0 bytes of JS** on static pages.
 
@@ -51,14 +53,14 @@ end
 
 ## Documentation
 
-> Online docs: [lynjsx.com/rails/docs](https://lynjsx.com/rails/docs) · AI / LLM reference: [llms.txt](llms.txt)
+> Online docs: [lynjsx.com/ruby/docs](https://lynjsx.com/ruby/docs) · AI / LLM reference: [llms.txt](llms.txt)
 
-### New to Lyn Rails? Start here
+### New to Lyn Ruby? Start here
 
 Read these in order. Each guide starts simple and builds up to real use cases, and ends with common mistakes and where to go next.
 
 1. [Getting Started](docs/getting-started.md): install, create an app, and run it.
-2. [How Lyn Rails Works](docs/concepts.md): what runs on the server, what runs in the browser, and the words used across these docs.
+2. [How Lyn Ruby Works](docs/concepts.md): what runs on the server, what runs in the browser, and the words used across these docs.
 3. [Components & State](docs/components.md): build interactive UI with `state()` and event handlers.
 4. [Pages & Routing](docs/pages.md): add pages, URLs, layouts, and navigation.
 5. [Common Snippets & Cookbook](docs/snippets.md): copy-paste recipes for everyday tasks.
@@ -67,7 +69,7 @@ Then pick the topics your app needs from the lists below.
 
 ### Getting Started
 - [Getting Started, Config & `.env`](docs/getting-started.md)
-- [How Lyn Rails Works (concepts & glossary)](docs/concepts.md)
+- [How Lyn Ruby Works (concepts & glossary)](docs/concepts.md)
 - [Common Snippets & Cookbook](docs/snippets.md)
 - [CLI Commands & Scaffolding](docs/cli.md)
 

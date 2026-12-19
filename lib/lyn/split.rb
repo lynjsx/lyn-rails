@@ -96,7 +96,7 @@ module Lyn
         Process.wait(node.pid) rescue nil
         sleep 1
         break if @stopping
-        warn "[lyn-rails] the #{node.service} service stopped: starting it again"
+        warn "[lyn-ruby] the #{node.service} service stopped: starting it again"
         spawn_node(node)
       end
     end

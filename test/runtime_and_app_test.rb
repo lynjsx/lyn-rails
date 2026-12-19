@@ -3,7 +3,7 @@
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class RuntimeAndAppTest < Minitest::Test
   TASKBOARD_DIR = File.expand_path("../examples/taskboard", __dir__)
@@ -56,16 +56,16 @@ class RuntimeAndAppTest < Minitest::Test
     # 4. JSON endpoint GET /api/health
     tester.get("/api/health").assert_ok
           .assert_json_path("ok", true)
-          .assert_json_path("framework", "lyn-rails")
+          .assert_json_path("framework", "lyn-ruby")
 
     # 5. Multipart upload endpoint POST /api/upload
     up = tester.post_multipart(
       "/api/upload",
-      files: { "file" => { filename: "spec.txt", content_type: "text/plain", content: "hello lyn-rails" } }
+      files: { "file" => { filename: "spec.txt", content_type: "text/plain", content: "hello lyn-ruby" } }
     ).assert_ok
     up.assert_json_path("ok", true)
     up.assert_json_path("filename", "spec.txt")
-    up.assert_json_path("size", 15)
+    up.assert_json_path("size", 14)
 
     # 6. RPC validation error returns HTTP 422
     tester.rpc("create_task", ["x", "high"]).assert_status(422)
@@ -115,7 +115,7 @@ class RuntimeAndAppTest < Minitest::Test
 
     # Studio JSON APIs
     tester.get("/_lyn/studio/api/overview").assert_ok
-          .assert_json_path("framework", "lyn-rails")
+          .assert_json_path("framework", "lyn-ruby")
           .assert_json_path("pagesCount", 2)
           .assert_json_path("endpointsCount", 9)
 

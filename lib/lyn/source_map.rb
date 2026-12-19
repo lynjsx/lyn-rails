@@ -87,14 +87,14 @@ module Lyn
         error
       end
 
-      # The frames worth showing a developer: .lynr and app code first, without lyn-rails' and Ruby's internals.
+      # The frames worth showing a developer: .lynr and app code first, without lyn-ruby' and Ruby's internals.
       def app_frames(error, limit: 10)
         bt = remap!(error).backtrace || []
         own = bt.reject { |f| f.start_with?("<internal:", *internal_dirs) }
         (own.empty? ? bt : own).first(limit)
       end
 
-      # lyn-rails' own lib/, Ruby's standard library and installed gems
+      # lyn-ruby' own lib/, Ruby's standard library and installed gems
       def internal_dirs
         @internal_dirs ||= begin
           dirs = [File.expand_path("..", __dir__), RbConfig::CONFIG["rubylibdir"], RbConfig::CONFIG["rubyarchdir"]]

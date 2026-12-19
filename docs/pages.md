@@ -5,7 +5,7 @@ values from the URL (`/posts/:slug`), how to wrap pages in shared layouts, how t
 and how navigation between pages works.
 
 It assumes you know what a component is. If not, read [Components & State](components.md) first. For the overall
-picture of server and browser, see [How Lyn Rails Works](concepts.md).
+picture of server and browser, see [How Lyn Ruby Works](concepts.md).
 
 ## Words Used on This Page
 
@@ -57,7 +57,7 @@ lynr list
 #   GET /posts/:slug  -> PostShow (ui/pages/posts/show.lynr)
 ```
 
-> Lyn Rails does not use bracket file names such as `[id].lynr` or `[...slug].lynr`. A file named that way gets no
+> Lyn Ruby does not use bracket file names such as `[id].lynr` or `[...slug].lynr`. A file named that way gets no
 > URL. Use keyword arguments or `route` instead.
 
 ---
@@ -305,7 +305,7 @@ def Layout(children:)
         <a href="/_lyn/studio" data-reload>Lyn Studio</a>
       </nav>
       <main>{children}</main>
-      <footer>Made with Lyn Rails</footer>
+      <footer>Made with Lyn Ruby</footer>
     </div>
   )
 end
@@ -314,7 +314,7 @@ end
 Every page in `ui/pages/` and its sub-folders is now rendered inside `<main>`. `/posts/hello-lyn` becomes:
 
 ```html
-<div class="shell"><nav>...</nav><main><article><h1>Hello, Lyn</h1>...</article></main><footer>Made with Lyn Rails</footer></div>
+<div class="shell"><nav>...</nav><main><article><h1>Hello, Lyn</h1>...</article></main><footer>Made with Lyn Ruby</footer></div>
 ```
 
 The layout is not a page: it has no URL of its own. `Page.head(...)` in a layout adds the tag to every page.
@@ -364,7 +364,7 @@ end
 ```html
 <div class="shell"><nav>...</nav><main>
   <section class="admin"><aside>...</aside><div class="admin-content"><h1>Users</h1></div></section>
-</main><footer>Made with Lyn Rails</footer></div>
+</main><footer>Made with Lyn Ruby</footer></div>
 ```
 
 Pages outside `ui/pages/admin/` (like `/posts`) only get the root layout.
@@ -634,7 +634,7 @@ without the ability get `403`. How users sign in, and how abilities are checked,
 **1. Component name does not match the file name.** `ui/pages/about_us.lynr` with `def About` gets no URL. Name it
 `AboutUs`, or add a `route` line. Run `lynr list` to check.
 
-**2. Using bracket file names.** `ui/pages/users/[id].lynr` gets no URL in Lyn Rails. Use `def User(id:)` in
+**2. Using bracket file names.** `ui/pages/users/[id].lynr` gets no URL in Lyn Ruby. Use `def User(id:)` in
 `ui/pages/user.lynr`, or `route "/users/:id"`.
 
 **3. Forgetting that untyped parameters are strings.** `id == 5` is always false for `id = "5"`. Write

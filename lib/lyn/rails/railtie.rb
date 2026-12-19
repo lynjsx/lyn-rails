@@ -9,7 +9,7 @@ module Lyn
   module Rails
     if defined?(::Rails::Railtie)
       class Railtie < ::Rails::Railtie
-        initializer "lyn_rails.configure" do |app|
+        initializer "lyn_ruby.configure" do |app|
           Lyn.configure do |cfg|
             cfg.root = ::Rails.root.to_s
             lyn_json = File.join(cfg.root, "lyn.json")
@@ -32,7 +32,7 @@ module Lyn
           app.middleware.use Lyn::Rails::Middleware
         end
 
-        initializer "lyn_rails.view_helpers" do
+        initializer "lyn_ruby.view_helpers" do
           ActiveSupport.on_load(:action_view) do
             include Lyn::Rails::ViewHelpers
           end

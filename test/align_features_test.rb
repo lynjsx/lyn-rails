@@ -8,7 +8,7 @@ require "stringio"
 require "open3"
 require "rbconfig"
 require "uri"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # Feature alignment with the other Lyn ports (align-features branch): each test names the gap or bug it closes.
 class AlignFeaturesTest < Minitest::Test
@@ -237,7 +237,7 @@ class AlignFeaturesTest < Minitest::Test
     id = Lyn::Queue.dispatch("export", { "rows" => 3 }, owner: 1)
     cursor = Lyn::Live.cursor
     worker = <<~RUBY
-      require "lyn_rails"
+      require "lyn_ruby"
       Lyn::Db.connect(ARGV[0])
       Lyn::Live.use_database
       Lyn::Queue.use_database

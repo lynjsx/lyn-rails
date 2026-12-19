@@ -635,7 +635,7 @@ your own:
 
 ```ruby
 # server.rb
-require "lyn_rails"
+require "lyn_ruby"
 
 config = Lyn::Config.load_file(__dir__)
 config.hot_reload = !Lyn::Auth.production?
@@ -747,7 +747,7 @@ The most common middleware of all, the one that reads the session cookie, is cov
 ```ruby
 # test/todos_api_test.rb — run with: ruby test/todos_api_test.rb
 require "minitest/autorun"
-require "lyn_rails"
+require "lyn_ruby"
 
 class TodosApiTest < Minitest::Test
   def setup

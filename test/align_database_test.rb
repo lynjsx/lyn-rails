@@ -3,7 +3,7 @@
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # The query builder, schema builder, Ruby migrations and model relations, on both SQLite drivers, and the SQL they write
 # for PostgreSQL and MySQL.

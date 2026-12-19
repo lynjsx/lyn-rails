@@ -4,7 +4,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "json"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # Backtraces from compiled .lynr code point at the .lynr line that raised (Lyn::SourceMap).
 class SourceMapTest < Minitest::Test

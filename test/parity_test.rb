@@ -4,7 +4,7 @@ require "minitest/autorun"
 require "open3"
 require "json"
 require "prism"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # Differential test: each case is Ruby that Lyn can run in the browser. Ruby runs it, and Node runs what Lyn compiles
 # it to, with the runtime a page gets (runtime/dist/lyn.js and the minified rb helpers the case uses). The results

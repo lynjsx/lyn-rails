@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    lyn-rails (0.8.1)
+    lyn-ruby (0.9.0)
 
 GEM
   remote: https://rubygems.org/
@@ -12,10 +12,10 @@ PLATFORMS
   ruby
 
 DEPENDENCIES
-  lyn-rails!
+  lyn-ruby!
 
 CHECKSUMS
-  lyn-rails (0.8.1)
+  lyn-ruby (0.9.0)
 
 BUNDLED WITH
   4.0.20

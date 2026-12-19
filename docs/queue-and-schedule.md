@@ -585,7 +585,7 @@ skipped one.
 `Lyn::Schedule.run_due!(time)` runs what is due at any time you choose, and returns the names it ran:
 
 ```ruby
-require "lyn_rails"
+require "lyn_ruby"
 Lyn::Project.from_config(".")   # loads bootstrap.rb
 p Lyn::Schedule.run_due!(Time.new(2026, 12, 17, 3, 15))
 # heartbeat at 03:15
@@ -602,7 +602,7 @@ development don't run:
 # test/app_test.rb (part of it)
 require "minitest/autorun"
 require "tmpdir"
-require "lyn_rails"
+require "lyn_ruby"
 
 # Use an empty job folder, so jobs left over from development don't run in tests.
 # (Set it before the first AppTester loads bootstrap.rb.)

@@ -5,8 +5,8 @@
 Please report security problems privately, not in a public issue or pull request.
 
 Use GitHub's private vulnerability reporting for this repository: open
-<https://github.com/lynjsx/lyn-rails/security/advisories/new> (the **Security** tab, then
-**Report a vulnerability**). Include the lyn-rails version, what an attacker can do, and the smallest `.lynr`
+<https://github.com/lynjsx/lyn-ruby/security/advisories/new> (the **Security** tab, then
+**Report a vulnerability**). Include the lyn-ruby version, what an attacker can do, and the smallest `.lynr`
 file, request or script that shows it.
 
 We aim to acknowledge a report within 5 working days and to tell you what we plan to do within 14. Once a fix is
@@ -23,6 +23,6 @@ Lyn is pre-1.0. Security fixes go into the latest release only.
 
 ## Scope
 
-In scope: the `lyn-rails` gem (the Rack app, Rails integration, compiler, Studio, Admin console, batteries) and
+In scope: the `lyn-ruby` gem (the Rack app, Rails integration, compiler, Studio, Admin console, batteries) and
 the browser runtime in `runtime/`. Lyn Studio and the hot-reload endpoint are development tools that answer only
 loopback clients; reports about them are welcome, but running them exposed on a network is a misconfiguration.

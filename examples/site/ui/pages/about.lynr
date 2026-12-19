@@ -1,7 +1,7 @@
 module Site::Ui::Pages
   def About
     Page.title("About — Koto Tea & Craft")
-    Page.meta(name: "description", content: "Direct-trade Japanese tea farms, regional ceramic kilns, and zero-JS static SSR in Lyn Rails.")
+    Page.meta(name: "description", content: "Direct-trade Japanese tea farms, regional ceramic kilns, and zero-JS static SSR in Lyn Ruby.")
 
     return (
       <div>
@@ -36,7 +36,7 @@ module Site::Ui::Pages
           </div>
           <div class="card">
             <h3>Server-First Architecture</h3>
-            <p class="small muted">Built on Lyn Rails: Prism JSX SSR, shared reactive context, and CSRF-protected server RPCs.</p>
+            <p class="small muted">Built on Lyn Ruby: Prism JSX SSR, shared reactive context, and CSRF-protected server RPCs.</p>
           </div>
         </section>
       </div>

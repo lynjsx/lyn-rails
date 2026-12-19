@@ -5,7 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "open3"
 require "rbconfig"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # Regressions for the bugs Lyn PHP's CI found only on some runtime versions or setups, checked here too:
 # notifications sent before COMMIT, cron across daylight-saving changes, a child binary that can't start,
@@ -365,7 +365,7 @@ class CiRegressionsTest < Minitest::Test
   def test_loads_without_any_installed_gem
     lib = File.expand_path("../lib", __dir__)
     out, status = Open3.capture2e(RbConfig.ruby, "--disable-gems", "-I", lib, "-e",
-                                  'require "lyn_rails"; require "lyn/cli"; print Lyn::VERSION')
+                                  'require "lyn_ruby"; require "lyn/cli"; print Lyn::VERSION')
     assert status.success?, out
     assert out.end_with?(Lyn::VERSION), out
   end

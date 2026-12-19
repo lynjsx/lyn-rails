@@ -5,7 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "open3"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
 
 # `lynr build` and the production start that reads it, and Studio's Database tab.

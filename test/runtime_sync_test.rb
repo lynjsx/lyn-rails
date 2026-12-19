@@ -6,9 +6,9 @@ require "fileutils"
 require "json"
 require "open3"
 require "timeout"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
-# The browser runtime shared with Lyn PHP (runtime/{lyn,blocks,components,call,hmr}.js), run on what Lyn Rails
+# The browser runtime shared with Lyn PHP (runtime/{lyn,blocks,components,call,hmr}.js), run on what Lyn Ruby
 # compiles and renders: call()'s error_data and code, the server's text kept on hydration, focus on keyed moves, and
 # islands that fail on their own.
 class RuntimeSyncTest < Minitest::Test

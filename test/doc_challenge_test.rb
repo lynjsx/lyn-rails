@@ -7,7 +7,7 @@ require "json"
 require "open3"
 require "socket"
 require "timeout"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
 
 # Regression tests for the findings of the documentation challenge of 2026-12-17 (feedback/doc-challenge-2026-12-17.md):

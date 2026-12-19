@@ -6,9 +6,9 @@ require "fileutils"
 require "json"
 require "open3"
 require "timeout"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
-# The browser runtime on pages Lyn Rails renders, when code fails or data names a tag (test/js/broken_code.js): a
+# The browser runtime on pages Lyn Ruby renders, when code fails or data names a tag (test/js/broken_code.js): a
 # component script that throws after navigation or in a hot reload, or a component whose code throws while it
 # registers, is reported once and the islands of the others still get their code; <script>, <base> and what isn't a
 # tag name are never made from state.

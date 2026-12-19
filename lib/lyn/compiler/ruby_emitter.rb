@@ -43,7 +43,7 @@ module Lyn
 
       def emit
         out = +"# frozen_string_literal: true\n"
-        out << "# Compiled by lyn-rails from #{@analysis.file}\n\n"
+        out << "# Compiled by lyn-ruby from #{@analysis.file}\n\n"
         out << "module #{@module_const}\n"
         out << "  extend ::Lyn::Runtime::Helpers\n\n"
 

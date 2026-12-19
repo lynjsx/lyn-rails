@@ -127,7 +127,7 @@ module Lyn
       comps = @project.components.values
       interactive = comps.count { |c| c[:def].is_interactive }
       {
-        "framework" => "lyn-rails",
+        "framework" => "lyn-ruby",
         "version" => Lyn::VERSION,
         "rubyVersion" => RUBY_VERSION,
         "root" => @project.config.root,
@@ -437,7 +437,7 @@ module Lyn
         async function refreshChrome() {
           try {
             const ov = await api('overview');
-            document.getElementById('tb-ruby').textContent = `Ruby ${ov.rubyVersion} · lyn-rails`;
+            document.getElementById('tb-ruby').textContent = `Ruby ${ov.rubyVersion} · lyn-ruby`;
             document.getElementById('tb-live').textContent = `Live: ${ov.liveChannelsCount} ch · #${ov.liveCursor}`;
           } catch (_) {}
         }
@@ -484,7 +484,7 @@ module Lyn
           }
 
           setMain(`
-            <h1>Project Overview <span class="badge b-attr">lyn-rails v${esc(d.version)}</span></h1>
+            <h1>Project Overview <span class="badge b-attr">lyn-ruby v${esc(d.version)}</span></h1>
             <div class="grid">
               <div class="stat"><div class="label">Ruby Runtime</div><div class="val">${esc(d.rubyVersion)}</div></div>
               <div class="stat"><div class="label">.lynr Files</div><div class="val">${d.filesCount}</div></div>

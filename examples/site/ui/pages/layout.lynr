@@ -91,7 +91,7 @@ module Site::Ui::Pages
               </span>
               <span>
                 <span>Koto Tea &amp; Craft</span>
-                <span class="brand-sub">Lyn Rails Storefront</span>
+                <span class="brand-sub">Lyn Ruby Storefront</span>
               </span>
             </a>
 

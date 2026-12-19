@@ -3,7 +3,7 @@
 require "minitest/autorun"
 require "tmpdir"
 require "stringio"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class FullstackBatteriesTest < Minitest::Test
   def setup

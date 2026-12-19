@@ -8,7 +8,7 @@ require "net/http"
 require "socket"
 require "open3"
 require "timeout"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class HmrTest < Minitest::Test
   ENV_KEYS = %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].freeze
@@ -435,7 +435,7 @@ class HmrTest < Minitest::Test
     server_thread&.join(1)
   end
 
-  # 6. End-to-end JS runtime verification: real runtime/dist/{lyn,nav,hmr}.js driven by real lyn-rails HTML!
+  # 6. End-to-end JS runtime verification: real runtime/dist/{lyn,nav,hmr}.js driven by real lyn-ruby HTML!
   def test_real_hmr_js_protocol_end_to_end_in_node
     app = build_app(hot: true, navigation: "ssr")
     index_path = File.join(@dir, "ui/pages/index.lynr")

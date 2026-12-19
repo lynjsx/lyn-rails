@@ -117,7 +117,7 @@ module Lyn
               "end" => { "line" => line, "character" => col + 1 }
             },
             "severity" => 1,
-            "source" => "lyn-rails",
+            "source" => "lyn-ruby",
             "message" => e.raw_message
           }
         ]

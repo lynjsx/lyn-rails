@@ -6,7 +6,7 @@ require "fileutils"
 require "json"
 require "socket"
 require "stringio"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
 
 # Regression tests for feedback/hardening-baseline.md (the cross-port hardening baseline, H-01..H-35).

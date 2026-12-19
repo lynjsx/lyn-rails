@@ -35,7 +35,7 @@ module Lyn
         end
         unless @warned_secret
           @warned_secret = true
-          warn "[lyn-rails] LYN_APP_SECRET is not set: signing sessions with a random key until this process exits"
+          warn "[lyn-ruby] LYN_APP_SECRET is not set: signing sessions with a random key until this process exits"
         end
         @secret = SecureRandom.hex(32)
       end

@@ -223,7 +223,7 @@ module TaskBoardSetup
       description: "Runtime version, active live channels, and task store metrics."
     ) do
       {
-        "framework" => "lyn-rails",
+        "framework" => "lyn-ruby",
         "ruby_version" => RUBY_VERSION,
         "live_cursor" => Lyn::Live.cursor,
         "task_count" => TaskBoardStore.all.length,

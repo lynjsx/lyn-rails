@@ -1,6 +1,6 @@
-# How Lyn Rails Works
+# How Lyn Ruby Works
 
-This page explains the ideas behind Lyn Rails. Read it after [Getting Started](getting-started.md), or before it if
+This page explains the ideas behind Lyn Ruby. Read it after [Getting Started](getting-started.md), or before it if
 you like to know how things work first. It assumes you know basic Ruby and HTML. You do not need to know
 JavaScript, React, or JSX.
 
@@ -405,7 +405,7 @@ is shown for unknown URLs. Run `lynr list` to see every route. Details: [Pages, 
 
 ## Next steps
 
-- [Getting Started](getting-started.md): install Lyn Rails and build your first pages.
+- [Getting Started](getting-started.md): install Lyn Ruby and build your first pages.
 - [Common Snippets & Cookbook](snippets.md): complete examples (todo list, search box, signup form, pagination,
   settings page).
 - [Components, State & `call()`](components.md): everything components can do.

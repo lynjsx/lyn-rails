@@ -4,7 +4,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "json"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # The test tools apps get: AppTester's live helpers, and the headless browser (Lyn::Testing::Browser, needs node).
 class AlignTestingTest < Minitest::Test

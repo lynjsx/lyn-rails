@@ -56,7 +56,7 @@ module Lyn
         raise Error, "The service #{service_name} has no secret: set LYN_SERVICE_SECRET on every node" if cfg[:secret].to_s.empty?
         call(service_name, fn_name, args, timeout: cfg[:timeout], user: user)
       rescue SystemCallError, SocketError, Timeout::Error, IOError, OpenSSL::SSL::SSLError, JSON::ParserError => e
-        warn "[lyn-rails] service #{service_name}: #{e.class}: #{e.message}"
+        warn "[lyn-ruby] service #{service_name}: #{e.class}: #{e.message}"
         raise Lyn::RpcError.new("The #{service_name} service is not available", 503)
       rescue Error => e
         raise if e.status.nil? || e.status >= 500 || SIGNATURE_REFUSED.include?(e.message)

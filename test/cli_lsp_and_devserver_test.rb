@@ -6,7 +6,7 @@ require "fileutils"
 require "net/http"
 require "open3"
 require "json"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
 require_relative "../lib/lyn/lsp/server"
 

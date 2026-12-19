@@ -2,7 +2,7 @@
 
 require "json"
 require "fileutils"
-require_relative "../lyn_rails"
+require_relative "../lyn_ruby"
 require_relative "lsp/server"
 require_relative "scaffold"
 require_relative "split"
@@ -46,7 +46,7 @@ module Lyn
       when "ui:add" then cmd_ui_add
       when "lsp" then cmd_lsp
       when "version", "-v", "--version"
-        puts "lyn-rails #{Lyn::VERSION} (Ruby #{RUBY_VERSION})"
+        puts "lyn-ruby #{Lyn::VERSION} (Ruby #{RUBY_VERSION})"
         0
       else
         print_help
@@ -127,7 +127,7 @@ module Lyn
           return (
             <div>
               <header>
-                <strong>lyn-rails</strong>
+                <strong>lyn-ruby</strong>
                 <a href="/">Home</a>
                 <a href="/about">About</a>
               </header>
@@ -145,14 +145,14 @@ module Lyn
         end
 
         def Index
-          Page.title("Welcome to lyn-rails")
+          Page.title("Welcome to lyn-ruby")
           count = state(0)
           name = state("Rails Dev")
           reply = state("")
 
           return (
             <section class="card">
-              <h1>Welcome to lyn-rails</h1>
+              <h1>Welcome to lyn-ruby</h1>
               <p>Clicked <strong>{count}</strong> times.</p>
               <button onClick={-> { count += 1 }}>Increment</button>
               <hr />
@@ -168,7 +168,7 @@ module Lyn
 
       write_new(File.join(target, "ui/pages/about.lynr"), <<~'LYNR')
         def About
-          Page.title("About — lyn-rails")
+          Page.title("About — lyn-ruby")
           return (
             <section class="card">
               <h1>Zero-JS Static Page</h1>
@@ -179,7 +179,7 @@ module Lyn
       LYNR
 
       write_preset(target, preset)
-      puts "Created lyn-rails app in #{target} (preset: #{preset})"
+      puts "Created lyn-ruby app in #{target} (preset: #{preset})"
       puts "Run: #{preset == 'saas' ? "lynr migrate #{dir} && " : ''}lynr serve #{dir}"
       0
     end
@@ -518,23 +518,23 @@ module Lyn
             app.project.config.require_service_signature = true
             puts "RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)"
           elsif Config.production?
-            warn "[lyn-rails] refusing to start service node '#{split_role}' in production without LYN_SERVICE_SECRET"
+            warn "[lyn-ruby] refusing to start service node '#{split_role}' in production without LYN_SERVICE_SECRET"
             return 1
           else
-            warn "[lyn-rails] LYN_SERVICE_SECRET is not set: this service node accepts unsigned RPC (dev only)"
+            warn "[lyn-ruby] LYN_SERVICE_SECRET is not set: this service node accepts unsigned RPC (dev only)"
           end
         end
       end
       if Config.production?
         built = app.project.from_build
         all = app.project.compiled_files.length
-        puts "[lyn-rails] production: #{built} of #{all} files from lynr build#{built < all ? ', the others compiled now' : ''}"
+        puts "[lyn-ruby] production: #{built} of #{all} files from lynr build#{built < all ? ', the others compiled now' : ''}"
       end
       split = start_services(app.project, target, opts, hot) if all_services
       Http::DevServer.new(app, host: host, port: port).start
       0
     rescue Split::Error => e
-      warn "[lyn-rails] #{e.message}"
+      warn "[lyn-ruby] #{e.message}"
       1
     ensure
       split&.stop
@@ -594,7 +594,7 @@ module Lyn
         puts "Processed #{ran.length} job(s)."
         return 0
       end
-      puts "Lyn Rails queue worker started (Ctrl+C to stop)..."
+      puts "Lyn Ruby queue worker started (Ctrl+C to stop)..."
       loop do
         job = Queue.work_next
         sleep(job ? 0.05 : 0.5)
@@ -634,7 +634,7 @@ module Lyn
     def cmd_schedule_work
       pos, _opts = parse_opts(@argv)
       Project.from_config(pos.first || Dir.pwd)
-      puts "Lyn Rails scheduler started: #{Schedule.tasks.length} task(s), checked every minute (Ctrl+C to stop)..."
+      puts "Lyn Ruby scheduler started: #{Schedule.tasks.length} task(s), checked every minute (Ctrl+C to stop)..."
       Schedule.work
       0
     end
@@ -774,10 +774,10 @@ module Lyn
 
     def print_help
       puts <<~HELP
-        lyn-rails #{Lyn::VERSION} — JSX-in-Ruby (.lynr) reactive components for Rails & standalone Rack
+        lyn-ruby #{Lyn::VERSION} — JSX-in-Ruby (.lynr) reactive components for Rails & standalone Rack
 
         Usage:
-          lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-rails project
+          lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-ruby project
           lynr serve [target] [--port 8080]      Start dev server with hot reload
           lynr build [target]                    Compile every file for production
           lynr serve [target] --prod [--host 0.0.0.0]  Production: from the build, no hot reload, Studio or error details

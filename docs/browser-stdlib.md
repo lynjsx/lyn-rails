@@ -1,12 +1,12 @@
 # Ruby Functions in the Browser (`__pe.rb`)
 
 Event handlers and reactive markup are written in Ruby, but they run in the browser, and browsers only run
-JavaScript. Lyn Rails translates that Ruby into JavaScript when it compiles your `.lynr` files. This page explains
+JavaScript. Lyn Ruby translates that Ruby into JavaScript when it compiles your `.lynr` files. This page explains
 which Ruby you can use there, where the browser behaves differently from Ruby, and how Lyn keeps the amount of
 JavaScript small.
 
 When interactive `.lynr` components call idiomatic Ruby methods on strings, arrays, hashes, or numbers inside reactive
-expressions or event handlers, Lyn Rails compiles them to tree-shaken helpers from `runtime/dist/rb.json`
+expressions or event handlers, Lyn Ruby compiles them to tree-shaken helpers from `runtime/dist/rb.json`
 (`__pe.rb.*`). For example `name.strip.upcase` becomes `__pe.rb.upcase(__pe.rb.strip(s.name))`.
 
 **Only the exact helpers called on a page are shipped**—plus their transitive internal dependencies. This is called
@@ -361,6 +361,6 @@ block). Use `.map`.
 ## Next Steps
 
 - [Components & State](components.md): where handlers and reactive markup fit.
-- [How Lyn Rails Works](concepts.md): the server/browser split in one picture.
+- [How Lyn Ruby Works](concepts.md): the server/browser split in one picture.
 - [CLI](cli.md): `lynr compile` and `lynr check`.
 - [Lyn Studio & Testing](studio-lsp-testing.md): the Diagnostics panel.

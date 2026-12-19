@@ -191,12 +191,12 @@ export LYN_SERVICE_SECRET=$(ruby -rsecurerandom -e 'puts SecureRandom.hex(32)')
 lynr serve . --port 8091 --split=billing
 # Lyn split service role: billing
 # RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)
-# [lyn-rails] Listening on http://127.0.0.1:8091 (hot reload: on)
+# [lyn-ruby] Listening on http://127.0.0.1:8091 (hot reload: on)
 
 # in a second terminal, with the same LYN_SERVICE_SECRET exported
 lynr serve . --port 8080 --split=ui
 # Lyn split service role: ui
-# [lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
+# [lyn-ruby] Listening on http://127.0.0.1:8080 (hot reload: on)
 ```
 
 Real results (the same calls the browser makes):
@@ -335,7 +335,7 @@ Things to know:
 
 ## 3. Ruby on Rails Integration
 
-`lyn-rails` also runs inside an existing Rails app: render `.lynr` islands in ERB views with
+`lyn-ruby` also runs inside an existing Rails app: render `.lynr` islands in ERB views with
 `<%= lyn("TaskBoard", project_id: @project.id) %>` and `<%= lyn_scripts %>`, render whole pages from controllers
 with `render_lyn`, and publish ActiveRecord changes to `live()` with `include Lyn::Rails::LiveModel`. Lyn's
 middleware answers `/_lyn/assets/*`, `POST /_lyn/rpc`, `GET /_lyn/live`, `/_lyn/hmr` and (in development)

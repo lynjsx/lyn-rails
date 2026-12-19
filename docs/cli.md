@@ -1,6 +1,6 @@
 # CLI Commands & Scaffolding (`lynr`)
 
-The `lynr` executable ships with `lyn-rails` and runs with zero external gems.
+The `lynr` executable ships with `lyn-ruby` and runs with zero external gems.
 
 You use it to create an app, run the development server, check your `.lynr` files for errors, see what routes your
 app has, and run background work. This page explains every command with real output, then lists common problems.
@@ -9,9 +9,9 @@ app has, and run background work. This page explains every command with real out
 
 | You installed Lyn with | Run commands as |
 | --- | --- |
-| `gem install lyn-rails` | `lynr check` |
+| `gem install lyn-ruby` | `lynr check` |
 | A `Gemfile` (Bundler) | `bundle exec lynr check` |
-| A clone of the lyn-rails repository | `ruby -Ilib exe/lynr check` (from the repository folder) |
+| A clone of the lyn-ruby repository | `ruby -Ilib exe/lynr check` (from the repository folder) |
 
 The examples below use the short form `lynr`.
 
@@ -54,7 +54,7 @@ including in CI.
 | `lynr queue:work [dir] [--once]` | Process durable background jobs (`--once` drains queued jobs and exits) |
 | `lynr schedule:run [dir]` | Run all due cron tasks registered in `Lyn::Schedule` (invoke every minute via cron) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print `lyn-rails` and Ruby version (also `-v`, `--version`) |
+| `lynr version` | Print `lyn-ruby` and Ruby version (also `-v`, `--version`) |
 | `lynr help` | Print a short usage summary (also `-h`, `--help`, or no command at all) |
 
 Options can be written as `--port=8080` or `--port 8080`.
@@ -68,7 +68,7 @@ lynr new my_app
 ```
 
 ```text
-Created lyn-rails app in /home/you/my_app
+Created lyn-ruby app in /home/you/my_app
 Run: lynr serve my_app
 ```
 
@@ -119,8 +119,8 @@ lynr serve --port 8080
 ```
 
 ```text
-[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
-[lyn-rails] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
+[lyn-ruby] Listening on http://127.0.0.1:8080 (hot reload: on)
+[lyn-ruby] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
 ```
 
 | Option | Default | Meaning |
@@ -159,7 +159,7 @@ lynr serve --no-hot
 ```
 
 ```text
-[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: off)
+[lyn-ruby] Listening on http://127.0.0.1:8080 (hot reload: off)
 ```
 
 - `.lynr` files are compiled once at startup; edits need a restart.
@@ -175,7 +175,7 @@ function calls must carry a valid signature:
 ```text
 Lyn split service role: api
 RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)
-[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
+[lyn-ruby] Listening on http://127.0.0.1:8080 (hot reload: on)
 ```
 
 `lynr serve` keeps running until you press `Ctrl+C`.
@@ -295,13 +295,13 @@ lynr compile ui/pages/about.lynr
 ```text
 === RUBY (Lyn::Compiled::M_About_77182fc61579) ===
 # frozen_string_literal: true
-# Compiled by lyn-rails from /home/you/my_app/ui/pages/about.lynr
+# Compiled by lyn-ruby from /home/you/my_app/ui/pages/about.lynr
 
 module Lyn::Compiled::M_About_77182fc61579
   extend ::Lyn::Runtime::Helpers
 
   def self.About(children: nil)
-    Page.title("About — lyn-rails")
+    Page.title("About — lyn-ruby")
     return ::Lyn::Runtime::RawHtml.wrap(::Lyn::Runtime::RawHtml.new("<section" + (" class=\"card\"") + ">" + ...))
   end
 
@@ -341,7 +341,7 @@ The argument must be a path to a `.lynr` file. Without one, `lynr compile` print
 ```bash
 lynr build                              # every .lynr file, compiled, in .lyn-cache/build.bin
 lynr serve --prod --host 0.0.0.0        # reads it: no compiling at the start
-# [lyn-rails] production: 8 of 8 files from lynr build
+# [lyn-ruby] production: 8 of 8 files from lynr build
 ```
 
 It prints every compile error and exits with 1, so a broken file fails the deploy; `bootstrap.rb` doesn't run, so the
@@ -377,7 +377,7 @@ lynr queue:work
 ```
 
 ```text
-Lyn Rails queue worker started (Ctrl+C to stop)...
+Lyn Ruby queue worker started (Ctrl+C to stop)...
 ```
 
 - `--once` runs every job that is ready, prints how many ran, and exits.
@@ -438,7 +438,7 @@ lynr version
 ```
 
 ```text
-lyn-rails 0.8.1 (Ruby 4.0.7)
+lyn-ruby 0.9.0 (Ruby 4.0.7)
 ```
 
 `lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary
@@ -449,7 +449,7 @@ and exits with status 1.
 Add a fast static check step with native GitHub annotations:
 
 ```yaml
-- name: Check Lyn Rails templates
+- name: Check Lyn Ruby templates
   run: bundle exec lynr check . --format=github
 ```
 
@@ -516,7 +516,7 @@ Scripts can rely on these, for example `lynr check || exit 1`.
 ## Next Steps
 
 - [Getting Started](getting-started.md): create and run your first app.
-- [How Lyn Rails Works](concepts.md): what the generated Ruby and JavaScript are for.
+- [How Lyn Ruby Works](concepts.md): what the generated Ruby and JavaScript are for.
 - [Lyn Studio, LSP & Testing](studio-lsp-testing.md): the developer dashboard, editor support and `AppTester`.
 - [Queue & Schedule](queue-and-schedule.md): defining jobs and scheduled tasks.
 - [Microservices](microservices.md): `--split` roles and signed service calls.

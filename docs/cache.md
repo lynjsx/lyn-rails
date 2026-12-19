@@ -24,7 +24,7 @@ A few words you will see on this page (the [concepts](concepts.md) page has more
 
 ```ruby
 # script/try_cache.rb
-require "lyn_rails"
+require "lyn_ruby"
 
 # put + get
 Lyn::Cache.put("stats:home", { users: 420 }, ttl: 300)   # keep for 5 minutes
@@ -139,7 +139,7 @@ comes back the way JSON would give it back:
 
 ```ruby
 # script/try_file_cache.rb
-require "lyn_rails"
+require "lyn_ruby"
 
 Lyn::Cache.use(Lyn::Cache::FileStore.new(File.expand_path("../tmp/lyn-cache", __dir__)))
 
@@ -316,7 +316,7 @@ See it work (25 seeded posts):
 
 ```ruby
 # script/try_cache_invalidation.rb
-require "lyn_rails"
+require "lyn_ruby"
 require_relative "../bootstrap"
 
 def newest_titles = Post.cached_page(1).first(3).map { |post| post["title"] }

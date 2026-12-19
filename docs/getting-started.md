@@ -1,6 +1,6 @@
 # Getting Started, Config & `.env`
 
-Lyn Rails lets you write web pages as Ruby methods that return HTML. The HTML goes straight into your Ruby code,
+Lyn Ruby lets you write web pages as Ruby methods that return HTML. The HTML goes straight into your Ruby code,
 in `.lynr` files:
 
 ```ruby
@@ -15,7 +15,7 @@ Lyn compiles these files with Ruby's built-in **Prism** parser (part of Ruby 3.3
 
 This guide takes you from an empty folder to a small app with a static page, an interactive page, a page that
 calls Ruby on the server, and a page with a URL parameter. It takes about 20 minutes. If you want to understand
-how things work under the hood first, read [How Lyn Rails Works](concepts.md).
+how things work under the hood first, read [How Lyn Ruby Works](concepts.md).
 
 ## Requirements
 
@@ -30,20 +30,23 @@ You do not need Node.js, npm, a JavaScript bundler or a database to follow this 
 Install the gem directly:
 
 ```bash
-gem install lyn-rails
+gem install lyn-ruby
 lynr version
-# lyn-rails 0.8.1 (Ruby 3.4.3)
+# lyn-ruby 0.9.0 (Ruby 3.4.3)
 ```
 
 Or add it to your `Gemfile` and run `bundle install`:
 
 ```ruby
-gem "lyn-rails", "~> 0.2"
+gem "lyn-ruby", "~> 0.9"
 ```
+
+> **Coming from `lyn-rails`?** That was this gem's name up to 0.8. Change it to `lyn-ruby` in your `Gemfile`.
+> `require "lyn_rails"` still works, and so do your `.lynr` files, the `lynr` command and the `Lyn::Rails` module.
 
 With Bundler, put `bundle exec` in front of every command (`bundle exec lynr version`).
 
-`lynr version` prints the Lyn Rails version and the Ruby version it runs on. If you see `command not found: lynr`,
+`lynr version` prints the Lyn Ruby version and the Ruby version it runs on. If you see `command not found: lynr`,
 see [Common mistakes](#common-mistakes) below.
 
 ## Scaffold & Run a Standalone App
@@ -55,7 +58,7 @@ lynr new my_app
 ```
 
 ```text
-Created lyn-rails app in /home/you/my_app
+Created lyn-ruby app in /home/you/my_app
 Run: lynr serve my_app
 ```
 
@@ -81,8 +84,8 @@ lynr serve --port 8080
 ```
 
 ```text
-[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
-[lyn-rails] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
+[lyn-ruby] Listening on http://127.0.0.1:8080 (hot reload: on)
+[lyn-ruby] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
 ```
 
 Open:
@@ -171,7 +174,7 @@ without reloading the page.
   redrawn and nothing is sent to the server.
 
 Because this component has state and an event handler, it is an **island**: an interactive area in an otherwise
-static page. Read [How Lyn Rails Works](concepts.md) to see exactly what the server sends.
+static page. Read [How Lyn Ruby Works](concepts.md) to see exactly what the server sends.
 
 ## Call Ruby on the server
 
@@ -241,7 +244,7 @@ Open `/users/7`: the heading says "User number 7" and the tab title is "User #7"
 - The value of `id` is always a **string** (`"7"`). Convert it with `id.to_i` before looking up a record.
 - Without a `route` line, required keyword arguments are added to the file-based URL instead. For example
   `ui/pages/users/profile.lynr` with `def Profile(id:)` answers `/users/profile/:id`.
-- File names with square brackets, such as `users/[id].lynr`, do **not** create a route in Lyn Rails. Use one of
+- File names with square brackets, such as `users/[id].lynr`, do **not** create a route in Lyn Ruby. Use one of
   the two ways above.
 
 ## A custom 404 page
@@ -478,7 +481,7 @@ server instead of shipping a `.env` file.
 
 ## Next steps
 
-- [How Lyn Rails Works](concepts.md): what runs on the server, what runs in the browser, and a glossary.
+- [How Lyn Ruby Works](concepts.md): what runs on the server, what runs in the browser, and a glossary.
 - [Common Snippets & Cookbook](snippets.md): a todo list, a search box, a signup form with validation, pagination,
   a settings page and more.
 - [Components, State & `call()`](components.md): props, state, event handlers, forms.

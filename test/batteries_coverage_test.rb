@@ -7,7 +7,7 @@ require "json"
 require "socket"
 require "openssl"
 require "base64"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class BatteriesCoverageTest < Minitest::Test
   def setup

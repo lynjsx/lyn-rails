@@ -1,6 +1,6 @@
 # Ruby on Rails Integration
 
-`lyn-rails` integrates automatically with **Ruby on Rails 7.1 / 7.2 / 8.0+** via `Lyn::Rails::Railtie` — no
+`lyn-ruby` integrates automatically with **Ruby on Rails 7.1 / 7.2 / 8.0+** via `Lyn::Rails::Railtie` — no
 Webpacker, jsbundling-rails, Node.js, or manual route wiring required.
 
 This guide is for you if you already have a Rails app and want to add interactive pieces to it (a counter, a live
@@ -28,7 +28,7 @@ For more background, see [concepts](concepts.md).
 
 ```ruby
 # Gemfile
-gem "lyn-rails"
+gem "lyn-ruby"
 ```
 
 Run `bundle install` and restart the server. When Rails boots, `Lyn::Rails::Railtie` automatically:
