@@ -1,6 +1,6 @@
 module Taskboard::Ui::Pages
   def About
-    Page.title("About — lyn-rails")
+    Page.title("About — lyn-ruby")
     return (
       <section class="card">
         <h1>Zero-JS Static Page</h1>

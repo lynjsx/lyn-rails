@@ -4,7 +4,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "json"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class AdminAndPermissionsCoverageTest < Minitest::Test
   UserObj = Struct.new(:id, :name, :email, :role, :permissions, keyword_init: true)

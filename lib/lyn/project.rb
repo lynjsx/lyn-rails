@@ -22,7 +22,7 @@ module Lyn
   # Manages a Lyn project: discovers .lynr files, compiles and caches them into .lyn-cache,
   # builds file-based Page & JSON endpoint routes, registers server RPCs, and renders components/pages.
   class Project
-    DEFAULT_TITLE = "Lyn Rails"
+    DEFAULT_TITLE = "Lyn Ruby"
 
     PageRoute = Struct.new(:pattern, :regex, :param_names, :file, :mod, :comp_def, :layouts, keyword_init: true)
     EndpointRoute = Struct.new(:pattern, :regex, :param_names, :methods, :file, :mod, :fn_def, keyword_init: true)

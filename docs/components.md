@@ -1,12 +1,12 @@
 # Components, State, `call()` & Server Functions
 
-This guide teaches you how to build user interfaces with Lyn Rails components. It starts with a component that only
+This guide teaches you how to build user interfaces with Lyn Ruby components. It starts with a component that only
 shows text and grows, step by step, into a todo list, a search box, tabs, a modal dialog, a form that saves to the
 server, a paginated table and a drag-and-drop board.
 
 You need to know basic Ruby (methods, hashes, arrays, blocks) and basic HTML. You do not need to know JSX, React or
 JavaScript. If you have not created an app yet, start with [Getting Started](getting-started.md). For the big picture
-(what runs on the server, what runs in the browser) read [How Lyn Rails Works](concepts.md).
+(what runs on the server, what runs in the browser) read [How Lyn Ruby Works](concepts.md).
 
 Every example on this page is a complete `.lynr` file. Its first line is a comment with the path where it lives, for
 example `# ui/pages/todos.lynr`. Put the file there, run `lynr serve`, and open the matching URL (a file in

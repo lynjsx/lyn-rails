@@ -5,7 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "open3"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # Conditions in a component's body (docs/components.md, "Conditions: `if`"): values, returned markup and Page.* chosen
 # by if/unless/case follow the state in the browser, the server decides the conditions that read no state, and what
@@ -204,9 +204,9 @@ class ReactiveIfTest < Minitest::Test
 
   def test_a_title_without_an_else_goes_back_to_the_title_before
     page("index", "def Index\n  n = state(1)\n  Page.title(\"One\") if n == 1\n  return <main>#{INC}</main>\nend\n")
-    assert_equal ["One", "Lyn Rails"], run_page("/", %w[inc], watch: [], title: true)["title"]
+    assert_equal ["One", "Lyn Ruby"], run_page("/", %w[inc], watch: [], title: true)["title"]
     page("index", "def Index\n  n = state(0)\n  Page.title(\"One\") if n == 1\n  return <main>#{INC}</main>\nend\n")
-    assert_equal ["Lyn Rails", "One", "Lyn Rails"], run_page("/", %w[inc inc], watch: [], title: true)["title"]
+    assert_equal ["Lyn Ruby", "One", "Lyn Ruby"], run_page("/", %w[inc inc], watch: [], title: true)["title"]
   end
 
   def test_page_title_after_an_early_return
@@ -695,7 +695,7 @@ class ReactiveIfTest < Minitest::Test
         return <div><Panel admin={Auth.user.is_a?(Hash)} secret={"s3cr3t-" + "v4lue"} /></div>
       end
     LYNR
-    assert_equal ["Lyn Rails", "Lyn Rails"], run_page("/", %w[b], watch: [], title: true)["title"]
+    assert_equal ["Lyn Ruby", "Lyn Ruby"], run_page("/", %w[b], watch: [], title: true)["title"]
     refute_includes @body, "s3cr3t-v4lue"
     assert_equal ["s3cr3t-v4lue 0", "s3cr3t-v4lue 1"], run_page("/", %w[b], watch: [], title: true, user: { "id" => 1 })["title"]
   end

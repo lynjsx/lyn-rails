@@ -1,4 +1,4 @@
-// Minifies the browser runtime into runtime/dist for lyn-rails (prebuilt in the gem; Node is dev-only).
+// Minifies the browser runtime into runtime/dist for lyn-ruby (prebuilt in the gem; Node is dev-only).
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -11,7 +11,7 @@ const FILES = ['lyn', 'nav', 'hmr', 'blocks', 'components', 'context', 'live', '
 const SERVED = new Set(['lyn', 'nav', 'hmr']);
 const OPTIONS = { ecma: 2020, compress: { passes: 2 }, mangle: true, format: { comments: false } };
 
-const banner = (name) => `/*! lyn-rails runtime${name === 'lyn' ? '' : ': ' + name} | MIT | (source: runtime/${name}.js) */\n`;
+const banner = (name) => `/*! lyn-ruby runtime${name === 'lyn' ? '' : ': ' + name} | MIT | (source: runtime/${name}.js) */\n`;
 
 async function min(code, what) {
   try {

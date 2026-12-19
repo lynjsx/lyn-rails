@@ -132,7 +132,7 @@ How it works:
 
 ```ruby
 # script/try_uploaded_file.rb
-require "lyn_rails"
+require "lyn_ruby"
 
 png_bytes = "\x89PNG\r\n\x1A\n".b + ("\x00".b * 64)
 file = Lyn::Http::UploadedFile.new(
@@ -219,7 +219,7 @@ Lyn::Storage.register(:local, Lyn::Storage::LocalDisk.new(
 
 ```ruby
 # script/try_storage.rb
-require "lyn_rails"
+require "lyn_ruby"
 require_relative "../bootstrap"
 
 disk = Lyn::Storage.disk(:local)
@@ -628,7 +628,7 @@ end
 ```ruby
 # test/avatar_test.rb
 require "minitest/autorun"
-require "lyn_rails"
+require "lyn_ruby"
 
 class AvatarTest < Minitest::Test
   APP_DIR = File.expand_path("..", __dir__)

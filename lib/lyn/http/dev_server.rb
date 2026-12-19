@@ -54,12 +54,12 @@ module Lyn
         @server = TCPServer.new(@host, @port)
         @port = @server.addr[1]
         @running = true
-        puts "[lyn-rails] Listening on http://#{@host}:#{@port} (hot reload: #{@app.project.config.hot_reload ? 'on' : 'off'})"
+        puts "[lyn-ruby] Listening on http://#{@host}:#{@port} (hot reload: #{@app.project.config.hot_reload ? 'on' : 'off'})"
         if @app.project.config.studio_enabled?
-          puts "[lyn-rails] Lyn Studio UI: http://#{@host}:#{@port}#{@app.project.config.studio_path}"
+          puts "[lyn-ruby] Lyn Studio UI: http://#{@host}:#{@port}#{@app.project.config.studio_path}"
         end
         if @app.respond_to?(:admin_enabled?) && @app.admin_enabled?
-          puts "[lyn-rails] Lyn Admin UI:  http://#{@host}:#{@port}#{@app.admin_prefix}"
+          puts "[lyn-ruby] Lyn Admin UI:  http://#{@host}:#{@port}#{@app.admin_prefix}"
         end
         $stdout.flush
 
@@ -76,7 +76,7 @@ module Lyn
           rescue Errno::EMFILE, Errno::ENFILE, Errno::ENOBUFS, Errno::ENOMEM, Errno::ECONNABORTED, ThreadError => e
             # Out of file descriptors or threads, or a client that left while waiting: ending the server here let
             # anyone stop it by opening connections. Those being served end, and then there is room again.
-            warn "[lyn-rails] dev server: #{e.class}: waiting for connections to close"
+            warn "[lyn-ruby] dev server: #{e.class}: waiting for connections to close"
             sleep 0.1
           end
         end
@@ -332,7 +332,7 @@ module Lyn
       rescue StandardError, SystemStackError, NoMemoryError, ScriptError, SecurityError, SignalException, SystemExit => e
         # (not only StandardError: a SystemStackError ended the thread, and the client got no answer)
         frames = Lyn::SourceMap.app_frames(Lyn::SourceMap.remap!(e)).map { |f| "    #{f}" }
-        warn(["[lyn-rails] dev server: #{e.class}: #{Lyn::Config.log_message(e.message)}", *frames].join("\n"))
+        warn(["[lyn-ruby] dev server: #{e.class}: #{Lyn::Config.log_message(e.message)}", *frames].join("\n"))
         write_error(sock, 500, "Internal Server Error")
       ensure
         # Rack: a body is closed when the response is over, also when the client left before it was sent

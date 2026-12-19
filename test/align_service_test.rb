@@ -6,7 +6,7 @@ require "fileutils"
 require "json"
 require "net/http"
 require "open3"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
 
 # `service "name"` above a server function: where the call runs, who may make it, and `lynr serve --split`.

@@ -6,9 +6,9 @@ require "fileutils"
 require "json"
 require "open3"
 require "timeout"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
-# SPA navigation on pages Lyn Rails renders: the body in <lyn-slot data-pe-slot="">, each layout's children in a slot
+# SPA navigation on pages Lyn Ruby renders: the body in <lyn-slot data-pe-slot="">, each layout's children in a slot
 # of their own, <meta name="lyn-layouts"> and <meta name="lyn-version">, and nav.js swapping pages in place with them
 # (test/js/runtime_hardening.js).
 class SpaNavigationTest < Minitest::Test

@@ -22,7 +22,7 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | `lynr queue:work [target] [--once]` | Run background jobs: all due ones then exit (`--once`), or loop. See [queue and schedule](queue-and-schedule.md#running-the-worker) |
 | `lynr schedule:run [target]` | Run the scheduled tasks due this minute (call it from cron every minute) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print the `lyn-rails` and Ruby versions, e.g. `lyn-rails 0.8.1 (Ruby 4.0.7)` |
+| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.9.0 (Ruby 4.0.7)` |
 
 `lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `bootstrap.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.
@@ -35,7 +35,7 @@ Automatically enabled in `lynr serve` and Rails development mode (`Rails.env.dev
 requests from this machine: a loopback client, a loopback `Host` (add others with `config.studio_hosts`), and for
 POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Studio layout across dark and light themes:
 
-- **Overview**: Ruby version, `lyn-rails` version, static vs interactive component counts, pages/endpoints/RPCs, and redacted runtime environment variables.
+- **Overview**: Ruby version, `lyn-ruby` version, static vs interactive component counts, pages/endpoints/RPCs, and redacted runtime environment variables.
 - **Routes & RPC Playground**: browse all `.lynr` pages and endpoints, select any Ruby server function, pass JSON arguments, and invoke live RPCs with timing & formatted output.
 - **Live Hub**: inspect authorized `Lyn::Live` channels, monotonic cursor, recent event log, and broadcast test notifications.
 - **Jobs & Queue**: queued, running, completed and failed jobs with their percent and errors.
@@ -106,7 +106,7 @@ end
   default):
 
   ```text
-  [lyn-rails] GET /api/orders/999: NoMethodError: undefined method '[]' for nil
+  [lyn-ruby] GET /api/orders/999: NoMethodError: undefined method '[]' for nil
       /app/ui/api/order_lookup.lynr:5:in 'Lyn::Compiled::M_OrderLookup_b0e86fe7596e.show_order'
   ```
 
@@ -185,7 +185,7 @@ gems. This example runs against the `examples/taskboard` app in this repository:
 ```ruby
 # test/taskboard_test.rb (run from the repository root: ruby -Ilib test/taskboard_test.rb)
 require "minitest/autorun"
-require "lyn_rails"
+require "lyn_ruby"
 
 class TaskBoardTest < Minitest::Test
   def test_pages_rpc_and_upload

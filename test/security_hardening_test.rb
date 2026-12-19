@@ -7,7 +7,7 @@ require "json"
 require "socket"
 require "open3"
 require "stringio"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # Regression tests for feedback/feedback1.md (security hardening audit). Each test names its finding.
 class SecurityHardeningTest < Minitest::Test

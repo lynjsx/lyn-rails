@@ -1,6 +1,6 @@
 'use strict';
 
-// Code that fails, and tag names that would run data as code, on pages Lyn Rails rendered.
+// Code that fails, and tag names that would run data as code, on pages Lyn Ruby rendered.
 //   node broken_code.js <scenario> <pages.json> <runtime/dist> [eval | element]
 // pages.json: "/app" and "/app/three" (inside the layout ui/pages/app/layout.lynr, which has a Keeper island; the
 // second page has three islands, Alpha, Beta and Gamma, each a counter button), "/app/three-v2" (that page after an

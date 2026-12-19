@@ -5,7 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "stringio"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class AdminPanelTest < Minitest::Test
   TASKBOARD_DIR = File.expand_path("../examples/taskboard", __dir__)

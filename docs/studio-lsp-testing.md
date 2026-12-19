@@ -27,7 +27,7 @@ The command reference and how errors and backtraces work are in [CLI, LSP and te
 ## Hot Module Replacement (HMR)
 
 `lynr serve` (and Rails in development mode when `config.hot_reload = true`) enables **automatic, state-preserving
-HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn Rails.
+HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn Ruby.
 
 ### How it works
 
@@ -70,21 +70,21 @@ HMR is strictly a local development feature:
 ## Unified Lyn Studio (`/_lyn/studio`)
 
 Auto-enabled during development, **Lyn Studio** uses the exact same dark/light Developer Management UI across Lyn
-PHP, Lyn Rails, Lyn Go, and Lyn Perl. Open it at `http://127.0.0.1:8080/_lyn/studio` while `lynr serve` runs.
+PHP, Lyn Ruby, Lyn Go, and Lyn Perl. Open it at `http://127.0.0.1:8080/_lyn/studio` while `lynr serve` runs.
 
 It is on whenever hot reload is on: in `lynr serve` (unless you pass `--no-hot`) and in a Rails app in
 development. In Rails you can force it with `Lyn.config.studio = true` or `false`. `lynr serve` prints its address
 when it starts:
 
 ```text
-[lyn-rails] Listening on http://127.0.0.1:8080 (hot reload: on)
-[lyn-rails] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
-[lyn-rails] Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin
+[lyn-ruby] Listening on http://127.0.0.1:8080 (hot reload: on)
+[lyn-ruby] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
+[lyn-ruby] Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin
 ```
 
 ### What each tab shows
 
-- **Overview**: Ruby and `lyn-rails` versions, file, component (static vs interactive), page, endpoint, server
+- **Overview**: Ruby and `lyn-ruby` versions, file, component (static vs interactive), page, endpoint, server
   function and live channel counts, and an **Environment** list. The list shows variables starting with `LYN_`,
   `RAILS_`, `RACK_`, `RUBY`, `PORT`, `HOST` and `APP_ENV`; any whose name contains `SECRET`, `TOKEN`, `PASSWORD`,
   `PASSWD`, `KEY`, `CREDENTIAL`, `AUTH`, `PRIVATE`, `DSN` or `DATABASE_URL` is shown as
@@ -234,7 +234,7 @@ changes `</section>` to `</div>` by mistake:
 ```text
 -> initialize
 <- {"capabilities":{"textDocumentSync":1,"documentSymbolProvider":true,"hoverProvider":true,
-    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.8.1"}}
+    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.9.0"}}
 -> textDocument/didOpen
 <- publishDiagnostics: []                                   (no errors)
 -> textDocument/documentSymbol
@@ -262,7 +262,7 @@ This file tests the chat, dashboard and sign-up examples from [live.md](live.md)
 # test/app_test.rb
 require "minitest/autorun"
 require "tmpdir"
-require "lyn_rails"
+require "lyn_ruby"
 
 # Use an empty job folder, so jobs left over from development don't run in tests.
 # (Set it before the first AppTester loads bootstrap.rb.)
@@ -447,7 +447,7 @@ layout or CSS, and selectors are tags, `#ids`, `.classes`, `[attributes]` and de
 # test/upload_and_studio_test.rb
 require "minitest/autorun"
 require "tmpdir"
-require "lyn_rails"
+require "lyn_ruby"
 
 ENV["LYN_QUEUE_DIR"] ||= Dir.mktmpdir("queue-test") # an empty queue, not the development one
 

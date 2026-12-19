@@ -1,4 +1,4 @@
-# Common Snippets & Cookbook (Lyn Rails)
+# Common Snippets & Cookbook (Lyn Ruby)
 
 Copy-pasteable patterns for everyday tasks in `.lynr` files.
 
@@ -925,7 +925,7 @@ The layers are `base: 0`, `dropdown: 1000`, `sticky: 1100`, `overlay: 1200`, `mo
 
 ## Next Steps
 
-- [How Lyn Rails Works](concepts.md): the ideas behind these recipes, and a glossary.
+- [How Lyn Ruby Works](concepts.md): the ideas behind these recipes, and a glossary.
 - [Components, State & `call()`](components.md): props, local handlers, `call()` options, drag and drop.
 - [JSON Endpoints & Validation](endpoints.md): `route`, `validate`, middleware.
 - [Database](database.md): replace the in-memory arrays with real tables.

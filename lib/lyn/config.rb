@@ -52,7 +52,7 @@ module Lyn
       @security_headers = DEFAULT_SECURITY_HEADERS.dup
       @error_logger = lambda do |err, req|
         frames = Lyn::SourceMap.app_frames(err).map { |f| "    #{f}" }
-        warn(["[lyn-rails] #{Config.log_safe(req&.method)} #{Config.log_safe(req&.path)}: #{err.class}: " \
+        warn(["[lyn-ruby] #{Config.log_safe(req&.method)} #{Config.log_safe(req&.path)}: #{err.class}: " \
               "#{Config.log_message(err.message)}", *frames].join("\n"))
       end
       @service_secret = nil

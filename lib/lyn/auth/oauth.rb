@@ -122,7 +122,7 @@ module Lyn
           access = tokens["access_token"].to_s
           raise Error, "The token exchange failed (HTTP #{status})" if status.to_i >= 400 || access.empty?
 
-          auth = { "authorization" => "Bearer #{access}", "accept" => "application/json", "user-agent" => "lyn-rails" }
+          auth = { "authorization" => "Bearer #{access}", "accept" => "application/json", "user-agent" => "lyn-ruby" }
           status, body = http.call("GET", conf[:user_url], auth, nil)
           raise Error, "Fetching the user failed (HTTP #{status})" if status.to_i >= 400
           raw = parse_json(body)

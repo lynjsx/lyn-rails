@@ -140,7 +140,7 @@ end
 ```ruby
 Lyn::Mail.deliver(
   to:      "ada@example.com",
-  subject: "Welcome to Lyn Rails!",
+  subject: "Welcome to Lyn Ruby!",
   html:    "<h1>Welcome, Ada!</h1><p>Your account is ready.</p>"
 )
 ```
@@ -223,7 +223,7 @@ What `ReceiptEmail(name: "Ada <b>", total: "$12.00").to_s` returns (note the esc
 
 ```ruby
 # scripts/send_receipt.rb — run with: ruby scripts/send_receipt.rb
-require "lyn_rails"
+require "lyn_ruby"
 
 project = Lyn::Project.from_config(File.expand_path("..", __dir__)) # also runs bootstrap.rb
 html = project.render_component("ReceiptEmail", name: "Ada", total: "$12.00").to_s

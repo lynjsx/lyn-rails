@@ -8,7 +8,7 @@ require "open3"
 require "socket"
 require "stringio"
 require "timeout"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
 
 # Regression tests for feedback/hardening-round2.md (H-36..H-53). Each test names the item it covers.
@@ -322,10 +322,10 @@ class HardeningRound2Test < Minitest::Test
 
   def test_h40_requests_cannot_forge_log_lines
     logger = Lyn::Config.new(root: @dir).error_logger
-    _, err = capture_io { logger.call(RuntimeError.new("bad\n[lyn-rails] GET /ok: fine\e[2J"), req("GET", "/a\e[31m\u009B")) }
+    _, err = capture_io { logger.call(RuntimeError.new("bad\n[lyn-ruby] GET /ok: fine\e[2J"), req("GET", "/a\e[31m\u009B")) }
     refute_includes err, "\e"
     refute_includes err, "\u009B"
-    refute_match(/^\[lyn-rails\] GET \/ok/, err)
+    refute_match(/^\[lyn-ruby\] GET \/ok/, err)
   end
 
   def test_h40_database_errors_do_not_hold_the_values
@@ -614,12 +614,12 @@ class HardeningRound2Test < Minitest::Test
     copy = File.join(@dir, "gem")
     FileUtils.mkdir_p(copy)
     %w[exe lib docs].each { |d| FileUtils.cp_r(File.join(root, d), copy) }
-    %w[lyn-rails.gemspec README.md LICENSE].each { |f| FileUtils.cp(File.join(root, f), copy) }
+    %w[lyn-ruby.gemspec README.md LICENSE].each { |f| FileUtils.cp(File.join(root, f), copy) }
     File.write(File.join(copy, "lib", ".env"), "SECRET=1")
     File.write(File.join(copy, "docs", "._admin.md"), "x")
-    code = 'puts Gem::Specification.load("lyn-rails.gemspec").files'
+    code = 'puts Gem::Specification.load("lyn-ruby.gemspec").files'
     files = Open3.capture2(Gem.ruby, "-e", code, chdir: copy).first.lines(chomp: true)
-    assert_includes files, "lib/lyn_rails.rb"
+    assert_includes files, "lib/lyn_ruby.rb"
     assert_empty files.select { |f| File.basename(f).start_with?(".") }
   end
 

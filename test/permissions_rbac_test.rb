@@ -5,7 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "open3"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class PermissionsRbacTest < Minitest::Test
   def setup

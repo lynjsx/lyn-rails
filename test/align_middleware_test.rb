@@ -4,7 +4,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "json"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # `middleware :name` above a page, layout, endpoint or server function, global names in lyn.json, and which functions
 # answer at /_lyn/rpc.

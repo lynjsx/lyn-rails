@@ -256,7 +256,7 @@ When a `form`, `action`, or `import` succeeds inside a group tab, read-only auto
 - Route placeholders (`:user_id`) are URL-encoded into the endpoint path.
 - `GET` / `DELETE` parameters bind as query-string parameters.
 - `POST` / `PUT` / `PATCH` parameters bind as a JSON request body.
-- `file` / `upload` parameters (or `type: Lyn::Admin::IMPORT`) automatically switch the endpoint request to `multipart/form-data`, and `lyn-rails` automatically coerces sibling boolean/integer/float multipart form fields based on parameter defaults (e.g. `dry_run = false` receives Ruby `false` instead of the string `"false"`).
+- `file` / `upload` parameters (or `type: Lyn::Admin::IMPORT`) automatically switch the endpoint request to `multipart/form-data`, and `lyn-ruby` automatically coerces sibling boolean/integer/float multipart form fields based on parameter defaults (e.g. `dry_run = false` receives Ruby `false` instead of the string `"false"`).
 - A `request` / `req` parameter is automatically injected server-side and hidden from the form UI.
 
 ### Automatic Input Type Inference
@@ -338,7 +338,7 @@ app.admin(
 
 ### Rails Mounting
 
-When running `lyn-rails` inside Ruby on Rails via `Lyn::Rails::Middleware`, any configured admin prefix (`/_lyn/admin` by default) is intercepted automatically by the middleware and routed directly to `lyn_app.admin_panel` alongside `/_lyn/rpc`, `/_lyn/live`, and `/_lyn/studio`.
+When running `lyn-ruby` inside Ruby on Rails via `Lyn::Rails::Middleware`, any configured admin prefix (`/_lyn/admin` by default) is intercepted automatically by the middleware and routed directly to `lyn_app.admin_panel` alongside `/_lyn/rpc`, `/_lyn/live`, and `/_lyn/studio`.
 
 Security guarantees enforced on every request:
 - Every `/_lyn/admin/api/*` call requires `X-Lyn-Admin: 1`, same-origin `Origin`/`Host`, and non-`cross-site` `Sec-Fetch-Site`.

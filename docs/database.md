@@ -1,6 +1,6 @@
 # Database, Query Builder, Models & Migrations
 
-`Lyn::Db` is the database layer that ships with lyn-rails. It gives you:
+`Lyn::Db` is the database layer that ships with lyn-ruby. It gives you:
 
 - a **SQLite driver** that needs no gems (libsqlite3 in process through Fiddle, or the `sqlite3` program),
 - a **query builder** that writes safe SQL for you (`Lyn::Db.table("posts").where(...).get`),
@@ -259,7 +259,7 @@ Save this as a script in your app and run it after the migrations (`ruby script/
 
 ```ruby
 # script/try_db.rb
-require "lyn_rails"
+require "lyn_ruby"
 require_relative "../bootstrap"
 
 posts = Lyn::Db.table("posts")
@@ -409,7 +409,7 @@ For anything else, write the SQL yourself, still with `?` placeholders.
 
 ```ruby
 # script/try_raw.rb
-require "lyn_rails"
+require "lyn_ruby"
 require_relative "../bootstrap"
 
 db = Lyn::Db.connection
@@ -570,7 +570,7 @@ Try it:
 
 ```ruby
 # script/try_model.rb
-require "lyn_rails"
+require "lyn_ruby"
 require_relative "../bootstrap"
 
 post = Post.publish!(title: "  Models are handy  ", body: "Less typing", author: "ada")
@@ -651,7 +651,7 @@ First, some rows to page through:
 
 ```ruby
 # db/seed.rb
-require "lyn_rails"
+require "lyn_ruby"
 require_relative "../bootstrap"
 
 authors = ["ada", "grace", "linus"]

@@ -2,7 +2,7 @@
 
 require "minitest/autorun"
 require "open3"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class CompilerCoverageTest < Minitest::Test
   def assert_valid_js(code)

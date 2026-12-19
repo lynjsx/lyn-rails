@@ -2,7 +2,7 @@
 
 require "minitest/autorun"
 require "tmpdir"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # Auth.login keeps a reference to a row of the users table only for a user that is that row. Anyone else with the same
 # id (a provider's profile, another system's user) stays who they are.

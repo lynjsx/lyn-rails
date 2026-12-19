@@ -1,5 +1,5 @@
 /*
- * Ruby-in-the-browser stdlib for lyn-rails (.lynr).
+ * Ruby-in-the-browser stdlib for lyn-ruby (.lynr).
  * Parsed by runtime/build.mjs into runtime/dist/rb.json so pages ship ONLY the Ruby helpers they actually use.
  *
  * Blocks: a helper calls a block with what Ruby yields to it. An array element is one value (fn(v)), a hash pair one

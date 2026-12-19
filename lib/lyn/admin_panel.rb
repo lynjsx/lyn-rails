@@ -785,7 +785,7 @@ module Lyn
         "ok" => true,
         "title" => @title,
         "prefix" => @prefix,
-        "framework" => "lyn-rails",
+        "framework" => "lyn-ruby",
         "rubyVersion" => RUBY_VERSION,
         "rpcPath" => @rpc_path,
         "studioUrl" => studio_href,
@@ -2997,7 +2997,7 @@ app.admin(
 # Option 4: Environment-only admin login (no DB users table needed)
 # In .env:
 #   LYN_ADMIN_EMAIL=ops@acme.com
-#   LYN_ADMIN_PASSWORD_HASH='pbkdf2$100000$...' # ruby -rlyn_rails -e 'puts Lyn::Auth.hash_password("secret")'
+#   LYN_ADMIN_PASSWORD_HASH='pbkdf2$100000$...' # ruby -rlyn_ruby -e 'puts Lyn::Auth.hash_password("secret")'
 app.admin(title: "Ops Console")`)}
         </div>
       </div>

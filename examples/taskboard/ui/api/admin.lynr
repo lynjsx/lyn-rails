@@ -72,6 +72,6 @@ module Taskboard::Ui::Api
   route "/api/admin/health", method: "GET"
   admin group: "Operations", title: "System Health", type: Lyn::Admin::DETAIL, order: 2
   def admin_system_health
-    { "ok" => true, "framework" => "lyn-rails", "ruby" => RUBY_VERSION, "tasks" => TaskBoardStore.all.length }
+    { "ok" => true, "framework" => "lyn-ruby", "ruby" => RUBY_VERSION, "tasks" => TaskBoardStore.all.length }
   end
 end

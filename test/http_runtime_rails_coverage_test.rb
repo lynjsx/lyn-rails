@@ -5,7 +5,7 @@ require "tmpdir"
 require "fileutils"
 require "json"
 require "stringio"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 class HttpRuntimeRailsCoverageTest < Minitest::Test
   def setup
@@ -346,7 +346,7 @@ class HttpRuntimeRailsCoverageTest < Minitest::Test
 
         # Run initializers WITHOUT lyn.json (hits default Rails paths branch)
         Lyn::Rails::Railtie.initializers.each do |name, blk|
-          name == "lyn_rails.configure" ? blk.call(fake_rails_app) : blk.call
+          name == "lyn_ruby.configure" ? blk.call(fake_rails_app) : blk.call
         end
         assert_includes used_mw, Lyn::Rails::Middleware
         assert_equal %w[app/views/lyn app/components], Lyn.config.sources
@@ -355,7 +355,7 @@ class HttpRuntimeRailsCoverageTest < Minitest::Test
         File.write(File.join(dir, "lyn.json"), JSON.generate(
           "sources" => ["custom_ui"], "pages" => "custom_ui/pages", "cache" => ".cache", "navigation" => "ssr"
         ))
-        cfg_init = Lyn::Rails::Railtie.initializers.find { |n, _| n == "lyn_rails.configure" }.last
+        cfg_init = Lyn::Rails::Railtie.initializers.find { |n, _| n == "lyn_ruby.configure" }.last
         cfg_init.call(fake_rails_app)
         assert_equal ["custom_ui"], Lyn.config.sources
         assert_equal "ssr", Lyn.config.navigation

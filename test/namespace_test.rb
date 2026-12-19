@@ -3,7 +3,7 @@
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
-require_relative "../lib/lyn_rails"
+require_relative "../lib/lyn_ruby"
 
 # `module Shop::Ui::Pages ... end` around a whole .lynr file is the file's namespace.
 class NamespaceTest < Minitest::Test

@@ -1,5 +1,5 @@
 {
-  "name": "lyn-rails-runtime",
+  "name": "lyn-ruby-runtime",
   "private": true,
   "type": "module",
   "scripts": {

@@ -1,7 +1,7 @@
 module Taskboard::Ui::Api
   route "/api/health", method: "GET"
   def health
-    { "ok" => true, "framework" => "lyn-rails", "ruby" => RUBY_VERSION }
+    { "ok" => true, "framework" => "lyn-ruby", "ruby" => RUBY_VERSION }
   end
 
   route "/api/upload", method: "POST"
