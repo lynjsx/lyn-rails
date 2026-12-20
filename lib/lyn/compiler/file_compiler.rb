@@ -12,19 +12,21 @@ module Lyn
       CompiledFile = Struct.new(
         :file, :module_name, :ruby_code, :js_code, :component_js,
         :components, :functions, :used_modules, :used_rb, :fingerprint, :line_map,
-        :used_components, :browser_components,
+        :used_components, :browser_components, :debug_parts,
         keyword_init: true
       )
 
-      def self.compile_source(source, file: "<eval>", module_name: nil)
-        new(source, file: file, module_name: module_name).compile
+      def self.compile_source(source, file: "<eval>", module_name: nil, debug: false)
+        new(source, file: file, module_name: module_name, debug: debug).compile
       end
 
-      def self.compile_file(path, module_name: nil)
-        compile_source(File.read(path, encoding: "UTF-8"), file: path, module_name: module_name)
+      def self.compile_file(path, module_name: nil, debug: false)
+        compile_source(File.read(path, encoding: "UTF-8"), file: path, module_name: module_name, debug: debug)
       end
 
-      def initialize(source, file: "<eval>", module_name: nil)
+      # debug: the dev server's, with source maps for the browser code (CompiledFile#debug_parts)
+      def initialize(source, file: "<eval>", module_name: nil, debug: false)
+        @debug = debug
         @source = source.to_s
         @file = file
         @fingerprint = Digest::SHA256.hexdigest(@source)[0, 12]
@@ -52,7 +54,8 @@ module Lyn
           fingerprint: @fingerprint,
           line_map: rb_res.line_map,
           used_components: js_res.used_components,
-          browser_components: js_res.browser_components
+          browser_components: js_res.browser_components,
+          debug_parts: js_res.debug_parts
         )
         # (tags of other files' components are checked when the project is put together)
         error = BrowserComponents.new([compiled], partial: true).errors.first
@@ -72,7 +75,7 @@ module Lyn
         loop do
           analysis.jsx_nodes = markup.dup # (the emitters add nodes of their own)
           rb_res = RubyEmitter.new(analysis, module_const: @module_name).emit
-          js_res = JsEmitter.new(analysis, rb_res.island_plans).emit
+          js_res = JsEmitter.new(analysis, rb_res.island_plans, debug: @debug).emit
           found = flows.map { |f| [f.found[:markup].keys.map(&:object_id).sort, f.found[:title], f.found[:plain], f.used_atoms.map(&:id), f.snapshots.values] }
           return [rb_res, js_res] if found == seen || (seen.nil? && found.all? { |f| f.none? { |x| x.is_a?(Array) ? x.any? : x } })
           seen = found

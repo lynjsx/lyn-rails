@@ -35,6 +35,7 @@ including in CI.
 | --- | --- |
 | `lynr new <dir>` | Scaffold a ready-to-run `.lynr` app (`lyn.json`, `ui/pages/`, `public/`) |
 | `lynr serve [dir] [--port 8080] [--host 127.0.0.1] [--no-hot]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
+| `lynr serve [dir] --reuse` | The same, but exits with 0 when this project's dev server already runs on the port ([Debug in VS Code](#debug-in-vs-code)) |
 | `lynr build [dir]` | Compile every file for a production start |
 | `lynr serve [dir] --prod` | Production: from the build, no hot reload, Studio or error details |
 | `lynr serve [dir] --split [--replicas=N] [--split-port=N]` | Start the app and a process for each `service "name"` ([microservices](microservices.md)) |
@@ -179,6 +180,145 @@ RPC requires a valid X-Lyn-Service-Sig (LYN_SERVICE_SECRET)
 ```
 
 `lynr serve` keeps running until you press `Ctrl+C`.
+
+### Debug in VS Code
+
+`lynr new` writes a `.vscode/` folder. Click left of a line number in a `.lynr` file to set a breakpoint, open
+**Run and Debug**, and start one of these:
+
+- **Lyn: browser only**: runs `lynr serve --reuse` in a terminal, on port 8080, and opens the page in a Chrome that
+  VS Code debugs. Breakpoints stop in event handlers, and in Ruby helpers that the browser runs to update markup. A dev server of this project
+  that already runs on the port is used as it is.
+- **Lyn: server only**: runs the dev server on port 8090 under Ruby's debugger. Breakpoints stop in server functions,
+  endpoints and the component body. Open `http://127.0.0.1:8090` yourself. This needs the
+  [VS Code rdbg Ruby Debugger](https://marketplace.visualstudio.com/items?itemName=KoichiSasada.vscode-rdbg)
+  extension and the `debug` gem, which comes with Ruby.
+- **Lyn: full stack (server + browser)**: both of these, on port 8090.
+
+With DevTools open in that Chrome, both VS Code and DevTools stop at a breakpoint; continue in either one.
+
+`--reuse` is for the first option. When this project's dev server already has the port, `lynr serve --reuse` says so
+and exits with 0. Any other program there is an error, with or without `--reuse`.
+
+The browser's source maps are only in development. They name the `.lynr` file by its path and don't hold its text, so
+no server code reaches the page.
+
+For a project that has no `.vscode` yet, add these three files. If you run Lyn through Bundler, change the commands to
+`bundle exec lynr`.
+
+`.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "webRoot": "${workspaceFolder}",
+      "skipFiles": [
+        "**/_lyn/**"
+      ],
+      "url": "http://127.0.0.1:8080",
+      "preLaunchTask": "lynr serve"
+    },
+    {
+      "name": "Lyn: server only",
+      "type": "rdbg",
+      "request": "launch",
+      "cwd": "${workspaceFolder}",
+      "command": "lynr",
+      "script": "serve",
+      "args": [
+        "--port",
+        "8090"
+      ],
+      "waitLaunchTime": 20000
+    },
+    {
+      "name": "Lyn: browser at 8090",
+      "type": "chrome",
+      "request": "launch",
+      "webRoot": "${workspaceFolder}",
+      "skipFiles": [
+        "**/_lyn/**"
+      ],
+      "url": "http://127.0.0.1:8090",
+      "preLaunchTask": "wait for port 8090",
+      "presentation": {
+        "hidden": true
+      }
+    }
+  ],
+  "compounds": [
+    {
+      "name": "Lyn: full stack (server + browser)",
+      "configurations": [
+        "Lyn: server only",
+        "Lyn: browser at 8090"
+      ],
+      "stopAll": true
+    }
+  ]
+}
+```
+
+`.vscode/tasks.json`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lynr serve",
+      "type": "shell",
+      "command": "lynr serve --reuse",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": {
+          "regexp": "^(__lyn_none__)(\\d+)(.*)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "(Listening|Already listening) on http"
+        }
+      }
+    },
+    {
+      "label": "wait for port 8090",
+      "type": "process",
+      "command": "ruby",
+      "args": [
+        "-rsocket",
+        "-e",
+        "150.times { (TCPSocket.new('127.0.0.1', 8090).close; exit) rescue sleep(0.2) }; abort('nothing answers on port 8090')"
+      ],
+      "presentation": {
+        "reveal": "silent"
+      },
+      "problemMatcher": []
+    }
+  ]
+}
+```
+
+`.vscode/settings.json` (VS Code sets breakpoints only in files of languages it has a debugger for, unless told
+otherwise):
+
+```json
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+```
 
 ## `lynr check`
 
@@ -483,7 +623,7 @@ Scripts can rely on these, for example `lynr check || exit 1`.
 : Use `bundle exec lynr` if Lyn is in your `Gemfile`. Otherwise run `gem env`, find "EXECUTABLE DIRECTORY", and
   add it to your `PATH`.
 
-**`Address already in use - bind(2) for "127.0.0.1" port 8080 (Errno::EADDRINUSE)`**
+**`127.0.0.1:8080 is already in use by another program`**
 : Another program already uses the port, often a `lynr serve` you started earlier in another terminal. Stop it, or
   choose another port with `--port 3001`.
 

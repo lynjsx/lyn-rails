@@ -66,6 +66,7 @@ Run: lynr serve my_app
 
 ```text
 my_app/
+├── .vscode/              # Debugging in VS Code (see cli.md#debug-in-vs-code)
 ├── lyn.json              # App settings (where your files are, navigation mode)
 ├── public/
 │   └── style.css         # Static files, served as-is at /style.css

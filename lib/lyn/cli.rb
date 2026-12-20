@@ -57,7 +57,7 @@ module Lyn
     private
 
     # Options without a value: `queue:work --once my_app` is --once, then the folder my_app
-    FLAGS = %w[once all json hot no-hot prod sql force public].freeze
+    FLAGS = %w[once all json hot no-hot prod sql force public reuse].freeze
 
     def parse_opts(args)
       opts = {}
@@ -178,11 +178,54 @@ module Lyn
         end
       LYNR
 
+      write_vscode(target)
       write_preset(target, preset)
       puts "Created lyn-ruby app in #{target} (preset: #{preset})"
       puts "Run: #{preset == 'saas' ? "lynr migrate #{dir} && " : ''}lynr serve #{dir}"
       0
     end
+
+    # How VS Code starts the dev server and stops at breakpoints in .lynr files (docs/cli.md, "Debug in VS Code")
+    def write_vscode(target)
+      FileUtils.mkdir_p(File.join(target, ".vscode"))
+      VSCODE.each { |name, data| write_new(File.join(target, ".vscode", name), "#{JSON.pretty_generate(data)}\n") }
+    end
+
+    browser = { "type" => "chrome", "request" => "launch", "webRoot" => "${workspaceFolder}", "skipFiles" => ["**/_lyn/**"] }
+    VSCODE = {
+      "launch.json" => {
+        "version" => "0.2.0",
+        "configurations" => [
+          { "name" => "Lyn: browser only", **browser, "url" => "http://127.0.0.1:8080", "preLaunchTask" => "lynr serve" },
+          { "name" => "Lyn: server only", "type" => "rdbg", "request" => "launch", "cwd" => "${workspaceFolder}",
+            "command" => "lynr", "script" => "serve", "args" => ["--port", "8090"], "waitLaunchTime" => 20_000 },
+          { "name" => "Lyn: browser at 8090", **browser, "url" => "http://127.0.0.1:8090", "preLaunchTask" => "wait for port 8090",
+            "presentation" => { "hidden" => true } }
+        ],
+        "compounds" => [
+          { "name" => "Lyn: full stack (server + browser)", "configurations" => ["Lyn: server only", "Lyn: browser at 8090"],
+            "stopAll" => true }
+        ]
+      },
+      "tasks.json" => {
+        "version" => "2.0.0",
+        "tasks" => [
+          { "label" => "lynr serve", "type" => "shell", "command" => "lynr serve --reuse",
+            "options" => { "cwd" => "${workspaceFolder}" }, "isBackground" => true,
+            "problemMatcher" => {
+              "owner" => "lyn",
+              "pattern" => { "regexp" => "^(__lyn_none__)(\\d+)(.*)$", "file" => 1, "line" => 2, "message" => 3 },
+              "background" => { "activeOnStart" => true, "beginsPattern" => "^__lyn_none__$",
+                                "endsPattern" => "(Listening|Already listening) on http" }
+            } },
+          { "label" => "wait for port 8090", "type" => "process", "command" => "ruby",
+            "args" => ["-rsocket", "-e", "150.times { (TCPSocket.new('127.0.0.1', 8090).close; exit) rescue sleep(0.2) }; abort('nothing answers on port 8090')"],
+            "presentation" => { "reveal" => "silent" }, "problemMatcher" => [] }
+        ]
+      },
+      "settings.json" => { "debug.allowBreakpointsEverywhere" => true }
+    }.freeze
+    private_constant :VSCODE
 
     def write_preset(target, preset)
       return if preset == "minimal"
@@ -508,6 +551,16 @@ module Lyn
       split_role = opts["split"] || opts["only"]
 
       ENV["LYN_SPLIT_ROLE"] = split_role.to_s if split_role
+      # Before anything starts: a server that says it runs has to have the port
+      if Http::DevServer.taken?(host, port)
+        if opts["reuse"] && hot && Http::DevServer.serves?(host, port, Config.load_file(target))
+          puts "[lyn-ruby] Already listening on http://#{host}:#{port}: this project's dev server"
+          return 0
+        end
+        warn "[lyn-ruby] #{host}:#{port} is already in use by another #{opts['reuse'] ? 'server' : 'program'}: " \
+             "stop it, or choose another port with --port"
+        return 1
+      end
       app = Http::App.from_config(target, hot: hot)
       if split_role
         Split.follow_parent
@@ -533,6 +586,9 @@ module Lyn
       split = start_services(app.project, target, opts, hot) if all_services
       Http::DevServer.new(app, host: host, port: port).start
       0
+    rescue Errno::EADDRINUSE, Errno::EACCES, Errno::EADDRNOTAVAIL => e
+      warn "[lyn-ruby] can't listen on #{host}:#{port} (#{e.message}): choose another port with --port"
+      1
     rescue Split::Error => e
       warn "[lyn-ruby] #{e.message}"
       1
@@ -779,6 +835,7 @@ module Lyn
         Usage:
           lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-ruby project
           lynr serve [target] [--port 8080]      Start dev server with hot reload
+          lynr serve [target] --reuse            The same; exits with 0 when this project's dev server already has the port
           lynr build [target]                    Compile every file for production
           lynr serve [target] --prod [--host 0.0.0.0]  Production: from the build, no hot reload, Studio or error details
           lynr serve [target] --split [--replicas=N] [--split-port=N]  The app, and a process for each of its services

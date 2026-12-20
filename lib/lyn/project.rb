@@ -127,7 +127,7 @@ module Lyn
             if digest && digest == Digest::SHA256.file(file).hexdigest
               @from_build += 1
             else
-              cf = Compiler::FileCompiler.compile_file(file)
+              cf = Compiler::FileCompiler.compile_file(file, debug: @config.debug?)
             end
             mod = load_compiled_module(cf)
             new_compiled[file] = cf
@@ -384,11 +384,13 @@ module Lyn
       short = cf.module_name.sub(/\ALyn::Compiled::/, "")
       Lyn::Compiled.send(:remove_const, short) if Lyn::Compiled.const_defined?(short, false)
       begin
-        Object.class_eval(cf.ruby_code, cf.file, 1)
+        # Under Ruby's debugger, with each statement on its own line of the .lynr file, where breakpoints look for it
+        placed = Compiler::DebugCode.ruby(cf.ruby_code, cf.line_map) if defined?(::DEBUGGER__::SESSION) && @config.debug? && cf.line_map
+        placed ? placed.each { |code, line| Compiler::DebugCode.load(code, cf.file, line) } : Object.class_eval(cf.ruby_code, cf.file, 1)
       rescue SyntaxError => e
         raise CompileError.new(e.message, file: cf.file, line: 1, col: 1)
       end
-      SourceMap.register(cf.module_name, cf.file, cf.line_map) if cf.line_map
+      SourceMap.register(cf.module_name, cf.file, placed ? [] : cf.line_map) if cf.line_map
       Lyn::Compiled.const_get(short)
     end
 

@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
+require "digest"
 require "json"
+require "net/http"
 require "socket"
 require "stringio"
 require "io/wait"
@@ -33,6 +35,44 @@ module Lyn
       # The status line for a status: "HTTP/1.1 409 Conflict"; an unregistered status has an empty reason
       def self.status_line(status)
         "HTTP/1.1 #{status.to_i} #{STATUS_TEXT.fetch(status.to_i, '')}".rstrip
+      end
+
+      # Names the project on the hot-reload address, for `lynr serve --reuse`: a hash, so it gives away no path
+      PROJECT_HEADER = "x-lyn-project"
+
+      def self.project_id(config)
+        root = File.realpath(config.root) rescue config.root
+        Digest::SHA256.hexdigest("lyn-project\0#{root}")[0, 16]
+      end
+
+      # Whether a server has the port: one that answers, or one that keeps another from listening there
+      def self.taken?(host, port)
+        return false if port.zero?
+        begin
+          TCPSocket.new(reachable(host), port, connect_timeout: 1).close
+          return true
+        rescue SystemCallError, SocketError
+          nil
+        end
+        TCPServer.new(host, port).close
+        false
+      rescue Errno::EADDRINUSE
+        true
+      rescue SystemCallError, SocketError
+        false # (start says what is wrong with the address)
+      end
+
+      # Whether the server there is the dev server of this project
+      def self.serves?(host, port, config)
+        res = Net::HTTP.start(reachable(host), port, nil, open_timeout: 2, read_timeout: 5) { |http| http.get("/_lyn/hmr") }
+        res[PROJECT_HEADER] == project_id(config)
+      rescue StandardError
+        false
+      end
+
+      # An address to connect to: 0.0.0.0 and :: stand for every address of this machine
+      def self.reachable(host)
+        { "0.0.0.0" => "127.0.0.1", "::" => "::1" }.fetch(host, host)
       end
 
       def initialize(app, host: "127.0.0.1", port: 8080, hmr_interval: 0.15)
@@ -355,6 +395,7 @@ module Lyn
           "HTTP/1.1 200 OK\r\n" \
           "content-type: text/event-stream; charset=utf-8\r\n" \
           "cache-control: no-store\r\n" \
+          "#{PROJECT_HEADER}: #{self.class.project_id(@app.project.config)}\r\n" \
           "x-accel-buffering: no\r\n" \
           "connection: close\r\n\r\n"
         )

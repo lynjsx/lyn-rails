@@ -80,6 +80,7 @@ module Lyn
           used_rb = {}
           comp_js_seen = {}
           island_scripts = []
+          debug_scripts = [] # (one for each component, with its source map: see Compiler::DebugCode)
           shown = {}
 
           unless islands.empty?
@@ -92,7 +93,13 @@ module Lyn
               shown[cf.file] = cf
               unless comp_js_seen[cf.file]
                 comp_js_seen[cf.file] = true
-                island_scripts << cf.js_code unless cf.js_code.strip.empty?
+                if hot && cf.debug_parts
+                  cf.debug_parts.each do |name, js|
+                    debug_scripts << Lyn::Compiler::DebugCode.browser(js, cf.file, "lyn:///#{File.basename(cf.file)}.#{name}.js")
+                  end
+                else
+                  island_scripts << cf.js_code unless cf.js_code.strip.empty?
+                end
               end
             end
           end
@@ -120,9 +127,10 @@ module Lyn
           inline << rb_js unless rb_js.empty?
           inline.concat(island_scripts)
 
-          unless inline.empty?
+          [inline.join("\n"), *debug_scripts].each do |js|
+            next if js.empty?
             # </script in any case, or <!--, would end or derail the inline script
-            safe_js = inline.join("\n").gsub(%r{</(script)}i, '<\\/\\1').gsub("<!--", '<\\!--')
+            safe_js = js.gsub(%r{</(script)}i, '<\\/\\1').gsub("<!--", '<\\!--')
             parts << "<script data-lyn-components>#{safe_js}</script>"
           end
 
