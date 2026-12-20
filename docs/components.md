@@ -212,7 +212,8 @@ What happens, step by step:
 Rules for state:
 
 - Declare state at the top level of the component body: `name = state(initial_value)`.
-- Change it by assigning in an event handler: `count = 5`, `count += 1`, `items = items + [new_item]`.
+- Change it by assigning in an event handler: `count = 5`, `count += 1`, `items = items + [new_item]`. One that the
+  component body assigns is computed instead: see [Derived Locals](#derived-locals).
 - The initial value is computed on the server, so it can come from a database: `posts = state(load_posts)`.
 - State is sent to the browser as JSON, so use JSON-friendly values: `nil`, `true`/`false`, numbers, strings,
   arrays and hashes. Convert database records to hashes first.
@@ -223,7 +224,7 @@ Rules for state:
 
 ### Derived Locals
 
-A **derived local** is a plain variable computed from state. Assign it once, at the top level of the component, after
+A **derived local** is a variable computed from state. Assign it once, at the top level of the component, after
 the state it reads. Lyn re-computes it in the browser whenever that state changes:
 
 ```ruby
@@ -270,7 +271,31 @@ prints money the same way on the server and in the browser: the browser rounds a
 [where the browser differs from Ruby](browser-stdlib.md#where-the-browser-differs-from-ruby)).
 
 A derived local can also get its value from `if` statements, or from several assignments one after the other: see
-[Conditions: `if`](#conditions-if) below.
+[Conditions: `if`](#conditions-if) below. When an `if` chooses the value, you can declare the variable with `state()`
+to show readers that it changes on the page:
+
+```ruby
+# ui/components/stock.lynr
+def Stock
+  count = state(0)
+  level = state("low")
+  if count > 2
+    level = "high"
+  else
+    level = "low"
+  end
+
+  return <button onClick={-> { count += 1 }}>{count}: {level}</button>
+end
+```
+
+`level` starts at `"low"` and follows `count`. Because the component body assigns it, it is computed, and works
+exactly like `level = "low"`. If nothing it reads is state, it is computed once, on the server.
+
+Change a variable in one place. If the body computes it, an event handler can't set it: the next state change would
+overwrite what the handler set. The compiler reports `state variable "level" is computed in the component body and
+also changed in an event handler`. Let handlers change one `state()` variable, and compute a second variable from it.
+The component body can't assign a `context()`, `live()` or `call()` variable.
 
 ---
 

@@ -301,8 +301,11 @@ module Lyn
         markup: false,
         flow: nil,
         stmt: nil,
-        later: nil
+        later: nil,
+        marks: false
       )
+        @marks = marks                  # whether statements that run on an event are marked with their line (DebugCode)
+        @on_event = false
         @jsx_nodes = jsx_nodes
         @state_vars = state_vars        # { name => true }
         @derived_vars = derived_vars    # { name => prism_node }
@@ -527,7 +530,8 @@ module Lyn
         out = []
         stmts.each_with_index do |stmt, idx|
           is_last = idx == stmts.length - 1
-          out << emit_statement(stmt, as_return: return_last && is_last)
+          js = emit_statement(stmt, as_return: return_last && is_last)
+          out << (@on_event ? "#{DebugCode.mark(@base_line + stmt.location.start_line - 1)}#{js}" : js)
         end
         out.join(" ")
       end
@@ -539,13 +543,23 @@ module Lyn
         names = hoisted_locals(stmts).reject { |n| @locals[n] || @state_vars[n] }
         names.each { |n| @locals[n] = true }
         decl = names.empty? ? "" : "let #{names.map { |n| "#{jsid(n)} = null" }.join(', ')}; "
-        "#{decl}#{emit_statements(stmts, return_last: return_last)}"
+        "#{decl}#{emit_statements(stmts, return_last: return_last)}#{DebugCode.done if @on_event}"
+      end
+
+      # Code that runs on an event, or is called then: its statements are marked when debugging
+      def on_event
+        saved = @on_event
+        @on_event = @marks
+        yield
+      ensure
+        @on_event = saved
       end
 
       # A function's body (a helper, a call() callback) in a scope of its own: { params, body }
       def emit_function_body(stmts, params: [])
+        stmts.each { |s| check_computed!(s, @locals.merge(params.to_h { |n| [n, true] })) }
         saved = @locals.dup
-        in_frame(:fn) { emit_body(stmts, params: params, return_last: true) }
+        in_frame(:fn) { on_event { emit_body(stmts, params: params, return_last: true) } }
       ensure
         @locals = saved
       end
@@ -564,7 +578,7 @@ module Lyn
         names, prologue, js = function_params(def_node.parameters)
         body = def_node.body
         stmts = body.is_a?(Prism::StatementsNode) ? body.body : (body ? [body] : [])
-        code = in_frame(:fn) { prologue + emit_body(stmts, params: names, return_last: true) }
+        code = in_frame(:fn) { prologue + on_event { emit_body(stmts, params: names, return_last: true) } }
         if @needs_async
           unsupported!(def_node, "#{def_node.name} calls the server, so it can't run in the browser")
         end
@@ -672,7 +686,38 @@ module Lyn
         nil
       end
 
+      # { name => true } of a block's or lambda's parameters and its own locals (|a, (b, c); d|)
+      def parameter_names(node, out = {})
+        return out unless node.is_a?(Prism::Node)
+        out[node.name.to_s] = true if node.class.name.match?(/Parameter(Target)?Node\z|BlockLocalVariableNode\z/) && node.respond_to?(:name) && node.name
+        node.compact_child_nodes.each { |c| parameter_names(c, out) }
+        out
+      end
+
+      # An event handler (or other code that runs later) can't change a local the component's body computes, though it was
+      # declared with state(): the body would compute it again on the next change
+      def check_computed!(node, own = @locals)
+        return if @flow.nil? || @flow.computed.empty?
+        case node
+        when Prism::BlockNode, Prism::LambdaNode
+          own = own.merge(parameter_names(node.parameters))
+        when Prism::CallNode, Prism::IndexOperatorWriteNode, Prism::IndexOrWriteNode, Prism::IndexAndWriteNode, Prism::IndexTargetNode
+          if !node.is_a?(Prism::CallNode) || (node.receiver && (Flow::MUTATORS[node.name.to_s] || node.name.to_s.match?(/[a-z]!\z/)))
+            list = node.receiver
+            list = list.receiver while list.is_a?(Prism::CallNode) && list.receiver && list.name == :[]
+            changed = list && bare_ident_name(list)
+          end
+        else
+          changed = node.name.to_s if node.class.name.match?(/LocalVariable(Write|OperatorWrite|OrWrite|AndWrite|Target)Node\z/)
+        end
+        if changed && @flow.computed[changed] && !own[changed]
+          Flow.computed_and_changed!(changed, node, file: @file, base_line: @base_line)
+        end
+        node.compact_child_nodes.each { |c| check_computed!(c, own) }
+      end
+
       def emit_handler_fn(node, default_param: "e")
+        check_computed!(node) if node
         # Returns `{ code: "(s, p, e) => ...", async: bool }`
         prev_async = @needs_async
         prev_markup = @markup
@@ -706,12 +751,12 @@ module Lyn
         code = if body_stmts
                  names, prologue, js_params = function_params(lambda_params)
                  param_list = js_params.empty? ? default_event_param(default_param, body_stmts) : js_params.join(", ")
-                 body_js = in_frame(:fn) { prologue + emit_body(body_stmts, params: names, return_last: default_param == "el") }
+                 body_js = in_frame(:fn) { prologue + on_event { emit_body(body_stmts, params: names, return_last: default_param == "el") } }
                  prefix = @needs_async ? "async " : ""
                  "#{prefix}(s, p, #{param_list}) => { #{body_js} }"
                else
                  param = default_event_param(default_param)
-                 body_js = in_frame(:fn) { emit_body([node], return_last: default_param == "el") }
+                 body_js = in_frame(:fn) { on_event { emit_body([node], return_last: default_param == "el") } }
                  prefix = @needs_async ? "async " : ""
                  "#{prefix}(s, p, #{param}) => { #{body_js} }"
                end
@@ -1402,12 +1447,12 @@ module Lyn
         code = if stmts
                  names, prologue, js_params = function_params(lambda_params)
                  p_list = js_params.empty? ? default_event_param(default_param, stmts) : js_params.join(", ")
-                 body = in_frame(:fn) { prologue + emit_body(stmts, params: names, return_last: default_param == "el") }
+                 body = in_frame(:fn) { prologue + on_event { emit_body(stmts, params: names, return_last: default_param == "el") } }
                  prefix = @needs_async ? "async " : ""
                  "#{prefix}(s, p, #{p_list}) => { #{body} }"
                else
                  param = default_event_param(default_param)
-                 body = in_frame(:fn) { emit_body([node], return_last: default_param == "el") }
+                 body = in_frame(:fn) { on_event { emit_body([node], return_last: default_param == "el") } }
                  prefix = @needs_async ? "async " : ""
                  "#{prefix}(s, p, #{param}) => { #{body} }"
                end
@@ -1985,6 +2030,7 @@ module Lyn
       public :body_statements
 
       def emit_lambda(node)
+        check_computed!(node)
         saved = @locals.dup
         names, prologue, js_params = function_params(node.parameters)
         stmts = body_statements(node.body)
@@ -1992,7 +2038,7 @@ module Lyn
         prev_markup = @markup
         @needs_async = false
         @markup = false
-        body = in_frame(:fn) { prologue + emit_body(stmts, params: names, return_last: true) }
+        body = in_frame(:fn) { prologue + on_event { emit_body(stmts, params: names, return_last: true) } }
         was_async = @needs_async
         @needs_async = prev_async
         @markup = prev_markup

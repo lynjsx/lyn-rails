@@ -93,8 +93,9 @@ class AlignBuildStudioTest < Minitest::Test
     end
     assert_equal 401, answers[0][2]
     assert_match(/lynr:7/, answers[0][4])
-    # (the rest of the page has a CSRF token, and the scripts of hot reload)
-    parts = answers.map { |a| [a[0][%r{<lyn-slot.*</lyn-slot>}m], a[0][/__lyn\.guard\("Index".*/]] }
+    # (the rest of the page has a CSRF token, and the scripts of hot reload, where the code has source maps)
+    parts = [plain, built].zip(answers).map { |pr, a| [a[0][%r{<lyn-slot.*</lyn-slot>}m], pr.compiled_files.values.map(&:js_code).join] }
+    assert_includes answers[1][0], parts[1][1]
     assert_includes parts[0][0], "x 3"
     assert_includes parts[0][1], "greet"
     assert parts[0] == parts[1], "the page is the same from the build"

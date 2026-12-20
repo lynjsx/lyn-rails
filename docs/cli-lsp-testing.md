@@ -146,6 +146,8 @@ To send 500s to an error tracker in Rails, replace the logger (the error already
 Lyn.config.error_logger = ->(err, req) { Sentry.capture_exception(err) }
 ```
 
+To stop at a line instead, see [Debug in VS Code](cli.md#debug-in-vs-code).
+
 If a line number ever looks wrong, `lynr compile ui/api/order_lookup.lynr` prints the compiled Ruby, so you can
 see what Lyn generated.
 

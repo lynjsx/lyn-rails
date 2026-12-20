@@ -17,25 +17,11 @@ const [scenario, pagesFile, dist, mode] = process.argv.slice(2);
 const pages = JSON.parse(fs.readFileSync(pagesFile, 'utf8'));
 const runtime = path.join(path.resolve(dist), 'lyn.js');
 
-function componentScript(page) {
-  const m = /<script data-lyn-components>([\s\S]*?)<\/script>/.exec(page.body);
-  assert.ok(m, 'the page has a component script');
-  return m;
-}
-
-/**
- * The page with its component script split in three around Beta's code, as one script per component (a debug
- * build), and Beta's throwing before its lyn.guard() call.
- */
-function splitScripts(page) {
-  const m = componentScript(page);
-  const code = m[1];
-  const beta = code.indexOf('__lyn.guard("Beta"');
-  const after = code.indexOf('__lyn.guard(', beta + 1);
-  assert.ok(code.indexOf('__lyn.guard("Alpha"') >= 0 && beta > 0 && after > beta, 'each component registers in lyn.guard()');
-  const scripts = [code.slice(0, beta), 'throw new Error("Beta broke");\n' + code.slice(beta, after), code.slice(after)]
-    .map((c) => '<script data-lyn-components>' + c + '</script>').join('\n');
-  return { ...page, body: page.body.replace(m[0], () => scripts) };
+/** The page (of the dev server, with a script for each component) where Beta's throws before its lyn.guard() call. */
+function brokenScript(page) {
+  const open = '<script data-lyn-components>__lyn.guard("';
+  for (const name of ['Alpha', 'Beta', 'Gamma']) assert.ok(page.body.includes(open + name + '"'), name + ' registers in a script of its own');
+  return { ...page, body: page.body.replace(open + 'Beta"', () => '<script data-lyn-components>throw new Error("Beta broke");\n__lyn.guard("Beta"') };
 }
 
 /** In "element" mode: an inline script added to the page runs, and an error it throws fires "error" on the window. */
@@ -89,7 +75,7 @@ const scenarios = {
   // One component script throws on the page navigated to: the others still run and their islands hydrate; the
   // layout's island keeps its state
   async navigating() {
-    pages['/app/three'] = splitScripts(pages['/app/three']);
+    pages['/app/three'] = brokenScript(pages['/app/three']);
     const b = start('/app');
     b.$('button.keeper').click();
     await settle();
@@ -108,10 +94,10 @@ const scenarios = {
   // A component whose code throws while it registers, on a first load: only that one is left out, and the report
   // names it (each component's code runs in lyn.guard())
   async registering() {
-    const m = componentScript(pages['/app/three']);
-    const broken = m[0].replace('__lyn.register("Beta", ', () => '__lyn.register((() => { throw new Error("Beta broke"); })(), ');
-    assert.notStrictEqual(broken, m[0]);
-    pages['/app/three'] = { ...pages['/app/three'], body: pages['/app/three'].body.replace(m[0], () => broken) };
+    const body = pages['/app/three'].body;
+    const broken = body.replace('__lyn.register("Beta", ', () => '__lyn.register((() => { throw new Error("Beta broke"); })(), ');
+    assert.notStrictEqual(broken, body);
+    pages['/app/three'] = { ...pages['/app/three'], body: broken };
     const b = start('/app/three');
     await settle();
     await othersWork(b, 0);
@@ -130,7 +116,7 @@ const scenarios = {
     b.$('button.alpha').click();
     await settle();
     assert.strictEqual(b.$('button.alpha').textContent, '1');
-    pages['/app/three'] = splitScripts(pages['/app/three-v2']);
+    pages['/app/three'] = brokenScript(pages['/app/three-v2']);
     assert.strictEqual(await window.__lyn.hmrCheck(), 'code');
     await settle(20);
     assert.match(b.$('button.alpha').textContent, /^v2 1$/, 'the new markup, with the state kept');

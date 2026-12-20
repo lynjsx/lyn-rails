@@ -370,7 +370,9 @@ module Lyn
           if (refusal = @studio.access_refusal(req))
             return refusal
           end
-          return Response.json(@project.hmr_fingerprint, status: 200, headers: { "cache-control" => "no-store" })
+          return Response.json(@project.hmr_fingerprint, status: 200, headers: {
+                                 "cache-control" => "no-store", DevServer::PROJECT_HEADER => DevServer.project_id(cfg)
+                               })
         end
 
         # 1. Runtime JS assets (`/_lyn/assets/{lyn,nav,hmr}.js`): served before `refresh!` so error pages can load hmr.js

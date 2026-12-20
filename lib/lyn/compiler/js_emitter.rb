@@ -4,6 +4,7 @@ require "prism"
 require "json"
 require "digest"
 require_relative "rb_to_js"
+require_relative "debug_code"
 
 module Lyn
   module Compiler
@@ -12,9 +13,11 @@ module Lyn
     class JsEmitter
       # client_needs: { component => what each part of its browser code needs (see RubyEmitter#client_needs) }
       EmitResult = Struct.new(:js_code, :used_modules, :used_rb, :component_js, :client_props, :client_needs, :used_components,
-                              :browser_components, keyword_init: true)
+                              :browser_components, :debug_parts, keyword_init: true)
 
-      def initialize(analysis, island_plans)
+      # debug: also give the code with its source map (debug_parts: [[name, code], ...], one for each script)
+      def initialize(analysis, island_plans, debug: false)
+        @debug = debug
         @analysis = analysis
         @island_plans = island_plans
         @used_modules = {}
@@ -46,7 +49,14 @@ module Lyn
           parts << js
         end
         @current_props = nil
-        parts = emit_used_helpers(parts, browser_fns) + parts
+        helpers = emit_used_helpers(parts, browser_fns)
+        parts = helpers + parts
+        if @debug
+          names = helpers.map { |js| js[/\A__pe\.fn\.(\w+)/, 1] } + @island_plans.keys
+          debug_parts = names.zip(parts)
+          parts = parts.map { |js| DebugCode.strip(js) }
+          @component_js.transform_values! { |js| DebugCode.strip(js) }
+        end
         used_components = places(@used_components)
         browser_components = @analysis.components.to_h { |c| [c.name, emit_browser_component(c, server_fns, browser_fns, component_names)] }
 
@@ -58,7 +68,8 @@ module Lyn
           client_props: @client_props.transform_values(&:keys),
           client_needs: @client_needs,
           used_components: used_components,
-          browser_components: browser_components
+          browser_components: browser_components,
+          debug_parts: debug_parts
         )
       end
 
@@ -82,6 +93,7 @@ module Lyn
           key = component_names[comp.name]
           js = [*emit_used_helpers([render], browser_fns), "(__pe.cmp ??= {})[#{JSON.generate(key)}] = " \
                                                            "{ name: #{JSON.generate(comp.name)}, render: #{render} };"].join("\n")
+          js = DebugCode.strip(js) if @debug
           # Its helpers get names of their own: the file that uses it can have others with the same names
           js = js.gsub(/__pe\.fn\.([A-Za-z_][A-Za-z0-9_]*)/) { "__pe.fn.#{key.tr('@', '$')}$#{Regexp.last_match(1)}" }
           { "js" => js, "key" => key, "permissions" => Array(comp.permissions).select(&:enforce).map(&:key),
@@ -164,7 +176,8 @@ module Lyn
           jsx_nodes: @analysis.jsx_nodes,
           browser_fns: browser_fns,
           unavailable_fns: unavailable,
-          file: @analysis.file
+          file: @analysis.file,
+          marks: @debug
         )
         code = trans.emit_function(fn.prism_node)
         merge_usage(trans) if merge
@@ -212,6 +225,7 @@ module Lyn
             markup: markup,
             flow: flow,
             stmt: stmt,
+            marks: @debug,
             later: stmt&.group.to_s.start_with?("r") ? stmt.env : flow.last_env
           )
         end

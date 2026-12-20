@@ -328,7 +328,8 @@ is shown for unknown URLs. Run `lynr list` to see every route. Details: [Pages, 
 
 **Derived local**
 : A local variable in a component that is computed from state, like `total = qty * 25`. Lyn recomputes it in the
-  browser whenever that state changes, also when `if` statements give it its value.
+  browser whenever that state changes, also when `if` statements give it its value. A `state()` variable that the
+  component body assigns is one too, so event handlers can't change it.
 
 **Endpoint**
 : A lowercase method with `route "/api/..."` above it. It answers HTTP requests at that URL and usually returns
