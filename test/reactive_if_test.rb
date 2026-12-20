@@ -886,7 +886,7 @@ class ReactiveIfTest < Minitest::Test
     "children in a returned branch" => ["return <b>{children}</b> if n > 0\nreturn <p>{n}</p>", 3, "hidden={...}"],
     "state() in an if" => ["if n > 0\n  m = state(1)\nend\nreturn <p>{n}</p>", 4, "state()"],
     "state() after a return" => ["return <b>{n}</b> if n > 0\nm = state(1)\nreturn <p>{m}</p>", 4, "state"],
-    "assigning state in the body" => ["if n > 5\n  n = 0\nend\nreturn <p>{n}</p>", 4, "n"],
+    "assigning context in the body" => ["m = context(\"m\", 0)\nif n > 5\n  m = 0\nend\nreturn <p>{m}</p>", 5, "m is state, which only event handlers change"],
     "a server function in a branch" => ["label = \"\"\nif n > 0\n  label = load_it(n)\nend\nreturn <p>{label}</p>", 5, "load_it"],
     "a plain local in a returned branch" => ["total = File.size(\"/etc/hosts\")\nreturn <b>{total}</b> if n > 0\nreturn <p>{n}</p>", 4, "total can't be computed in the browser (line 3: File.size"],
     "a component in a returned branch" => ["return <Other /> if n > 0\nreturn <p>{n}</p>", 3, "<Other> is in markup the browser renders again"]

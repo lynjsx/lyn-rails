@@ -107,6 +107,9 @@ module Lyn
         end
 
         @ruby_src = parsed_jsx.ruby_source
+        @computed = {} # { where a component's def starts => { name => true } }
+        plain = plain_declarations(prism_res)
+        prism_res = Prism.parse(@ruby_src = plain) if plain
         @jsx_nodes = parsed_jsx.nodes
         @components = []
         @functions = []
@@ -230,6 +233,62 @@ module Lyn
       end
 
       private
+
+      # The source with `x = state(value)` written as `x = value`, at the same offsets, where the component's body assigns
+      # x: the body computes it, so it is a plain local from here on. nil when there is nothing to change.
+      def plain_declarations(prism_res)
+        defs, = apply_visibility(namespace_body(prism_res.value.statements&.body || []))
+        defs = defs.grep(Prism::DefNode)
+        return nil if defs.any? { |d| d.name == :state }
+        out = nil
+        defs.each do |d|
+          next unless name_of_component?(d) && d.body.is_a?(Prism::StatementsNode)
+          declared = d.body.body.select { |s| state_declaration?(s) }.group_by { |s| s.name.to_s }
+          declared.each do |name, (node, again)|
+            writes = writes_of(d.body, name, node)
+            next if again || !writes.value?(false)
+            (@computed[d.location.start_offset] ||= {})[name] = true
+            Flow.computed_and_changed!(name, writes.key(true), file: @file) if writes.value?(true)
+            out ||= @ruby_src.b
+            blank_declaration(out, node.value)
+          end
+        end
+        out&.force_encoding(@ruby_src.encoding)
+      end
+
+      def state_declaration?(stmt)
+        return false unless stmt.is_a?(Prism::LocalVariableWriteNode) && stmt.value.is_a?(Prism::CallNode)
+        call = stmt.value
+        call.receiver.nil? && call.name == :state && call.block.nil? && !call.arguments&.arguments&.first.is_a?(Prism::KeywordHashNode)
+      end
+
+      # { node => whether it is in a lambda } of the assignments to name other than its declaration
+      def writes_of(body, name, declaration)
+        out = {}.compare_by_identity
+        walk = lambda do |node, depth, later|
+          next if node.is_a?(Prism::DefNode)
+          out[node] = later if !node.equal?(declaration) && node.class.name.match?(/LocalVariable(Write|OperatorWrite|OrWrite|AndWrite|Target)Node\z/) &&
+                               node.name.to_s == name && node.depth == depth
+          later ||= node.is_a?(Prism::LambdaNode) || (node.is_a?(Prism::CallNode) && node.receiver.nil? && %i[lambda proc].include?(node.name))
+          depth += 1 if node.is_a?(Prism::BlockNode) || node.is_a?(Prism::LambdaNode)
+          node.compact_child_nodes.each { |c| walk.call(c, depth, later) }
+        end
+        walk.call(body, 0, false)
+        out
+      end
+
+      def blank_declaration(src, call)
+        from = call.location.start_offset
+        to = call.location.end_offset
+        first = call.arguments&.arguments&.first
+        if first
+          [[from, first.location.start_offset], [first.location.end_offset, to]].each do |a, b|
+            src[a...b] = src.byteslice(a, b - a).gsub(/[^\r\n]/n, " ")
+          end
+        else
+          src[from...to] = "nil".b.ljust(to - from)
+        end
+      end
 
       # `module Shop::Ui::Pages ... end` around the whole file is its namespace: what stands in it is read as if it stood
       # at the top. Defs are still found by name. `module Money` (one name) stays what it is in Ruby, a module of helpers.
@@ -648,7 +707,7 @@ module Lyn
         # 3. Every other statement: locals computed from state, handlers kept in locals, Page.* effects, and what the
         # component returns, also when if/else decides them
         flow = Flow.new(def_node: def_node, params: params, jsx_nodes: @jsx_nodes, file: @file,
-                        functions: @def_names).run
+                        functions: @def_names, computed: @computed[def_node.location.start_offset] || {}).run
 
         uses_page_path = contains_page_path?(def_node)
         has_events = component_has_events?(def_node)

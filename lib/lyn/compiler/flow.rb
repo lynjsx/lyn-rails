@@ -121,18 +121,19 @@ module Lyn
       ].to_h { |m| [m, true] }.freeze
       KINDS = %i[true false nil other].freeze
 
-      attr_reader :root, :returns, :stmts, :page_values, :states, :last_env, :handlers, :regions
+      attr_reader :root, :returns, :stmts, :page_values, :states, :last_env, :handlers, :regions, :computed
       # What the JavaScript turned out to need of the server's code (see FileCompiler): :markup, the assignments whose
       # markup the browser renders; :title, whether a title may go back to the one before the component's; :plain, the
       # props that code of an if/else reads, so they have to be plain data
       attr_accessor :found
 
-      def initialize(def_node:, params:, jsx_nodes:, file:, functions: [])
+      def initialize(def_node:, params:, jsx_nodes:, file:, functions: [], computed: {})
         @def_node = def_node
         @params = params
         @jsx_nodes = jsx_nodes
         @file = file
         @functions = functions
+        @computed = computed # { name => true }: locals declared with state() that the body assigns
         @states = {}
         @state_lines = {}
         @stmts = {}.compare_by_identity
@@ -790,6 +791,13 @@ module Lyn
       def error!(node, message)
         loc = node.location
         raise CompileError.new(message, file: @file, line: loc.start_line, col: loc.start_column + 1)
+      end
+
+      def self.computed_and_changed!(name, node, file:, base_line: 1)
+        loc = node.location
+        raise CompileError.new("state variable \"#{name}\" is computed in the component body and also changed in an event handler. " \
+                               "Change it in one place: compute it in the body, or let handlers change it and compute a second " \
+                               "variable from it", file: file, line: base_line + loc.start_line - 1, col: loc.start_column + 1)
       end
 
       # The else of a case or unless, and what follows an if (Prism renamed them: see RbToJs)
