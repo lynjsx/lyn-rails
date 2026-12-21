@@ -35,7 +35,7 @@ Automatically enabled in `lynr serve` and Rails development mode (`Rails.env.dev
 requests from this machine: a loopback client, a loopback `Host` (add others with `config.studio_hosts`), and for
 POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Studio layout across dark and light themes:
 
-- **Overview**: Ruby version, `lyn-ruby` version, static vs interactive component counts, pages/endpoints/RPCs, and redacted runtime environment variables.
+- **Overview**: Ruby version, `lyn-ruby` version, static vs interactive component counts, pages/endpoints/RPCs, and the `.env` and runtime environment variables (the middle of secrets hidden, with **Unmask** and **Copy** for values from `.env` files).
 - **Routes & RPC Playground**: browse all `.lynr` pages and endpoints, select any Ruby server function, pass JSON arguments, and invoke live RPCs with timing & formatted output.
 - **Live Hub**: inspect authorized `Lyn::Live` channels, monotonic cursor, recent event log, and broadcast test notifications.
 - **Jobs & Queue**: queued, running, completed and failed jobs with their percent and errors.

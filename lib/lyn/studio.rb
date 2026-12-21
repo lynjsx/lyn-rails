@@ -3,13 +3,14 @@
 require "json"
 require "ipaddr"
 require_relative "version"
+require_relative "env"
 require_relative "http/response"
 require_relative "runtime/live_hub"
 
 module Lyn
   # Built-in Developer Management UI at `/_lyn/studio` (auto-enabled in dev / `lynr serve`),
   # sharing the unified Lyn Studio layout (topbar, collapsible left sidebar, dark/light theme,
-  # Overview + redacted ENV, Routes & RPC Playground, the component graph, Live Hub Monitor, Diagnostics,
+  # Overview + Environment (secrets with their middle hidden), Routes & RPC Playground, the component graph, Live Hub Monitor, Diagnostics,
   # and live Request Profiler).
   class Studio
     SECRET_ENV_RE = /(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL)/i
@@ -77,6 +78,13 @@ module Lyn
       sub = req.path.delete_prefix(base)
       sub = "/" if sub.empty?
 
+      if sub == "/api/env/reveal"
+        # A secret's full value: a POST from Studio's own page only (X-Lyn-Studio and same-origin, checked in
+        # access_refusal), so no other site can read it
+        return Http::Response.json({ "ok" => false, "error" => "Use POST" }, status: 405, headers: { "allow" => "POST" }) unless req.method == "POST"
+        return env_reveal(req)
+      end
+
       case [req.method, sub]
       when ["GET", "/"]
         Http::Response.html(render_html(base), headers: { "cache-control" => "no-store" })
@@ -126,6 +134,39 @@ module Lyn
       out
     end
 
+    # Studio's Environment view: the LYN_ / RAILS_ / RACK_ ... process variables plus every value loaded from a .env
+    # file by Lyn::Env.load. A secret arrives with its middle hidden (`sk_l••••••••3f9a`) and `masked` set, and so
+    # does a value whose URL password is hidden; the full value is only sent when asked for, through env/reveal,
+    # and only for a value from a .env file.
+    def env_rows
+      rows = {}
+      ENV.keys.sort.each do |k|
+        rows[k] = ENV[k].to_s if k.start_with?("LYN_", "RAILS_", "RACK_", "RUBY", "PORT", "HOST") || k == "APP_ENV"
+      end
+      Lyn::Env.loaded_keys.each { |k| rows[k] = Lyn::Env.loaded(k).to_s }
+      rows.keys.sort.map do |k|
+        val = rows[k]
+        if SECRET_ENV_RE.match?(k)
+          shown = val.empty? ? "•••••••• (redacted)" : Lyn::Env.mask_middle(val)
+          masked = true
+        else
+          # ... and the password in a URL (redis://:secret@host), whatever the variable is called
+          shown = val.gsub(%r{(://)[^/@\s]*@}, "\\1••••@")
+          masked = shown != val
+        end
+        { "key" => k, "value" => shown, "masked" => masked, "fromFile" => !Lyn::Env.loaded(k).nil? }
+      end
+    end
+
+    def env_reveal(req)
+      data = req.json
+      data = {} unless data.is_a?(Hash)
+      key = data["key"].is_a?(String) ? data["key"] : ""
+      value = key.empty? ? nil : Lyn::Env.loaded(key)
+      return Http::Response.json({ "ok" => false, "error" => "Unknown .env variable" }, status: 404) if value.nil?
+      Http::Response.json({ "key" => key, "value" => value })
+    end
+
     def overview_payload
       comps = @project.components.values
       interactive = comps.count { |c| c[:def].is_interactive }
@@ -147,7 +188,7 @@ module Lyn
         "serverFunctionsCount" => @project.server_registry.names.size,
         "liveChannelsCount" => Runtime::LiveHub.channel_patterns.size,
         "liveCursor" => Runtime::LiveHub.cursor,
-        "env" => redacted_env
+        "env" => env_rows
       }
     end
 
@@ -363,6 +404,8 @@ module Lyn
           .btn{background:var(--accent);color:var(--btn-text);border:none;padding:7px 13px;border-radius:3px;font:600 12px/1 "Fira Sans",ui-sans-serif,system-ui;cursor:pointer}
           .btn:hover{filter:brightness(1.08)}
           .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
+          .btn.sm{padding:4px 9px;font-size:11px}
+          .env-val{word-break:break-all} .env-actions{white-space:nowrap;text-align:right;width:1%}
           .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
           input,textarea,select{background:var(--code-bg);border:1px solid var(--border);color:var(--text);border-radius:3px;padding:7px 10px;font:13px ui-monospace,monospace}
           textarea{width:100%;min-height:84px;resize:vertical}
@@ -471,11 +514,74 @@ module Lyn
           if (tab === 'diagnostics') return renderDiagnostics(sub || 'check');
         }
 
+        // --- Environment: a secret arrives with its middle hidden; its full value is fetched only for Unmask or Copy ---
+        let envShown = [];
+        function envRowsFrom(env) {
+          envShown = Array.isArray(env)
+            ? env.map(e => ({ key: e.key, value: e.value, masked: !!e.masked, fromFile: !!e.fromFile, full: e.masked ? null : e.value, open: false }))
+            : Object.entries(env || {}).map(([key, value]) => ({ key, value, masked: false, fromFile: false, full: value, open: false }));
+          return envShown;
+        }
+        async function envFull(e) {
+          if (e.full !== null) return e.full;
+          const res = await api('env/reveal', { method: 'POST', body: JSON.stringify({ key: e.key }) });
+          if (typeof res.value !== 'string') throw new Error(res.error || 'Could not read the value');
+          e.full = res.value;
+          return e.full;
+        }
+        window.toggleEnv = async (i) => {
+          const e = envShown[i];
+          const val = document.getElementById('env-val-' + i);
+          const eye = document.getElementById('env-eye-' + i);
+          if (!e || !val || !eye) return;
+          try {
+            e.open = !e.open;
+            val.textContent = e.open ? await envFull(e) : e.value;
+            eye.textContent = e.open ? 'Mask' : 'Unmask';
+          } catch (err) {
+            e.open = false;
+            eye.textContent = 'Unmask';
+            val.textContent = e.value + ' (' + err.message + ')';
+          }
+        };
+        function copyText(text) {
+          if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+          const area = document.createElement('textarea');
+          area.value = text;
+          area.setAttribute('readonly', '');
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          const ok = document.execCommand('copy');
+          area.remove();
+          return ok ? Promise.resolve() : Promise.reject(new Error('Copy is blocked by the browser'));
+        }
+        window.copyEnv = async (i) => {
+          const e = envShown[i];
+          const btn = document.getElementById('env-copy-' + i);
+          if (!e || !btn) return;
+          try {
+            await copyText(await envFull(e));
+            btn.textContent = 'Copied';
+          } catch (err) {
+            btn.textContent = 'Copy failed';
+            btn.title = err.message;
+          }
+          setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+        };
+        // A masked value set only in the process environment is never sent to the page: it has no Unmask or Copy
+        function envActions(e, i) {
+          if (e.masked && !e.fromFile) return '<span class="muted" title="Set in the process environment, not a .env file">process env</span>';
+          return (e.masked ? `<button class="btn sec sm" id="env-eye-${i}" onclick="toggleEnv(${i})">Unmask</button> ` : '')
+            + `<button class="btn sec sm" id="env-copy-${i}" onclick="copyEnv(${i})">Copy</button>`;
+        }
+
         // --- 1. OVERVIEW ---
         async function renderOverview(sub) {
           activeSub = sub;
           const d = await api('overview');
-          const envEntries = Object.entries(d.env || {});
+          const envEntries = envRowsFrom(d.env);
           setSidebar(`
             <div class="side-group">Overview</div>
             <button class="nav ${sub === 'summary' ? 'active' : ''}" onclick="renderOverview('summary')"><span>Health &amp; Summary</span></button>
@@ -489,12 +595,15 @@ module Lyn
 
           if (sub === 'env') {
             setMain(`
-              <h1>Environment Variables (Redacted)</h1>
+              <h1>Environment Variables (the middle of secrets is hidden) <button class="btn sec" onclick="renderOverview('env')">Refresh</button></h1>
               <div class="card">
-                <div class="card-head"><span>Runtime ENV</span><span>${envEntries.length} entries</span></div>
+                <div class="card-head"><span>.env files &amp; Runtime ENV</span><span>${envEntries.length} entries</span></div>
                 <table>
-                  <thead><tr><th>Key</th><th>Value</th></tr></thead>
-                  <tbody>${envEntries.map(([k, v]) => `<tr><td><code>${esc(k)}</code></td><td><code>${esc(v)}</code></td></tr>`).join('') || '<tr><td colspan="2" class="muted">No LYN_ / RAILS_ / RACK_ environment variables set.</td></tr>'}</tbody>
+                  <thead><tr><th>Key</th><th>Value</th><th></th></tr></thead>
+                  <tbody>${envEntries.map((e, i) => `<tr>
+                    <td><code>${esc(e.key)}</code></td>
+                    <td><code id="env-val-${i}" class="env-val">${esc(e.value)}</code></td>
+                    <td class="env-actions">${envActions(e, i)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No .env values loaded with Lyn::Env.load, and no LYN_ / RAILS_ / RACK_ environment variables set.</td></tr>'}</tbody>
                 </table>
               </div>
             `);
