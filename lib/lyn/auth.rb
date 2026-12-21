@@ -25,7 +25,9 @@ module Lyn
           check_secret_strength!(@secret.to_s)
           return @secret
         end
+        # (APP_KEY: the random key `lynr new` writes to .env)
         env_secret = ENV["LYN_APP_SECRET"].to_s
+        env_secret = ENV["APP_KEY"].to_s if env_secret.empty?
         unless env_secret.empty?
           check_secret_strength!(env_secret)
           return @secret = env_secret
@@ -240,6 +242,54 @@ module Lyn
         Thread.current[:lyn_current_user_set] = nil
         Thread.current[:lyn_current_user] = nil
         clear_cache!
+      end
+
+      # --- Impersonation (Lyn Studio, development only) --------------------------------------------------------------
+      #
+      # Studio's "Sign in as" writes a signed cookie naming the account; while it is there (and Studio is on: never in
+      # production) the app's requests run as that account. The cookie is signed with the app's secret for this purpose
+      # only, so it can't be made or reused as a session.
+
+      IMPERSONATE_COOKIE = "lyn_impersonate"
+      IMPERSONATE_TTL = 8 * 3600
+
+      # The cookie that makes later requests run as user (by: the real user's id, or nil)
+      def impersonation_cookie(user, by: nil)
+        payload = session_payload(public_user(user)).merge("by" => by)
+        token = encode_session(payload, ttl: IMPERSONATE_TTL, purpose: "studio:impersonate")
+        "#{IMPERSONATE_COOKIE}=#{token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=#{IMPERSONATE_TTL}"
+      end
+
+      def stop_impersonation_cookie
+        "#{IMPERSONATE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+      end
+
+      # {user:, by:} when req carries a valid impersonation cookie, else nil. Callers check that Studio is on.
+      def impersonation(req)
+        return nil if production?
+        token = req.cookies[IMPERSONATE_COOKIE]
+        return nil if token.nil? || token.empty?
+        data = decode_session(token, purpose: "studio:impersonate")
+        return nil unless data.is_a?(Hash)
+        by = data["by"]
+        user = resolve_session(data.reject { |k, _| k == "by" })
+        user ? { user: user, by: by } : nil
+      rescue StandardError
+        nil
+      end
+
+      # Whether this request runs as an impersonated account (set by the app as it reads the request)
+      def impersonating?
+        !!Thread.current[:lyn_impersonating]
+      end
+
+      def impersonator_id
+        Thread.current[:lyn_impersonator_id]
+      end
+
+      def mark_impersonation(info)
+        Thread.current[:lyn_impersonating] = !info.nil?
+        Thread.current[:lyn_impersonator_id] = info && info[:by]
       end
 
       # Lists accounts from DB users table or configured users_provider (excluding password hashes).

@@ -58,6 +58,15 @@ module Lyn
     # How many files the last start took from `lynr build`
     attr_reader :from_build
 
+    # The file a Layout component (of page_routes' layouts) is in
+    def layout_file(comp)
+      (@layout_files || {})[comp]
+    end
+
+    # The last refresh that compiled something: {"durationMs", "compiledFiles", "totalFiles", "time", "timestamp"}
+    # (Lyn Studio's overview), or nil
+    attr_reader :last_compile
+
     def version_token
       Digest::SHA1.hexdigest(@mtimes.sort.map { |k, v| "#{k}:#{v}" }.join("|"))[0, 12]
     end
@@ -115,6 +124,8 @@ module Lyn
         replaced_const_names = []
         built = @config.hot_reload || @compiled_files.any? ? {} : Build.read(@config)
         @from_build = 0
+        t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        compiled_count = 0
 
         files.each do |file|
           stamp = file_stamp(file)
@@ -129,6 +140,7 @@ module Lyn
             else
               cf = Compiler::FileCompiler.compile_file(file)
             end
+            compiled_count += 1
             mod = load_compiled_module(cf)
             new_compiled[file] = cf
             new_modules[file] = mod
@@ -160,6 +172,10 @@ module Lyn
         @file_stats = new_stats
         prune_unused_modules(replaced_const_names)
         rebuild_tables!
+        now = Time.now
+        @last_compile = { "durationMs" => ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2),
+                          "compiledFiles" => compiled_count, "totalFiles" => files.length,
+                          "time" => now.strftime("%H:%M:%S"), "timestamp" => now.to_f }
         true
       end
     end
@@ -333,6 +349,15 @@ module Lyn
       @bootstrap_loaded = true
       bp = @config.bootstrap_path
       require bp if bp && File.file?(bp)
+      connect_default_database!
+    end
+
+    # lyn.json "database": the SQLite file the app uses when its bootstrap connects no database, opened on the first
+    # query
+    def connect_default_database!
+      path = @config.database_path
+      return unless path && defined?(Lyn::Db) && !Lyn::Db.connected?
+      Lyn::Db.register(:default) { Lyn::Db::Connection.new(path: path, wal: true, foreign_keys: true) }
     end
 
     def discover_files

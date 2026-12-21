@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "fileutils"
+
 module Lyn
   # `lynr make:crud Task`: writes a page that lists, searches, sorts, pages, creates, edits and deletes the rows of a
   # table, behind sign-in. Every name that goes into the code is checked to be a plain identifier, and labels are
@@ -55,6 +57,98 @@ module Lyn
         infos = column_infos(conn, table).reject { |c| AUTOMATIC.include?(c[:name]) || !c[:name].match?(NAME) }
         kept, left = infos.partition { |c| !c[:name].match?(SENSITIVE) }
         [kept.map { |c| Field.new(name: c[:name], type: type_of(c[:sql], c[:name]), required: c[:required]) }, left.map { |c| c[:name] }]
+      end
+
+      # A model (Task, BlogPost) or a table name (blog_posts) as the model's name
+      def model_name(text)
+        raw = text.to_s.strip
+        return raw if raw.match?(/\A[A-Z][A-Za-z0-9]*\z/)
+        raise Error, "Model name '#{raw}' must be CamelCase (BlogPost) or a table name (blog_posts)" unless raw.match?(/\A[a-z][a-z0-9_]*\z/)
+        parts = raw.split("_").reject(&:empty?)
+        parts[-1] = Db.singular(parts[-1])
+        parts.map(&:capitalize).join
+      end
+
+      # Writes the page (and, for a new table, its migration, run now): what lynr make:crud and Studio's CRUD
+      # generator do. fields: the --fields text or nil (then the table's columns). guard: "auth", auth "ability" or "".
+      # virtual: a page that shows every row in a VirtualList (10,000+ rows) and adds new ones, instead of pages of
+      # 15 with edit and delete. Returns {path:, component:, table:, route:, mode:, migration:, left_out:}.
+      def generate(project, model, fields: nil, guard: "auth", force: false, virtual: false)
+        crud = names(model_name(model))
+        fields = fields.to_s.strip.empty? ? nil : parse_fields(fields)
+        raise Error, "Connect a database first (\"database\" in lyn.json, or Lyn::Db.connect in the bootstrap)" unless Db.connected?
+        pages = project.config.pages_path
+        raise Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
+        path = File.join(pages, crud.file)
+        raise Error, "#{path} exists already: pass force to replace it" if File.exist?(path) && !force
+        raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
+        taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions)
+                       .select(&:called_from_handlers).map(&:name)
+        clash = [crud.list_fn, crud.save_fn, crud.delete_fn] & taken
+        raise Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
+
+        left_out = []
+        new_table = !Db.table_exists?(crud.table)
+        if new_table
+          raise Error, "There is no table #{crud.table}: say what it holds with fields, e.g. title:string,done:boolean" unless fields
+        elsif fields
+          missing = fields.map(&:name) - Db.columns(crud.table)
+          raise Error, "The table #{crud.table} has no column #{missing.first}" if missing.any?
+        else
+          fields, left_out = read_fields(Db.connection, crud.table)
+        end
+        raise Error, "#{crud.table} has no columns to show: name them with fields" if fields.empty?
+        crud.fields = fields
+
+        code = virtual ? virtual_page(crud, guard: guard) : page(crud, guard: guard)
+        Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
+        if virtual
+          kit = File.join(project.config.components_path, "virtual_list.lynr")
+          unless File.exist?(kit) || project.components.key?("VirtualList")
+            FileUtils.mkdir_p(File.dirname(kit))
+            FileUtils.cp(File.expand_path("ui_kit/VirtualList.lynr", __dir__), kit)
+          end
+        end
+
+        migration = nil
+        if new_table
+          dir = project.config.migrations_path
+          FileUtils.mkdir_p(dir)
+          migration = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_#{crud.table}.rb")
+          File.open(migration, File::WRONLY | File::CREAT | File::EXCL) do |f|
+            f.write(migration_code(crud.table, migration_columns(fields)))
+          end
+          name = File.basename(migration, ".rb")
+          _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }
+          Db::Migrator.new.run([[name, up]])
+        end
+        FileUtils.mkdir_p(pages)
+        File.write(path, code)
+        { path: path, component: crud.component, table: crud.table, route: crud.route,
+          mode: virtual ? "VirtualList" : "Paginated table", migration: migration, left_out: left_out }
+      end
+
+      def migration_code(table, columns = [])
+        lines = ["t.id", *columns, "t.timestamps"].map { |l| "      #{l}\n" }.join
+        "Lyn::Db.migration do\n  up do |schema|\n    schema.create(\"#{table}\") do |t|\n#{lines}    end\n  end\n\n" \
+          "  down { |schema| schema.drop(\"#{table}\") }\nend\n"
+      end
+
+      # The VirtualList page: every row (up to 10,000) in a list that renders only the rows in view, and a form that adds one
+      def virtual_page(crud, guard:)
+        subs = {
+          "TITLE" => crud.title, "TABLE" => crud.table, "MODEL" => crud.model, "NOUN" => crud.noun, "COMPONENT" => crud.component,
+          "LIST" => crud.list_fn, "SAVE" => crud.save_fn,
+          "GUARD" => guard.empty? ? "" : "#{guard}\n",
+          "COLUMNS" => ["\"id\"", *crud.fields.map { |f| f.name.dump }].join(", "),
+          "LIST_COLUMNS" => [%({ "key" => "id", "label" => "#" }), *crud.fields.map { |f| %({ "key" => #{f.name.dump}, "label" => #{f.label.dump} }) }].join(", "),
+          "RULES" => crud.fields.map { |f| "    #{f.name.dump} => #{rule(f).dump}" }.join(",\n"),
+          "LABELS" => crud.fields.map { |f| "#{f.name.dump} => #{f.label.dump}" }.join(", "),
+          "ROW" => crud.fields.map { |f| "    #{f.name.dump} => #{stored(f)}" }.join(",\n"),
+          "BLANK" => crud.fields.map { |f| "#{f.name.dump} => #{f.type == 'boolean' ? 'false' : f.type == 'enum' && f.required ? f.options.first.dump : '""'}" }.join(", "),
+          "INPUTS" => crud.fields.map { |f| input(f) }.join("\n")
+        }
+        VIRTUAL_TEMPLATE.gsub(/__([A-Z_]+?)__/) { subs.fetch(Regexp.last_match(1)) }
       end
 
       def names(model)
@@ -189,6 +283,67 @@ module Lyn
     end
 
     SEARCH_BOX = %(\n            <input type="search" placeholder="Search" value={search} onInput={->(e) { search = e.target.value; reload.call(1) }} />)
+
+    VIRTUAL_TEMPLATE = <<~'LYNR'
+      # __TITLE__: every row of the __TABLE__ table in a VirtualList (only the rows in view are in the page), and a form
+      # that adds one. Written by `lynr make:crud __MODEL__ --virtual`. It is your file now: change it as you like.
+
+      # Server function: the rows, newest first (up to 10,000)
+      __GUARD__def __LIST__
+        Db.table("__TABLE__").select(__COLUMNS__).order_by("id", :desc).limit(10_000).get
+      end
+
+      # Server function: checks the form, then inserts a row. Only the columns named here are written.
+      __GUARD__rate_limit max: 60, per: 60
+      def __SAVE__(input)
+        clean = validate(input, {
+      __RULES__
+        })
+        Db.table("__TABLE__").insert({
+      __ROW__
+        })
+      end
+
+      __GUARD__def __COMPONENT__
+        Page.title("__TITLE__")
+        rows = state(__LIST__())
+        blank = state({ __BLANK__ })
+        draft = state(nil)
+        problems = state([])
+
+        save = ->(e) do
+          e.preventDefault()
+          problems = []
+          __SAVE__(draft)
+          draft = nil
+          rows = __LIST__()
+        rescue Lyn::RpcError => err
+          labels = { __LABELS__ }
+          errors = err.data ? err.data["errors"] : nil
+          problems = errors ? errors.keys.map { |k| "#{labels[k]} #{errors[k].join(", ")}" } : [err.message]
+        end
+
+        return (
+          <section style="max-width:1040px;margin:24px auto;padding:20px;font:14px/1.5 system-ui,sans-serif">
+            <header style="display:flex;gap:10px;align-items:center;margin-bottom:14px">
+              <h1 style="margin:0 auto 0 0;font-size:20px">__TITLE__</h1>
+              <button onClick={-> { problems = []; draft = blank }}>New __NOUN__</button>
+            </header>
+            {draft ? (
+              <form onSubmit={save} style="display:grid;gap:10px;padding:14px;margin-bottom:14px;background:#f8fafc;border-radius:8px">
+                {problems.map { |p| <p key={p} style="color:#b91c1c;margin:0">{p}</p> }}
+      __INPUTS__
+                <div>
+                  <button type="submit">Save</button>
+                  <button type="button" onClick={-> { draft = nil }}>Cancel</button>
+                </div>
+              </form>
+            ) : nil}
+            <VirtualList rows={rows} columns={[__LIST_COLUMNS__]} height={520} />
+          </section>
+        )
+      end
+    LYNR
 
     TEMPLATE = <<~'LYNR'
       # __TITLE__: list, create, edit and delete the rows of the __TABLE__ table.

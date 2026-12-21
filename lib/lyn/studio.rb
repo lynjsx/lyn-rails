@@ -2,25 +2,41 @@
 
 require "json"
 require "ipaddr"
+require "uri"
+require "digest"
+require "fileutils"
 require_relative "version"
 require_relative "env"
+require_relative "port_info"
+require_relative "scaffold"
+require_relative "ui_registry"
 require_relative "http/response"
 require_relative "runtime/live_hub"
+require_relative "studio/sql_guard"
+require_relative "studio/profiler"
 
 module Lyn
-  # Built-in Developer Management UI at `/_lyn/studio` (auto-enabled in dev / `lynr serve`),
-  # sharing the unified Lyn Studio layout (topbar, collapsible left sidebar, dark/light theme,
-  # Overview + Environment (secrets with their middle hidden), Routes & RPC Playground, the component graph, Live Hub Monitor, Diagnostics,
-  # and live Request Profiler).
+  # Lyn Studio at `/_lyn/studio` (development only: `lynr serve`, never in production). The page is lib/lyn/ui/studio.html,
+  # the same file in every Lyn port; this class serves it and answers its API as lyn-php's docs/studio-api.md says:
+  # overview, routes and RPC, the component graph, auth and middleware, impersonation, the database (tables, SQL
+  # runner, migrations, queue), the cache, the UI kit and the online component explorer, the CRUD generator, bundles,
+  # the request profiler and diagnostics.
+  #
+  # Guards, in order: the Host (DNS rebinding), cross-site requests, the peer (this machine only), then per action:
+  # "studio call" (X-Lyn-Studio: 1 and same-origin), "mutation" (POST and a studio call) or "frame" (Sec-Fetch-Site:
+  # same-origin, for the remote demo page).
   class Studio
     SECRET_ENV_RE = /(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL)/i
+    HEADER = "x-lyn-studio"
+    HOSTS_ENV = "LYN_STUDIO_HOSTS"
+    LOOPBACK_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
 
-    def initialize(project, profiler)
+    # global_middlewares: a callable listing the app's middleware (App#use and lyn.json "middleware") by name
+    def initialize(project, profiler, global_middlewares: nil)
       @project = project
       @profiler = profiler
+      @global_middlewares = global_middlewares
     end
-
-    LOOPBACK_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
 
     def handle(req)
       if (refusal = access_refusal(req))
@@ -28,116 +44,220 @@ module Lyn
       end
       res = route(req)
       res["cache-control"] = "no-store"
-      res["x-frame-options"] = "DENY"
+      res["x-content-type-options"] = "nosniff"
+      res["x-frame-options"] = "DENY" unless res.headers.key?("x-frame-options")
+      res["referrer-policy"] = "no-referrer"
       res
     end
 
-    private
-
-    # Studio shows the project's paths, routes and ENV, and can publish Live events: it answers only this machine.
-    # - the peer must be loopback, and no forwarded-for hop may say the request came from elsewhere (a proxy on
-    #   this machine passing on someone else's request)
-    # - Host must be a loopback name (or one in config.studio_hosts): a page on a DNS-rebinding domain reaches
-    #   127.0.0.1 with its own name as Host
-    # - anything but GET needs X-Lyn-Studio: 1 (a header no form or no-cors fetch can send) and a same-origin request
+    # Why a request to Studio (or the hot reloader's /_lyn/hmr) is refused, or nil. Studio shows the project's paths,
+    # routes and ENV, runs SQL and signs in as other users: it answers only this machine.
+    # - Host must be localhost, *.localhost, a loopback address, or a name in LYN_STUDIO_HOSTS / config.studio_hosts:
+    #   a page on a DNS-rebinding domain reaches 127.0.0.1 with its own name as Host
+    # - nothing a browser says came from another site (Sec-Fetch-Site: cross-site, or an Origin that isn't this host)
+    # - the peer must be loopback, and no forwarded-for hop may say the request came from elsewhere
     def access_refusal(req)
-      cfg = @project.config
-      forwarded = req.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
-      local = req.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
-      return studio_forbidden("Lyn Studio is only available from this machine") unless local
-
       host = req.host_name
-      allowed_hosts = LOOPBACK_HOSTS + Array(cfg.studio_hosts).map { |h| h.to_s.downcase }
-      unless host.empty? || allowed_hosts.include?(host)
-        return studio_forbidden("Lyn Studio does not answer to Host #{host}")
+      unless host.empty? || allowed_host?(host)
+        return error_json("Lyn Studio doesn't answer to the host name '#{host}': only to localhost, *.localhost, this " \
+                          "machine's addresses and the names you allow, so that a page on another site can't reach it " \
+                          "through DNS rebinding. To open Studio at this name, add #{HOSTS_ENV}=#{host} to .env.", 403)
       end
-
-      unless %w[GET HEAD].include?(req.method)
-        if req.header("x-lyn-studio") != "1" || req.cross_site?
-          return studio_forbidden("Lyn Studio requests must come from Studio itself")
-        end
+      if req.header("sec-fetch-site").to_s.strip.downcase == "cross-site"
+        return error_json("Lyn dev tools do not answer requests from other sites. Open the URL directly.", 403)
+      end
+      if (err = cross_origin_error(req))
+        return err
+      end
+      forwarded = req.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
+      unless req.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
+        return error_json("Lyn Studio is only available from this machine", 403)
       end
       nil
     end
 
-    public :access_refusal
+    private
+
+    def allowed_host?(host)
+      return true if LOOPBACK_HOSTS.include?(host) || host.end_with?(".localhost") || loopback_ip?(host)
+      listed = Array(@project.config.studio_hosts) + [Lyn::Env.loaded(HOSTS_ENV), ENV[HOSTS_ENV]].compact.flat_map { |v| v.to_s.split(",") }
+      listed.map { |h| h.to_s.strip.downcase.sub(/\A\[/, "").sub(/\](:\d+)?\z/, "").sub(/:\d+\z/, "") }.include?(host)
+    end
 
     def loopback_ip?(ip)
-      IPAddr.new(ip.delete_prefix("[").delete_suffix("]")).loopback?
+      IPAddr.new(ip.to_s.delete_prefix("[").delete_suffix("]")).loopback?
     rescue IPAddr::Error, ArgumentError
       false
     end
 
-    def studio_forbidden(message)
-      Http::Response.json({ "ok" => false, "error" => message }, status: 403,
-                                                                headers: { "cache-control" => "no-store" })
+    def error_json(message, status, headers = {})
+      Http::Response.json({ "error" => message }, status: status, headers: headers)
+    end
+
+    # An Origin (other than "null") must name this Host: the same host and port (80/443 by scheme when Host has none)
+    def cross_origin_error(req)
+      origin = req.header("origin").to_s.strip
+      return nil if origin.empty? || origin == "null"
+      uri = begin
+        URI.parse(origin)
+      rescue URI::InvalidURIError
+        nil
+      end
+      host_header = req.header("host").to_s.strip.downcase
+      if uri.nil? || uri.host.nil? || host_header.empty?
+        return error_json("Cross-origin requests to Lyn Studio are not allowed", 403)
+      end
+      default_port = uri.scheme.to_s.downcase == "https" ? 443 : 80
+      have = host_header.match?(/(?:\]|\A[^:\[]*):\d+\z/) ? host_header : "#{host_header}:#{default_port}"
+      origin_host = uri.host.downcase
+      origin_host = "[#{origin_host}]" if origin_host.include?(":") && !origin_host.start_with?("[")
+      have == "#{origin_host}:#{uri.port || default_port}" ? nil : error_json("Cross-origin requests to Lyn Studio are not allowed", 403)
+    end
+
+    # A call made by Studio's own page: X-Lyn-Studio (another site can't add it without a CORS preflight Studio never
+    # answers), and nothing that says another site sent it
+    def studio_call(req)
+      return error_json("Missing X-Lyn-Studio header", 403) unless req.header(HEADER) == "1"
+      site = req.header("sec-fetch-site").to_s.strip.downcase
+      return error_json("Cross-site requests to Lyn Studio are not allowed", 403) unless site.empty? || %w[same-origin none].include?(site)
+      cross_origin_error(req) || yield
+    end
+
+    def mutation(req, &block)
+      return error_json("Method Not Allowed", 405, { "allow" => "POST" }) unless req.method == "POST"
+      studio_call(req, &block)
+    end
+
+    # A page Studio loads into its own iframe (it can't carry a header): the browser must say it is same-origin.
+    # Without Sec-Fetch-Site the page is refused rather than trusted, because it runs code.
+    def frame(req)
+      unless req.header("sec-fetch-site").to_s.strip.downcase == "same-origin"
+        return Http::Response.text("Lyn Studio only shows this page inside Studio itself (it needs a browser that sends " \
+                                   "Sec-Fetch-Site: same-origin).", status: 403)
+      end
+      cross_origin_error(req) || yield
     end
 
     def route(req)
       base = @project.config.studio_path.chomp("/")
       sub = req.path.delete_prefix(base)
-      sub = "/" if sub.empty?
-
-      if sub == "/api/env/reveal"
-        # A secret's full value: a POST from Studio's own page only (X-Lyn-Studio and same-origin, checked in
-        # access_refusal), so no other site can read it
-        return Http::Response.json({ "ok" => false, "error" => "Use POST" }, status: 405, headers: { "allow" => "POST" }) unless req.method == "POST"
-        return env_reveal(req)
+      if sub == "" || sub == "/"
+        return Http::Response.html(render_html) if %w[GET HEAD].include?(req.method)
+        return error_json("Method Not Allowed", 405, { "allow" => "GET, HEAD" })
       end
+      return Http::Response.text("Not Found", status: 404) unless sub.start_with?("/api/")
+      api(sub.delete_prefix("/api/"), req)
+    rescue StandardError, ScriptError => e
+      error_json(e.message, 500)
+    end
 
-      case [req.method, sub]
-      when ["GET", "/"]
-        Http::Response.html(render_html(base), headers: { "cache-control" => "no-store" })
-      when ["GET", "/api/graph"]
-        # Components, props, what renders what, and the contexts each component reads or writes
-        graph_response
-      when ["GET", "/api/overview"]
-        Http::Response.json(overview_payload)
-      when ["GET", "/api/routes"]
-        Http::Response.json(routes_payload)
-      when ["GET", "/api/live"]
-        Http::Response.json(live_payload)
-      when ["POST", "/api/live/notify"]
-        data = req.json || {}
-        ch = data["channel"].to_s.strip
-        return Http::Response.json({ "ok" => false, "error" => "Channel required" }, status: 400) if ch.empty?
-        ev = Runtime::LiveHub.notify(ch, data["payload"])
-        Http::Response.json({ "ok" => true, "event" => { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts } })
-      when ["GET", "/api/diagnostics"]
-        Http::Response.json(diagnostics_payload)
-      when ["GET", "/api/profiler"]
-        Http::Response.json({ "entries" => @profiler.entries })
-      when ["POST", "/api/profiler/clear"]
-        @profiler.clear!
-        Http::Response.json({ "ok" => true })
-      when ["GET", "/api/database"]
-        Http::Response.json(database_payload)
-      when ["GET", "/api/database/table"]
-        table_response(req.query["connection"].to_s, req.query["table"].to_s, req.query["page"].to_i)
-      when ["POST", "/api/database/migrate"]
-        migrate_response
-      when ["GET", "/api/queue"]
-        Http::Response.json(defined?(Lyn::Queue) ? Lyn::Queue.stats : { "queued" => 0, "running" => 0, "completed" => 0, "failed" => 0, "recent" => [] })
-      else
-        Http::Response.json({ "ok" => false, "error" => "Studio endpoint not found" }, status: 404)
+    def api(action, req)
+      case action
+      when "overview" then overview
+      when "routes" then json(routes_payload)
+      when "graph" then json(@project.graph)
+      when "services" then json(services_payload)
+      when "middlewares" then json(middlewares_payload)
+      when "impersonation" then json(impersonation_payload(req))
+      when "impersonation/start" then mutation(req) { impersonate_start(req) }
+      when "impersonation/stop" then mutation(req) { impersonate_stop(req) }
+      # A secret's full value: a POST from Studio's own page only, so no other site can read it
+      when "env/reveal" then mutation(req) { env_reveal(req) }
+      when "db/tables" then db_tables
+      when "db/rows" then db_rows(req)
+      when "db/query" then mutation(req) { db_query(req) }
+      when "migrations" then migrations
+      when "migrations/run" then mutation(req) { migrations_run }
+      when "migrations/rollback" then mutation(req) { migrations_rollback }
+      when "queue" then json(queue_payload)
+      when "queue/work" then mutation(req) { queue_work(req) }
+      when "queue/retry" then mutation(req) { queue_retry(req) }
+      when "queue/forget" then mutation(req) { queue_forget(req) }
+      when "cache" then json(cache_payload)
+      when "cache/forget" then mutation(req) { cache_forget(req) }
+      when "cache/flush" then mutation(req) { json({ "ok" => !!Lyn::Cache.flush }) }
+      when "profiler" then json({ "entries" => @profiler.entries })
+      when "profiler/clear" then mutation(req) { @profiler.clear! && json({ "ok" => true }) }
+      when "ui/catalog" then json(ui_catalog)
+      # These fetch code from GitHub (and the demo runs it): a GET from another site must not reach them
+      when "ui/remote" then studio_call(req) { ui_remote(req) }
+      when "ui/remote/preview" then studio_call(req) { ui_remote_preview(req) }
+      when "ui/remote/demo" then frame(req) { ui_remote_demo(req) }
+      when "ui/remote/install" then mutation(req) { ui_remote_install(req) }
+      when "ui/add" then mutation(req) { ui_add(req) }
+      when "ui/crud" then mutation(req) { ui_crud(req) }
+      when "ui/export" then mutation(req) { ui_export(req) }
+      when "ui/install" then mutation(req) { ui_install(req) }
+      when "diagnostics" then json(diagnostics_payload)
+      # lyn-ruby's Live Hub monitor (not on the shared page)
+      when "live" then json(live_payload)
+      when "live/notify" then mutation(req) { live_notify(req) }
+      else error_json("Unknown studio endpoint", 404)
       end
     end
 
-    def redacted_env
-      out = {}
-      ENV.keys.sort.each do |k|
-        next unless k.start_with?("LYN_", "RAILS_", "RACK_", "RUBY", "PORT", "HOST") || k == "APP_ENV"
-        # ... and the password in a URL (redis://:secret@host), whatever the variable is called
-        val = ENV[k].to_s.gsub(%r{(://)[^/@\s]*@}, "\\1••••@")
-        out[k] = SECRET_ENV_RE.match?(k) ? "•••••••• (redacted)" : val
-      end
-      out
+    def json(data, status: 200)
+      Http::Response.json(data, status: status)
     end
 
-    # Studio's Environment view: the LYN_ / RAILS_ / RACK_ ... process variables plus every value loaded from a .env
-    # file by Lyn::Env.load. A secret arrives with its middle hidden (`sk_l••••••••3f9a`) and `masked` set, and so
-    # does a value whose URL password is hidden; the full value is only sent when asked for, through env/reveal,
-    # and only for a value from a .env file.
+    def body(req)
+      data = req.json
+      data.is_a?(Hash) ? data : {}
+    rescue StandardError
+      {}
+    end
+
+    def truthy?(value)
+      [true, 1, "1", "true", "on", "yes"].include?(value)
+    end
+
+    def rel_path(file)
+      root = @project.config.root.chomp(File::SEPARATOR) + File::SEPARATOR
+      file.to_s.start_with?(root) ? file.to_s.delete_prefix(root) : file.to_s
+    end
+
+    # --- Overview ---------------------------------------------------------------------------------------------------
+
+    def overview
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      @project.refresh!
+      refresh_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
+      comps = @project.components.values
+      interactive = comps.count { |c| c[:def].is_interactive }
+      entries = @profiler.entries
+      connected = Db.connected?
+      tables = connected ? Db.connection.tables : []
+      json({
+             "root" => @project.config.root,
+             "navigation" => @project.config.navigation,
+             "filesCount" => @project.compiled_files.size,
+             "componentsCount" => comps.size,
+             "interactiveComponentsCount" => interactive,
+             "staticComponentsCount" => comps.size - interactive,
+             "pagesCount" => @project.page_routes.size,
+             "endpointsCount" => @project.endpoint_routes.size,
+             "serverFunctionsCount" => @project.server_registry.names.size,
+             "dbConnected" => connected,
+             "dbDriver" => connected ? SqlGuard.driver_of(Db.connection) : nil,
+             "tablesCount" => tables.size,
+             "recentRequests" => entries.size,
+             "recentErrors" => entries.count { |e| e["status"].to_i >= 500 || e["error"] },
+             "lastCompile" => @project.last_compile,
+             "refreshMs" => refresh_ms,
+             "env" => env_rows,
+             "framework" => PortInfo.framework,
+             "features" => PortInfo::STUDIO_FEATURES,
+             "text" => PortInfo.studio_text,
+             # lyn-ruby's own
+             "hotReload" => @project.config.hot_reload,
+             "rpcPath" => @project.config.rpc_path,
+             "livePath" => @project.config.live_path
+           })
+    end
+
+    # The LYN_ / RAILS_ / RACK_ ... process variables plus every value loaded from a .env file by Lyn::Env.load. A
+    # secret arrives with its middle hidden and `masked` set, and so does a value whose URL password is hidden; the
+    # full value is only sent through env/reveal, and only for a value from a .env file.
     def env_rows
       rows = {}
       ENV.keys.sort.each do |k|
@@ -150,7 +270,6 @@ module Lyn
           shown = val.empty? ? "•••••••• (redacted)" : Lyn::Env.mask_middle(val)
           masked = true
         else
-          # ... and the password in a URL (redis://:secret@host), whatever the variable is called
           shown = val.gsub(%r{(://)[^/@\s]*@}, "\\1••••@")
           masked = shown != val
         end
@@ -159,828 +278,548 @@ module Lyn
     end
 
     def env_reveal(req)
-      data = req.json
-      data = {} unless data.is_a?(Hash)
-      key = data["key"].is_a?(String) ? data["key"] : ""
+      key = body(req)["key"]
+      key = "" unless key.is_a?(String)
       value = key.empty? ? nil : Lyn::Env.loaded(key)
-      return Http::Response.json({ "ok" => false, "error" => "Unknown .env variable" }, status: 404) if value.nil?
-      Http::Response.json({ "key" => key, "value" => value })
+      return error_json("Unknown .env variable", 404) if value.nil?
+      json({ "key" => key, "value" => value })
     end
 
-    def overview_payload
-      comps = @project.components.values
-      interactive = comps.count { |c| c[:def].is_interactive }
-      {
-        "framework" => "lyn-ruby",
-        "version" => Lyn::VERSION,
-        "rubyVersion" => RUBY_VERSION,
-        "root" => @project.config.root,
-        "navigation" => @project.config.navigation,
-        "hotReload" => @project.config.hot_reload,
-        "rpcPath" => @project.config.rpc_path,
-        "livePath" => @project.config.live_path,
-        "filesCount" => @project.compiled_files.size,
-        "componentsCount" => comps.size,
-        "interactiveComponentsCount" => interactive,
-        "staticComponentsCount" => comps.size - interactive,
-        "pagesCount" => @project.page_routes.size,
-        "endpointsCount" => @project.endpoint_routes.size,
-        "serverFunctionsCount" => @project.server_registry.names.size,
-        "liveChannelsCount" => Runtime::LiveHub.channel_patterns.size,
-        "liveCursor" => Runtime::LiveHub.cursor,
-        "env" => env_rows
-      }
+    # --- Routes, RPC, services, middleware ----------------------------------------------------------------------------
+
+    # A page's or function's declarations as display strings, written as in a .lynr file
+    def describe(defn)
+      out = []
+      if defn.auth
+        out << (defn.auth.ability.to_s.empty? ? "auth" : "auth #{defn.auth.ability.to_s.dump}")
+      end
+      out << "rate_limit max: #{defn.rate_limit.max}, per: #{defn.rate_limit.per}" if defn.rate_limit
+      names = Array(defn.middleware).flat_map { |m| m.respond_to?(:names) ? Array(m.names) : [m] }
+                                    .map { |m| m.to_s.match?(/\A[A-Z]/) ? m.to_s : ":#{m}" }
+      out << "middleware #{names.join(', ')}" unless names.empty?
+      Array(defn.permissions).each { |p| out << "permission #{p.key.to_s.dump}" }
+      out << "service #{defn.service.name.to_s.dump}" if defn.respond_to?(:service) && defn.service
+      meta = defn.admin&.meta
+      if meta && !(meta.respond_to?(:hidden) && meta.hidden)
+        out << "admin group: #{meta.group.to_s.dump}, type: #{meta.type.to_s.dump}"
+      end
+      out
+    end
+
+    def protected?(attrs)
+      attrs.any? { |a| a == "auth" || a.start_with?("auth ") }
+    end
+
+    # [[FunctionDef, file, the components of its file that call it]] for every server function
+    def server_functions
+      list = []
+      @project.compiled_files.each do |file, cf|
+        cf.functions.each do |fn|
+          next unless fn.called_from_handlers
+          word = /\b#{Regexp.escape(fn.name)}\b/
+          callers = cf.components.select { |c| c.prism_node.respond_to?(:slice) && c.prism_node.slice.match?(word) }.map(&:name)
+          list << [fn, file, callers]
+        end
+      end
+      list
+    end
+
+    def param_type(param)
+      case param.default_code.to_s.strip
+      when "Integer" then "Integer"
+      when "Float" then "Float"
+      when "String" then "String"
+      when /\A-?\d+\z/ then "Integer"
+      when /\A-?\d+\.\d+\z/ then "Float"
+      when /\A(?:true|false)\z/ then "Boolean"
+      when /\A["']/ then "String"
+      when /\A\[/ then "Array"
+      when /\A\{/ then "Hash"
+      else "Object"
+      end
+    end
+
+    def param_code(param)
+      case param.kind
+      when :opt then "#{param.name} = #{param.default_code}"
+      when :keyreq then "#{param.name}:"
+      when :keyopt then "#{param.name}: #{param.default_code}"
+      when :rest then "*#{param.name}"
+      when :keyrest then "**#{param.name}"
+      else param.name.to_s
+      end
     end
 
     def routes_payload
-      rpcs = []
-      @project.compiled_files.each_value do |cf|
-        cf.functions.each do |fn|
-          next unless fn.called_from_handlers
-          rpcs << {
-            "name" => fn.name,
-            "file" => rel_path(cf.file),
-            "line" => fn.line,
-            "params" => fn.params.map { |p| { "name" => p.name, "kind" => p.kind.to_s, "default" => p.default_code } },
-            "auth" => fn.auth ? (fn.auth.ability || "authenticated") : nil,
-            "rateLimit" => fn.rate_limit ? "#{fn.rate_limit.max}/#{fn.rate_limit.per}s" : nil
-          }
-        end
-      end
-
+      @project.refresh!
       {
         "pages" => @project.page_routes.map do |r|
-          {
-            "pattern" => r.pattern,
-            "component" => r.comp_def.name,
-            "interactive" => r.comp_def.is_interactive,
-            "file" => rel_path(r.file),
-            "line" => r.comp_def.line
-          }
+          { "method" => "GET", "path" => r.pattern, "component" => r.comp_def.name,
+            "layouts" => r.layouts.map { |_mod, name, comp| (f = @project.layout_file(comp)) ? "#{rel_path(f)}:#{name}" : name },
+            "attributes" => describe(r.comp_def), "file" => rel_path(r.file), "line" => r.comp_def.line,
+            "interactive" => r.comp_def.is_interactive }
         end,
         "endpoints" => @project.endpoint_routes.map do |r|
-          {
-            "methods" => r.methods,
-            "pattern" => r.pattern,
-            "fn" => r.fn_def.name,
-            "auth" => r.fn_def.auth ? (r.fn_def.auth.ability || "authenticated") : nil,
-            "file" => rel_path(r.file),
-            "line" => r.fn_def.line
-          }
+          { "method" => r.methods.join("|"), "path" => r.pattern, "function" => r.fn_def.name,
+            "params" => r.fn_def.params.map(&:name), "attributes" => describe(r.fn_def),
+            "file" => rel_path(r.file), "line" => r.fn_def.line }
         end,
-        "rpcs" => rpcs
+        "serverFunctions" => server_functions.map do |fn, file, callers|
+          { "function" => fn.name, "path" => rel_path(file), "line" => fn.line, "callers" => callers,
+            "params" => fn.params.map { |p| { "name" => p.name, "type" => param_type(p), "optional" => %i[opt keyopt rest keyrest].include?(p.kind) } },
+            "signature" => "#{fn.name}(#{fn.params.map { |p| param_code(p) }.join(', ')})",
+            "attributes" => describe(fn) }
+        end
       }
     end
 
-    def graph_response
-      Http::Response.json(@project.graph)
-    rescue StandardError, ScriptError => e
-      Http::Response.json({ "ok" => false, "error" => e.message }, status: 500)
-    end
-
-    def live_payload
+    def services_payload
+      owned = Hash.new { |h, k| h[k] = [] }
+      @project.compiled_files.each_value do |cf|
+        cf.functions.each { |fn| owned[fn.service.name.to_s] << fn.name if fn.service }
+      end
       {
-        "cursor" => Runtime::LiveHub.cursor,
-        "channels" => Runtime::LiveHub.channel_patterns,
-        "events" => Runtime::LiveHub.recent_events(limit: 50)
+        "self" => ENV["LYN_SPLIT_ROLE"].to_s.empty? ? "app" : ENV["LYN_SPLIT_ROLE"],
+        "services" => Lyn::Service.registry.map do |name, cfg|
+          urls = Array(cfg[:urls])
+          { "name" => name, "url" => cfg[:url], "urls" => urls, "replicas" => urls.length, "prefixes" => owned[name],
+            "timeoutSeconds" => cfg[:timeout], "retries" => [urls.length - 1, 0].max, "signed" => !cfg[:secret].to_s.empty? }
+        end
       }
     end
+
+    BUILTIN_MIDDLEWARE = [
+      { "name" => "auth", "usage" => 'auth  or  auth "admin"  (the line above a def)',
+        "description" => "Requires a signed-in user and, with an ability, a gate or permission (sign-in redirect or 401 on pages, 401/403 on endpoints and RPC)" },
+      { "name" => "rate_limit", "usage" => "rate_limit max: 60, per: 60",
+        "description" => "Per-client rate limit with HTTP 429 and Retry-After" },
+      { "name" => "middleware", "usage" => "middleware :billing, Audit",
+        "description" => "Runs named Lyn::Middleware (or a class with .call) around one page, endpoint or server function" },
+      { "name" => "permission", "usage" => 'permission "orders.view"',
+        "description" => "A permission object that the Admin Console's Access Control manages" },
+      { "name" => "Lyn::Middleware.define", "usage" => "Lyn::Middleware.define(:audit) { |req, next_fn| next_fn.call(req) }",
+        "description" => "Names a middleware for lyn.json \"middleware\" (every request) and for middleware lines" },
+      { "name" => "app.use", "usage" => "app.use { |req, next_fn| next_fn.call(req) }",
+        "description" => "Wraps every request of the app; add CORS or logging here" },
+      { "name" => "security_headers", "usage" => 'config.security_headers["x-frame-options"] = "DENY"',
+        "description" => "X-Content-Type-Options, X-Frame-Options, Referrer-Policy and COOP on every response (config.hsts adds HSTS on HTTPS)" }
+    ].freeze
+
+    def middlewares_payload
+      @project.refresh!
+      rows = @project.page_routes.map do |r|
+        attrs = describe(r.comp_def)
+        { "kind" => "page", "method" => "GET", "target" => r.pattern, "symbol" => r.comp_def.name, "middlewares" => attrs,
+          "protected" => protected?(attrs) }
+      end
+      @project.endpoint_routes.each do |r|
+        attrs = describe(r.fn_def)
+        rows << { "kind" => "endpoint", "method" => r.methods.join("|"), "target" => r.pattern, "symbol" => r.fn_def.name,
+                  "middlewares" => attrs, "protected" => protected?(attrs) }
+      end
+      server_functions.each do |fn, _file, _callers|
+        attrs = describe(fn)
+        rows << { "kind" => "rpc", "method" => "RPC", "target" => "#{fn.name}()", "symbol" => fn.name, "middlewares" => attrs,
+                  "protected" => protected?(attrs) }
+      end
+      { "global" => @global_middlewares ? Array(@global_middlewares.call).map(&:to_s) : [], "builtin" => BUILTIN_MIDDLEWARE,
+        "routes" => rows }
+    end
+
+    # --- Impersonation ------------------------------------------------------------------------------------------------
+
+    def real_user(req)
+      @project.config.auth_resolver ? @project.config.auth_resolver.call(req) : Lyn::Auth.user_from_request(req)
+    rescue StandardError
+      nil
+    end
+
+    # imp: {user:, by:} or nil; :request reads it from the request's cookie
+    def impersonation_state(req, imp = :request)
+      imp = Lyn::Auth.impersonation(req) if imp == :request
+      user = imp ? imp[:user] : real_user(req)
+      { "currentUser" => user.is_a?(Hash) ? Lyn::Auth.public_user(user) : user,
+        "isImpersonating" => !imp.nil?, "impersonatorId" => imp && imp[:by] }
+    end
+
+    def impersonation_payload(req)
+      impersonation_state(req).merge("accounts" => Lyn::Auth.impersonatable_accounts(50))
+    end
+
+    def impersonate_start(req)
+      data = body(req)
+      id = data["id"].nil? ? "" : data["id"].to_s
+      email = data["email"].nil? ? "" : data["email"].to_s
+      return error_json("Specify an account id or email to impersonate", 400) if id.empty? && email.empty?
+      id_col = Lyn::Auth.id_column.to_s
+      target = Lyn::Auth.impersonatable_accounts(100).find do |acc|
+        (!id.empty? && (acc.key?(id_col) ? acc[id_col] : acc["id"]).to_s == id) ||
+          (!email.empty? && acc["email"].to_s.casecmp?(email))
+      end
+      return error_json("No account with that id or email", 404) unless target
+      by = real_user(req)
+      by_id = by.is_a?(Hash) ? (by[id_col] || by["id"]) : nil
+      res = json({ "ok" => true }.merge(impersonation_state(req, { user: target, by: by_id })))
+      res.add_header("set-cookie", Lyn::Auth.impersonation_cookie(target, by: by_id))
+      res
+    end
+
+    def impersonate_stop(req)
+      res = json({ "ok" => true }.merge(impersonation_state(req, nil)))
+      res.add_header("set-cookie", Lyn::Auth.stop_impersonation_cookie)
+      res
+    end
+
+    # --- Database (the default connection) -----------------------------------------------------------------------------
+
+    def db_tables
+      return json({ "connected" => false, "tables" => [] }) unless Db.connected?
+      conn = Db.connection
+      json({ "connected" => true, "driver" => SqlGuard.driver_of(conn),
+             "tables" => conn.tables.map { |t| { "name" => t, "rows" => conn.table(t).count, "columns" => conn.columns(t).map { |c| { "name" => c } } } } })
+    end
+
+    SECRET_COLUMN_RE = /passw|secret|token|api_?key|salt|otp/i
+
+    def db_rows(req)
+      return error_json("Database is not connected", 400) unless Db.connected?
+      conn = Db.connection
+      table = req.query["table"].to_s
+      return error_json("Unknown table", 404) if table.empty? || !conn.tables.include?(table)
+      page = [req.query["page"].to_i, 1].max
+      per_page = (req.query["perPage"] || 25).to_i.clamp(1, 100)
+      total = conn.table(table).count
+      cols = conn.columns(table)
+      q = conn.table(table)
+      q = q.order_by("id", :desc) if cols.include?("id")
+      # (a password hash or token stays hidden; the SQL runner shows it to whoever asks for it)
+      items = q.limit(per_page).offset((page - 1) * per_page).get.map do |row|
+        row.to_h { |k, v| [k, SECRET_COLUMN_RE.match?(k.to_s) && !v.nil? ? "••••••••" : v] }
+      end
+      json({ "items" => items, "total" => total, "page" => page, "perPage" => per_page,
+             "lastPage" => [(total + per_page - 1) / per_page, 1].max, "columns" => cols.map { |c| { "name" => c } } })
+    end
+
+    def db_query(req)
+      return error_json("Database is not connected", 400) unless Db.connected?
+      data = body(req)
+      sql = data["sql"].to_s.strip
+      return error_json("SQL query is required", 400) if sql.empty?
+      conn = Db.connection
+      problem = SqlGuard.problem(sql, SqlGuard.driver_of(conn))
+      if problem && !truthy?(data["allowWrite"])
+        return error_json("Not run, because #{problem}. To run it anyway, enable \"Allow write queries\"", 403)
+      end
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      if problem.nil?
+        rows = conn.read_only_query(sql)
+        ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
+        return json({ "type" => "select", "rows" => rows.first(200), "count" => rows.length, "durationMs" => ms })
+      end
+      affected = conn.write_statement(sql)
+      ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
+      json({ "type" => "statement", "affected" => affected, "durationMs" => ms })
+    rescue Lyn::Db::Error => e
+      error_json(e.message, 422)
+    end
+
+    def migration_rows
+      Db::Migrator.new.status(@project.config.migrations_path).map do |name, at, batch|
+        { "migration" => name, "status" => at ? "ran" : "pending", "batch" => batch, "ran_at" => at }
+      end
+    end
+
+    def migrations
+      return json({ "connected" => false, "migrations" => [] }) unless Db.connected?
+      json({ "connected" => true, "directory" => rel_path(@project.config.migrations_path), "migrations" => migration_rows })
+    end
+
+    def migrations_run
+      return error_json("Database is not connected", 400) unless Db.connected?
+      applied = Db::Migrator.new.run_dir(@project.config.migrations_path)
+      json({ "ok" => true, "applied" => applied, "migrations" => migration_rows })
+    rescue StandardError => e
+      error_json(e.message, 422)
+    end
+
+    def migrations_rollback
+      return error_json("Database is not connected", 400) unless Db.connected?
+      undone = Db::Migrator.new.rollback(@project.config.migrations_path, steps: 1)
+      json({ "ok" => true, "rolledBack" => undone, "migrations" => migration_rows })
+    rescue StandardError => e
+      error_json(e.message, 422)
+    end
+
+    # --- Queue (Lyn::Queue: memory, a folder or the _lyn_jobs table; one queue, "default") -----------------------------
+
+    def queue_stats(jobs = Lyn::Queue.all_jobs)
+      now = Time.now.to_f
+      queued = jobs.select { |j| j["status"] == "queued" }
+      running = jobs.count { |j| j["status"] == "running" }
+      {
+        "pending" => queued.count { |j| j["available_at"].to_f <= now },
+        "delayed" => queued.count { |j| j["available_at"].to_f > now },
+        "reserved" => running,
+        "failed" => jobs.count { |j| j["status"] == "failed" },
+        "completed" => jobs.count { |j| j["status"] == "completed" },
+        "queues" => queued.empty? && running.zero? ? {} : { "default" => queued.length + running }
+      }
+    end
+
+    def iso(time)
+      time ? Time.at(time.to_f).utc.strftime("%Y-%m-%dT%H:%M:%SZ") : nil
+    end
+
+    def queue_payload
+      jobs = Lyn::Queue.all_jobs
+      active = jobs.select { |j| %w[queued running].include?(j["status"]) }.last(50).reverse
+      failed = jobs.select { |j| j["status"] == "failed" }.last(50).reverse
+      {
+        "connected" => true, "initialized" => true, "store" => Lyn::Queue.manager.class.name.split("::").last,
+        "stats" => queue_stats(jobs),
+        "jobs" => active.map do |j|
+          { "id" => Lyn::Queue.numeric_id(j["id"]), "jobId" => j["id"], "queue" => "default", "name" => j["name"],
+            "payload" => j["payload"], "attempts" => j["attempts"], "maxAttempts" => j["max_attempts"],
+            "priority" => j["priority"], "availableAt" => iso(j["available_at"]),
+            "reservedAt" => nil, "reservedBy" => nil, "leaseUntil" => iso(j["lease_until"]),
+            "uniqueKey" => j["unique_key"], "lastError" => j["error"], "createdAt" => iso(j["created_at"]) }
+        end,
+        "failed" => failed.map do |j|
+          { "id" => Lyn::Queue.numeric_id(j["id"]), "jobId" => j["id"], "queue" => "default", "name" => j["name"],
+            "payload" => j["payload"], "exception_class" => "StandardError", "error_message" => j["error"].to_s,
+            "attempts" => j["attempts"], "created_at" => iso(j["created_at"]) }
+        end,
+        "progress" => jobs.reject { |j| j["status"] == "queued" && j["percent"].to_i.zero? }.last(25).reverse.map do |j|
+          { "jobId" => j["id"], "queue" => "default", "name" => j["name"], "status" => j["status"], "progress" => j["percent"],
+            "message" => j["message"], "error" => j["error"], "updatedAt" => nil }
+        end
+      }
+    end
+
+    def queue_work(req)
+      max = (body(req)["maxJobs"] || 25).to_i.clamp(1, 100)
+      processed = 0
+      processed += 1 while processed < max && Lyn::Queue.work_next
+      json({ "ok" => true, "processed" => processed, "stats" => queue_stats })
+    end
+
+    def job_id_of(value)
+      Lyn::Queue.job_id(value) || (value.is_a?(String) && value.match?(/\Ajob_[0-9a-f]{12}\z/) ? value : nil)
+    end
+
+    def queue_retry(req)
+      data = body(req)
+      return json({ "ok" => true, "retried" => Lyn::Queue.retry_all, "stats" => queue_stats }) if truthy?(data["all"])
+      id = job_id_of(data["id"])
+      return error_json("Specify a failed job id or all=true", 400) unless id
+      new_id = Lyn::Queue.retry(id)
+      return error_json("No failed job #{data['id']}", 404) unless new_id
+      json({ "ok" => true, "retried" => 1, "jobId" => Lyn::Queue.numeric_id(new_id), "stats" => queue_stats })
+    end
+
+    def queue_forget(req)
+      data = body(req)
+      return json({ "ok" => true, "removed" => Lyn::Queue.flush_failed, "stats" => queue_stats }) if truthy?(data["all"])
+      id = job_id_of(data["id"])
+      return error_json("Specify a failed job id or all=true", 400) unless id
+      removed = Lyn::Queue.forget(id)
+      json({ "ok" => removed, "removed" => removed ? 1 : 0, "stats" => queue_stats })
+    end
+
+    # --- Cache: the keys, never the values (those may be what one visitor saw) ---------------------------------------
+
+    def cache_payload
+      out = { "store" => Lyn::Cache.store.class.name.split("::").last, "listed" => Lyn::Cache.listed?, "entries" => [],
+              "now" => Time.now.to_i, "error" => nil }
+      begin
+        out["entries"] = Lyn::Cache.entries(200) || []
+      rescue StandardError => e
+        out["error"] = e.message
+      end
+      out
+    end
+
+    def cache_forget(req)
+      key = body(req)["key"]
+      return error_json("Missing key", 422) unless key.is_a?(String) && !key.empty?
+      json({ "ok" => !!Lyn::Cache.forget(key) })
+    end
+
+    # --- UI kit, online explorer, generators, bundles -----------------------------------------------------------------
+
+    def components_dir
+      @project.config.components_path
+    end
+
+    def installed?(name)
+      File.exist?(File.join(components_dir, "#{name}.lynr")) || @project.components.key?(name.to_s)
+    end
+
+    def ui_catalog
+      @project.refresh!
+      {
+        "catalog" => UiKit.catalog.map { |c| c.reject { |k, _| k == "file" }.merge("installed" => installed?(c["name"])) },
+        "componentsDir" => rel_path(components_dir),
+        "componentsNamespace" => nil,
+        "tables" => Db.connected? ? Db.connection.tables.reject { |t| t.start_with?("_lyn_") } : [],
+        "files" => @project.compiled_files.keys.map { |f| rel_path(f) }.sort
+      }
+    end
+
+    def remote_args(params)
+      repo = params["repo"].to_s.strip
+      branch = params["branch"].to_s.strip
+      [repo.empty? ? UiRemote::DEFAULT_REPO : repo, branch.empty? ? UiRemote::DEFAULT_BRANCH : branch]
+    end
+
+    def ui_remote(req)
+      repo, branch = remote_args(req.query)
+      data = UiRemote.list(repo, branch, cache_dir: @project.config.cache_path, refresh: req.query["refresh"] == "1")
+      data["items"] = data["items"].map do |item|
+        item.merge("installed" => installed?(File.basename(item["file"].to_s).delete_suffix(".lyn-ui.json").delete_suffix(".lynr")))
+      end
+      json(data.merge("componentsDir" => rel_path(components_dir), "componentsNamespace" => nil))
+    rescue UiRemote::Error => e
+      error_json(e.message, 422)
+    end
+
+    def ui_remote_preview(req)
+      file = req.query["file"].to_s.strip
+      return error_json("File parameter is required", 400) if file.empty?
+      repo, branch = remote_args(req.query)
+      json(UiRemote.preview(file, repo, branch))
+    rescue UiRemote::Error => e
+      error_json(e.message, 422)
+    end
+
+    # The remote component and its demo (a component named Demo), compiled as a project of their own and rendered for
+    # Studio's iframe. It runs the fetched code, so the frame guard comes first.
+    def ui_remote_demo(req)
+      file = req.query["file"].to_s.strip
+      demo = req.query["demo"].to_s.strip
+      return Http::Response.text("Both file and demo parameters are required", status: 400) if file.empty? || demo.empty?
+      repo, branch = remote_args(req.query)
+      comp = UiRemote.preview(file, repo, branch)
+      demo_src = UiRemote.preview(demo, repo, comp["commit"])
+      key = Digest::SHA256.hexdigest("#{repo}@#{comp['commit']}:#{file}:#{demo}")[0, 16]
+      dir = File.join(@project.config.cache_path, "studio-demos", key)
+      FileUtils.mkdir_p(File.join(dir, "components"))
+      FileUtils.mkdir_p(File.join(dir, "pages"))
+      File.write(File.join(dir, "lyn.json"), JSON.generate({ "sources" => %w[components pages], "pages" => "pages",
+                                                             "navigation" => "mpa", "cache" => ".cache" }))
+      name = UiKit.sanitize_name(File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(".lynr"))
+      File.write(File.join(dir, "components", "#{name}.lynr"), comp["source"])
+      File.write(File.join(dir, "pages", "index.lynr"), demo_src["source"])
+      cfg = Config.load_file(dir)
+      cfg.assets_path = @project.config.assets_path
+      demo_project = Project.new(cfg)
+      route = demo_project.page_routes.find { |r| r.comp_def.name == "Demo" } || demo_project.page_routes.first
+      return Http::Response.text("The demo file has no Demo component", status: 422) unless route
+      html = demo_project.render_page_route(route, request_path: route.pattern)[:html].to_s
+      html = html.sub("<body>", '<body style="margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif">')
+      Http::Response.html(html, headers: { "x-frame-options" => "SAMEORIGIN" })
+    rescue UiRemote::Error, UiKit::Error, CompileError => e
+      Http::Response.text(e.message, status: 422)
+    end
+
+    def ui_remote_install(req)
+      data = body(req)
+      file = data["file"].to_s.strip
+      return error_json("Component file is required", 400) if file.empty?
+      repo, branch = remote_args(data)
+      # Install the commit the user looked at, not whatever the branch points to by now
+      commit = data["commit"].is_a?(String) && data["commit"].match?(/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/) ? data["commit"] : nil
+      res = UiRemote.install_pinned(file, components_dir, repo: repo, branch: branch, overwrite: truthy?(data["force"]),
+                                                          commit: commit)
+      @project.refresh!
+      json({ "ok" => true, "path" => rel_path(res["path"]), "namespace" => nil, "commit" => res["commit"], "sha256" => res["sha256"] })
+    rescue UiRemote::Error, UiKit::Error => e
+      error_json(e.message, 422)
+    end
+
+    def ui_add(req)
+      data = body(req)
+      name = data["name"].to_s.strip
+      return error_json("Component name is required", 400) if name.empty?
+      path = UiKit.add(name, components_dir, overwrite: truthy?(data["force"]))
+      @project.refresh!
+      json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
+    rescue UiKit::Error => e
+      error_json(e.message, 422)
+    end
+
+    def ui_crud(req)
+      data = body(req)
+      model = data["model"].to_s.strip
+      return error_json("Model or table name is required", 400) if model.empty?
+      res = Scaffold.generate(@project, model, fields: data["fields"], guard: truthy?(data["auth"]) ? "auth" : "",
+                                               force: truthy?(data["force"]), virtual: truthy?(data["virtual"]))
+      @project.refresh!(force: true)
+      json({ "ok" => true, "path" => rel_path(res[:path]), "component" => res[:component], "table" => res[:table],
+             "route" => res[:route], "mode" => res[:mode], "leftOut" => res[:left_out] })
+    rescue Scaffold::Error => e
+      error_json(e.message, 422)
+    end
+
+    def ui_export(req)
+      data = body(req)
+      rel = data["file"].to_s.strip.delete_prefix("/")
+      return error_json("Valid project .lynr file is required", 400) if rel.empty? || rel.include?("..")
+      root = File.realpath(@project.config.root)
+      abs = begin
+        File.realpath(File.join(root, rel))
+      rescue SystemCallError
+        nil
+      end
+      known = @project.compiled_files.keys.map { |f| File.exist?(f) ? File.realpath(f) : f }
+      unless abs && abs.end_with?(".lynr") && abs.start_with?(root + File::SEPARATOR) && known.include?(abs)
+        return error_json("Only .lynr files inside the project's source folders can be exported", 404)
+      end
+      meta = %w[name version author description].to_h { |k| [k, data[k].to_s.strip] }
+      json({ "ok" => true, "bundle" => UiKit.export(abs, meta) })
+    rescue UiKit::Error => e
+      error_json(e.message, 422)
+    end
+
+    def ui_install(req)
+      data = body(req)
+      raw = data["bundle"].to_s.strip
+      return error_json("Paste a .lyn-ui.json bundle to install", 400) if raw.empty?
+      path = UiKit.install(raw, components_dir, overwrite: truthy?(data["force"]))
+      @project.refresh!
+      json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
+    rescue UiKit::Error => e
+      error_json(e.message, 422)
+    end
+
+    # --- Diagnostics, live ----------------------------------------------------------------------------------------------
 
     def diagnostics_payload
       errors = @project.check!
-      files = @project.compiled_files.values.map do |cf|
-        {
-          "file" => rel_path(cf.file),
-          "jsBytes" => cf.js_code.bytesize,
-          "modules" => cf.used_modules,
-          "rbHelpers" => cf.used_rb,
-          "components" => cf.components.map do |c|
-            {
-              "name" => c.name,
-              "interactive" => c.is_interactive,
-              "stateVars" => c.state_vars.map(&:name),
-              "liveVars" => c.live_vars.map(&:name),
-              "callCount" => c.call_specs.size,
-              "line" => c.line
-            }
-          end
-        }
-      end
       {
-        "ok" => errors.empty?,
-        "errors" => errors.map { |e| { "file" => rel_path(e.file), "line" => e.line, "col" => e.col, "message" => e.raw_message } },
-        "files" => files
+        "files" => @project.compiled_files.size,
+        "problems" => errors.map { |e| { "message" => e.raw_message, "file" => rel_path(e.file), "line" => e.line.to_i, "column" => e.col.to_i } }
       }
     end
 
-    ROWS_PER_PAGE = 50
-    MAX_CELL = 300
-    SECRET_COLUMN_RE = /passw|secret|token|api_?key|salt|otp/i
-
-    def database_payload
-      dir = @project.config.migrations_path
-      {
-        "connections" => Db.connection_names.map do |name|
-          conn = Db.connection(name)
-          tables = conn.tables.map { |t| { "name" => t, "rows" => conn.table(t).count, "columns" => conn.columns(t) } }
-          { "name" => name.to_s, "dialect" => conn.dialect.to_s, "tables" => tables }
-        rescue StandardError => e
-          { "name" => name.to_s, "error" => e.message, "tables" => [] }
-        end,
-        # (a folder is only there in an app that uses Lyn's migrations: the list makes their table)
-        "migrations" => if Db.connected? && Dir.exist?(dir)
-                          Db::Migrator.new.status(dir).map { |name, at, batch| { "name" => name, "ranAt" => at, "batch" => batch } }
-                        else
-                          []
-                        end
-      }
-    rescue StandardError, ScriptError => e
-      { "connections" => [], "migrations" => [], "error" => e.message }
+    def live_payload
+      { "cursor" => Runtime::LiveHub.cursor, "channels" => Runtime::LiveHub.channel_patterns,
+        "events" => Runtime::LiveHub.recent_events(limit: 50) }
     end
 
-    # One page of a table's rows, as text: secrets masked, long values cut
-    def table_response(connection, table, page)
-      name = Db.connection_names.find { |n| n.to_s == connection }
-      conn = Db.connection(name) if name
-      return Http::Response.json({ "ok" => false, "error" => "No such table" }, status: 404) unless conn&.tables&.include?(table)
-      columns = conn.columns(table)
-      page = [page, 1].max
-      query = conn.table(table)
-      query = query.order_by("id", :desc) if columns.include?("id")
-      rows = query.limit(ROWS_PER_PAGE).offset((page - 1) * ROWS_PER_PAGE).get
-      cells = rows.map { |row| columns.map { |c| studio_cell(c, row[c]) } }
-      Http::Response.json({ "ok" => true, "columns" => columns, "rows" => cells, "page" => page,
-                            "pages" => [(conn.table(table).count + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE, 1].max })
+    def live_notify(req)
+      data = body(req)
+      ch = data["channel"].to_s.strip
+      return error_json("Channel required", 400) if ch.empty?
+      ev = Runtime::LiveHub.notify(ch, data["payload"])
+      json({ "ok" => true, "event" => { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts } })
     end
 
-    def studio_cell(column, value)
-      return nil if value.nil?
-      return "••••••••" if SECRET_COLUMN_RE.match?(column)
-      text = value.to_s.dup.force_encoding(Encoding::UTF_8)
-      return "(#{text.bytesize} bytes)" unless text.valid_encoding?
-      text.length > MAX_CELL ? "#{text[0, MAX_CELL]}…" : text
-    end
+    # --- The page -------------------------------------------------------------------------------------------------------
 
-    def migrate_response
-      return Http::Response.json({ "ok" => false, "error" => "No database is connected" }, status: 400) unless Db.connected?
-      Http::Response.json({ "ok" => true, "ran" => Db::Migrator.new.run_dir(@project.config.migrations_path) })
-    rescue StandardError, ScriptError => e
-      Http::Response.json({ "ok" => false, "error" => e.message }, status: 422)
-    end
-
-    def rel_path(file)
-      root = @project.config.root.chomp(File::SEPARATOR) + File::SEPARATOR
-      file.to_s.start_with?(root) ? file.to_s.delete_prefix(root) : file.to_s
-    end
-
-    # The component graph view is one file shared by every Lyn port
-    GRAPH_JS = File.read(File.join(__dir__, "studio-graph.js"), encoding: "UTF-8").freeze
-
-    def render_html(base)
-      page(base).sub("</body>") { "<script>\n#{GRAPH_JS}</script>\n</body>" }
-    end
-
-    def page(base)
-      rpc_path = @project.config.rpc_path
-      <<~HTML
-        <!doctype html>
-        <html lang="en">
-        <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>Lyn Studio — Developer Management UI</title>
-        <script>(()=>{try{const t=localStorage.getItem('lyn_studio_theme')||(matchMedia('(prefers-color-scheme:light)').matches?'light':'dark');document.documentElement.dataset.theme=t;}catch{}})();</script>
-        <style>
-          :root{--bg:#262626;--panel:#303030;--panel2:#3a3a3a;--code-bg:#1c1c1c;--border:#444444;--border-hover:#5c6385;--th-bg:rgba(255,255,255,.04);--text:#e6e6e6;--muted:#a6a6a6;--group:#8c8c8c;--accent:#8892bf;--accent2:#4f5b93;--accent-text:#c8cff0;--accent-soft:rgba(136,146,191,.2);--accent-border:rgba(136,146,191,.45);--btn-text:#ffffff;--link:#99a7e0;--ok:#34d399;--ok-text:#6ee7b7;--warn:#f59e0b;--warn-text:#fcd34d;--err:#f43f5e;--err-text:#fda4af;--info-text:#93c5fd;--teal-text:#c8cff0;--h1-border:#4f5b93;--tb-bg:#4f5b93;--tb-border:#353d66;--tb-active:#353d66;--tb-text:#eef0fa;--tb-pill-bg:rgba(0,0,0,.22);--tb-pill-border:rgba(255,255,255,.22);--side-bg:#222222;--side-border:#383838;--side-text:#cccccc;--side-muted:#8f8f8f;--side-hover:#2e2e2e;--side-active:#3d4775;--side-active-text:#ffffff;--topbar-h:52px;color-scheme:dark}
-          :root[data-theme="light"]{--bg:#f2f2f2;--panel:#ffffff;--panel2:#e6e8f2;--code-bg:#f7f7f7;--border:#cccccc;--border-hover:#8892bf;--th-bg:#eceef6;--text:#333333;--muted:#666666;--group:#999999;--accent:#4f5b93;--accent2:#8892bf;--accent-text:#364070;--accent-soft:rgba(79,91,147,.12);--accent-border:rgba(79,91,147,.35);--btn-text:#ffffff;--link:#336699;--ok:#059669;--ok-text:#047857;--warn:#d97706;--warn-text:#b45309;--err:#cc2244;--err-text:#b91c1c;--info-text:#336699;--teal-text:#4f5b93;--h1-border:#c4c9df;--tb-bg:#8892bf;--tb-border:#4f5b93;--tb-active:#4f5b93;--tb-text:#ffffff;--tb-pill-bg:rgba(53,61,102,.32);--tb-pill-border:rgba(255,255,255,.28);--side-bg:#333333;--side-border:#444444;--side-text:#d4d4d4;--side-muted:#999999;--side-hover:#404040;--side-active:#4f5b93;--side-active-text:#ffffff;color-scheme:light}
-          *{box-sizing:border-box}
-          body{margin:0;background:var(--bg);color:var(--text);font:14px/1.55 "Fira Sans",ui-sans-serif,system-ui,-apple-system,sans-serif;min-height:100vh;display:flex;flex-direction:column;overflow-x:hidden}
-          .topbar{position:sticky;top:0;z-index:30;height:var(--topbar-h);background:var(--tb-bg);border-bottom:4px solid var(--tb-border);display:flex;align-items:stretch;justify-content:space-between;gap:8px;padding:0 14px;color:var(--tb-text);box-shadow:0 2px 6px rgba(0,0,0,.18)}
-          .tb-left,.tb-center,.tb-right{display:flex;align-items:center;gap:6px;min-width:0}
-          .tb-center{align-items:stretch;gap:0;overflow-x:auto;scrollbar-width:none}
-          .tb-center::-webkit-scrollbar{display:none}
-          .tb-right{flex-shrink:0}
-          .tb-brand{display:flex;align-items:center;gap:7px;font-weight:700;font-size:15px;white-space:nowrap;padding-right:6px;color:#ffffff;letter-spacing:-.01em}
-          .php-mark{display:inline-flex;align-items:center;justify-content:center;padding:2px 12px 4px;border-radius:999px;background:#4f5b93;border:2px solid rgba(255,255,255,.8);color:#ffffff;font:italic 800 20px/1.05 ui-sans-serif,system-ui,sans-serif;letter-spacing:-.02em;text-shadow:0 1px 2px rgba(0,0,0,.35)}
-          .icon-btn{background:var(--tb-pill-bg);border:1px solid var(--tb-pill-border);color:#ffffff;width:28px;height:28px;padding:0;line-height:1;border-radius:3px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;font-size:13px;flex-shrink:0}
-          .icon-btn:hover{background:rgba(0,0,0,.34)}
-          .top-nav{background:none;border:none;color:var(--tb-text);padding:0 11px;border-radius:0;cursor:pointer;font:500 13px/1 "Fira Sans",ui-sans-serif,system-ui;white-space:nowrap;display:inline-flex;align-items:center;opacity:.92;transition:background .12s,opacity .12s}
-          .top-nav:hover{background:rgba(0,0,0,.14);opacity:1;color:#ffffff}
-          .top-nav.active{background:var(--tb-active);color:#ffffff;opacity:1;box-shadow:inset 0 3px 5px rgba(0,0,0,.22)}
-          .pill{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:3px;font-size:12px;line-height:1;background:var(--panel2);border:1px solid var(--border);color:var(--text);white-space:nowrap;cursor:pointer;text-decoration:none}
-          .pill:hover{border-color:var(--border-hover)}
-          .topbar .pill{height:28px;padding:0 9px;line-height:1;background:var(--tb-pill-bg);border-color:var(--tb-pill-border);color:#ffffff;font-family:inherit}
-          .topbar .pill:hover{background:rgba(0,0,0,.34);border-color:rgba(255,255,255,.45)}
-          .shell{display:flex;flex:1;min-height:calc(100vh - var(--topbar-h));min-width:0}
-          aside.sidebar{width:228px;background:var(--side-bg);color:var(--side-text);border-right:1px solid var(--side-border);padding:14px 10px;display:flex;flex-direction:column;gap:3px;flex-shrink:0;position:sticky;top:var(--topbar-h);height:calc(100vh - var(--topbar-h));overflow-y:auto;transition:width .15s ease,padding .15s ease}
-          body.sidebar-collapsed aside.sidebar{width:0;padding:0;border-right:none;overflow:hidden}
-          .side-group{font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:var(--side-muted);padding:12px 10px 4px;border-bottom:1px dotted rgba(255,255,255,.12);margin-bottom:4px}
-          .side-group:first-child{padding-top:2px}
-          .nav{background:none;border:none;color:var(--side-text);text-align:left;padding:7px 10px;border-radius:3px;cursor:pointer;font:500 13px/1.3 "Fira Sans",ui-sans-serif,system-ui;display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%}
-          .nav:hover{background:var(--side-hover);color:#ffffff}
-          .nav.active{background:var(--side-active);color:var(--side-active-text)}
-          .nav-count{font:600 11px/1 ui-monospace,monospace;padding:2px 6px;border-radius:3px;background:rgba(255,255,255,.1);color:var(--side-text)}
-          .nav.active .nav-count{background:rgba(255,255,255,.22);color:#ffffff}
-          main{flex:1;padding:20px 24px;overflow-x:hidden;min-width:0;max-width:100%}
-          h1{margin:0 0 18px;padding-bottom:8px;border-bottom:1px solid var(--h1-border);font-size:20px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
-          .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:14px;margin-bottom:20px}
-          .stat{background:var(--panel);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:3px;padding:14px 16px}
-          .stat .label{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
-          .stat .val{font-size:24px;font-weight:700;margin-top:4px}
-          .card{background:var(--panel);border:1px solid var(--border);border-radius:3px;margin-bottom:18px;overflow-x:auto}
-          .card-head{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);background:var(--th-bg);font-weight:600;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;gap:10px;flex-wrap:wrap}
-          table{width:100%;border-collapse:collapse;font-size:13px}
-          th,td{padding:9px 14px;border-bottom:1px solid var(--border);text-align:left;vertical-align:top}
-          th{color:var(--muted);font-weight:600;font-size:12px;background:var(--th-bg)}
-          tr:last-child td{border-bottom:none}
-          code,pre{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
-          pre{margin:0;padding:14px;background:var(--code-bg);overflow:auto;max-height:340px;border-radius:3px;border:1px solid var(--border)}
-          .badge{display:inline-block;padding:2px 7px;border-radius:3px;font-size:11px;font-weight:600;font-family:ui-monospace,monospace}
-          .b-get{background:rgba(16,185,129,.15);color:var(--ok-text)}
-          .b-post{background:rgba(59,130,246,.16);color:var(--info-text)}
-          .b-err{background:rgba(244,63,94,.18);color:var(--err-text)}
-          .b-warn{background:rgba(245,158,11,.18);color:var(--warn-text)}
-          .b-attr{background:var(--accent-soft);color:var(--teal-text);margin-right:4px}
-          .btn{background:var(--accent);color:var(--btn-text);border:none;padding:7px 13px;border-radius:3px;font:600 12px/1 "Fira Sans",ui-sans-serif,system-ui;cursor:pointer}
-          .btn:hover{filter:brightness(1.08)}
-          .btn.sec{background:var(--panel2);border:1px solid var(--border);color:var(--text)}
-          .btn.sm{padding:4px 9px;font-size:11px}
-          .env-val{word-break:break-all} .env-actions{white-space:nowrap;text-align:right;width:1%}
-          .row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-          input,textarea,select{background:var(--code-bg);border:1px solid var(--border);color:var(--text);border-radius:3px;padding:7px 10px;font:13px ui-monospace,monospace}
-          textarea{width:100%;min-height:84px;resize:vertical}
-          .pad{padding:16px}
-          .muted{color:var(--muted)}
-          a{color:var(--link);text-decoration:none}
-          a:hover{text-decoration:underline}
-          @media (max-width: 960px){.tb-center{display:none}}
-        </style>
-        </head>
-        <body>
-        <header class="topbar">
-          <div class="tb-left">
-            <button class="icon-btn" id="toggle-sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-            <div class="tb-brand"><span class="php-mark">lyn</span> Studio</div>
-          </div>
-          <nav class="tb-center" aria-label="Primary sections">
-            <button class="top-nav active" data-tab="overview">Overview</button>
-            <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
-            <button class="top-nav" data-tab="graph">Components</button>
-            <button class="top-nav" data-tab="live">Live Hub</button>
-            <button class="top-nav" data-tab="queue">Jobs &amp; Queue</button>
-            <button class="top-nav" data-tab="database">Database</button>
-            <button class="top-nav" data-tab="profiler">Profiler</button>
-            <button class="top-nav" data-tab="diagnostics">Diagnostics</button>
-          </nav>
-          <div class="tb-right">
-            <button class="pill" id="tb-ruby" onclick="switchTab('overview','summary')" title="Ruby runtime">Ruby #{RUBY_VERSION}</button>
-            <button class="pill" id="tb-live" onclick="switchTab('live','channels')" title="Live Hub cursor">Live: —</button>
-            <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
-            <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
-            <a class="pill" href="#{@project.config.admin_path}">Admin ↗</a>
-            <a class="pill" href="/">App ↗</a>
-          </div>
-        </header>
-        <div class="shell">
-          <aside class="sidebar" id="sidebar" aria-label="Section menu"></aside>
-          <main id="studio-main"></main>
-        </div>
-        <script>
-        const API = #{JSON.generate(base)} + '/api/';
-        const RPC_URL = #{JSON.generate(rpc_path)};
-        const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-        async function api(path, opts = {}) {
-          const res = await fetch(API + path, {
-            ...opts,
-            headers: { 'X-Lyn-Studio': '1', ...(opts.body ? {'Content-Type':'application/json'} : {}), ...(opts.headers || {}) }
-          });
-          return res.json();
-        }
-
-        let activeTab = 'overview';
-        let activeSub = null;
-
-        function switchTab(tab, sub = null) {
-          activeTab = tab;
-          activeSub = sub;
-          document.querySelectorAll('.top-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
-          loadTab(tab, sub);
-        }
-        window.switchTab = switchTab;
-
-        document.querySelectorAll('.top-nav').forEach(btn => {
-          btn.onclick = () => switchTab(btn.dataset.tab, null);
-        });
-        document.getElementById('toggle-sidebar').onclick = () => {
-          document.body.classList.toggle('sidebar-collapsed');
-        };
-
-        function syncThemeBtn() {
-          const isLight = document.documentElement.dataset.theme === 'light';
-          const btn = document.getElementById('toggle-theme');
-          if (!btn) return;
-          btn.textContent = isLight ? '☾' : '☀';
-          btn.title = isLight ? 'Switch to dark theme' : 'Switch to light theme';
-          btn.setAttribute('aria-label', btn.title);
-        }
-        document.getElementById('toggle-theme').onclick = () => {
-          const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
-          document.documentElement.dataset.theme = next;
-          try { localStorage.setItem('lyn_studio_theme', next); } catch {}
-          syncThemeBtn();
-        };
-        syncThemeBtn();
-
-        const setSidebar = html => { document.getElementById('sidebar').innerHTML = html; };
-        const setMain = html => { document.getElementById('studio-main').innerHTML = html; };
-
-        async function refreshChrome() {
-          try {
-            const ov = await api('overview');
-            document.getElementById('tb-ruby').textContent = `Ruby ${ov.rubyVersion} · lyn-ruby`;
-            document.getElementById('tb-live').textContent = `Live: ${ov.liveChannelsCount} ch · #${ov.liveCursor}`;
-          } catch (_) {}
-        }
-
-        async function loadTab(tab, sub = null) {
-          refreshChrome();
-          if (tab === 'overview') return renderOverview(sub || 'summary');
-          if (tab === 'routes') return renderRoutes(sub || 'pages');
-          if (tab === 'graph') return renderGraph();
-          if (tab === 'live') return renderLive(sub || 'channels');
-          if (tab === 'queue') return renderQueue(sub || 'all');
-          if (tab === 'database') return renderDatabase(sub);
-          if (tab === 'profiler') return renderProfiler(sub || 'all');
-          if (tab === 'diagnostics') return renderDiagnostics(sub || 'check');
-        }
-
-        // --- Environment: a secret arrives with its middle hidden; its full value is fetched only for Unmask or Copy ---
-        let envShown = [];
-        function envRowsFrom(env) {
-          envShown = Array.isArray(env)
-            ? env.map(e => ({ key: e.key, value: e.value, masked: !!e.masked, fromFile: !!e.fromFile, full: e.masked ? null : e.value, open: false }))
-            : Object.entries(env || {}).map(([key, value]) => ({ key, value, masked: false, fromFile: false, full: value, open: false }));
-          return envShown;
-        }
-        async function envFull(e) {
-          if (e.full !== null) return e.full;
-          const res = await api('env/reveal', { method: 'POST', body: JSON.stringify({ key: e.key }) });
-          if (typeof res.value !== 'string') throw new Error(res.error || 'Could not read the value');
-          e.full = res.value;
-          return e.full;
-        }
-        window.toggleEnv = async (i) => {
-          const e = envShown[i];
-          const val = document.getElementById('env-val-' + i);
-          const eye = document.getElementById('env-eye-' + i);
-          if (!e || !val || !eye) return;
-          try {
-            e.open = !e.open;
-            val.textContent = e.open ? await envFull(e) : e.value;
-            eye.textContent = e.open ? 'Mask' : 'Unmask';
-          } catch (err) {
-            e.open = false;
-            eye.textContent = 'Unmask';
-            val.textContent = e.value + ' (' + err.message + ')';
-          }
-        };
-        function copyText(text) {
-          if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
-          const area = document.createElement('textarea');
-          area.value = text;
-          area.setAttribute('readonly', '');
-          area.style.position = 'fixed';
-          area.style.opacity = '0';
-          document.body.appendChild(area);
-          area.select();
-          const ok = document.execCommand('copy');
-          area.remove();
-          return ok ? Promise.resolve() : Promise.reject(new Error('Copy is blocked by the browser'));
-        }
-        window.copyEnv = async (i) => {
-          const e = envShown[i];
-          const btn = document.getElementById('env-copy-' + i);
-          if (!e || !btn) return;
-          try {
-            await copyText(await envFull(e));
-            btn.textContent = 'Copied';
-          } catch (err) {
-            btn.textContent = 'Copy failed';
-            btn.title = err.message;
-          }
-          setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
-        };
-        // A masked value set only in the process environment is never sent to the page: it has no Unmask or Copy
-        function envActions(e, i) {
-          if (e.masked && !e.fromFile) return '<span class="muted" title="Set in the process environment, not a .env file">process env</span>';
-          return (e.masked ? `<button class="btn sec sm" id="env-eye-${i}" onclick="toggleEnv(${i})">Unmask</button> ` : '')
-            + `<button class="btn sec sm" id="env-copy-${i}" onclick="copyEnv(${i})">Copy</button>`;
-        }
-
-        // --- 1. OVERVIEW ---
-        async function renderOverview(sub) {
-          activeSub = sub;
-          const d = await api('overview');
-          const envEntries = envRowsFrom(d.env);
-          setSidebar(`
-            <div class="side-group">Overview</div>
-            <button class="nav ${sub === 'summary' ? 'active' : ''}" onclick="renderOverview('summary')"><span>Health &amp; Summary</span></button>
-            <button class="nav ${sub === 'env' ? 'active' : ''}" onclick="renderOverview('env')"><span>Environment</span><span class="nav-count">${envEntries.length}</span></button>
-            <div class="side-group">Quick Jump</div>
-            <button class="nav" onclick="switchTab('routes','pages')"><span>Pages</span><span class="nav-count">${d.pagesCount}</span></button>
-            <button class="nav" onclick="switchTab('routes','endpoints')"><span>JSON Endpoints</span><span class="nav-count">${d.endpointsCount}</span></button>
-            <button class="nav" onclick="switchTab('routes','rpc')"><span>RPC Playground</span><span class="nav-count">${d.serverFunctionsCount}</span></button>
-            <button class="nav" onclick="switchTab('live','channels')"><span>Live Hub</span><span class="nav-count">${d.liveChannelsCount}</span></button>
-          `);
-
-          if (sub === 'env') {
-            setMain(`
-              <h1>Environment Variables (the middle of secrets is hidden) <button class="btn sec" onclick="renderOverview('env')">Refresh</button></h1>
-              <div class="card">
-                <div class="card-head"><span>.env files &amp; Runtime ENV</span><span>${envEntries.length} entries</span></div>
-                <table>
-                  <thead><tr><th>Key</th><th>Value</th><th></th></tr></thead>
-                  <tbody>${envEntries.map((e, i) => `<tr>
-                    <td><code>${esc(e.key)}</code></td>
-                    <td><code id="env-val-${i}" class="env-val">${esc(e.value)}</code></td>
-                    <td class="env-actions">${envActions(e, i)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">No .env values loaded with Lyn::Env.load, and no LYN_ / RAILS_ / RACK_ environment variables set.</td></tr>'}</tbody>
-                </table>
-              </div>
-            `);
-            return;
-          }
-
-          setMain(`
-            <h1>Project Overview <span class="badge b-attr">lyn-ruby v${esc(d.version)}</span></h1>
-            <div class="grid">
-              <div class="stat"><div class="label">Ruby Runtime</div><div class="val">${esc(d.rubyVersion)}</div></div>
-              <div class="stat"><div class="label">.lynr Files</div><div class="val">${d.filesCount}</div></div>
-              <div class="stat"><div class="label">Components (Static / Int.)</div><div class="val">${d.staticComponentsCount} / ${d.interactiveComponentsCount}</div></div>
-              <div class="stat"><div class="label">Pages / Endpoints</div><div class="val">${d.pagesCount} / ${d.endpointsCount}</div></div>
-              <div class="stat"><div class="label">Server Functions (RPC)</div><div class="val">${d.serverFunctionsCount}</div></div>
-              <div class="stat"><div class="label">Live Channels</div><div class="val">${d.liveChannelsCount}</div></div>
-            </div>
-            <div class="card">
-              <div class="card-head"><span>Runtime Configuration</span><span class="badge ${d.hotReload ? 'b-get' : 'b-warn'}">Hot Reload: ${d.hotReload ? 'ON' : 'OFF'}</span></div>
-              <table>
-                <tr><th style="width:200px">Project Root</th><td><code>${esc(d.root)}</code></td></tr>
-                <tr><th>Navigation Mode</th><td><span class="badge b-post">${esc(d.navigation)}</span></td></tr>
-                <tr><th>Server RPC Endpoint</th><td><code>POST ${esc(d.rpcPath)}</code></td></tr>
-                <tr><th>Realtime Live Endpoint</th><td><code>GET ${esc(d.livePath)}?stream=1</code></td></tr>
-              </table>
-            </div>
-          `);
-        }
-
-        // --- 2. ROUTES & RPC ---
-        async function renderRoutes(sub) {
-          activeSub = sub;
-          const d = await api('routes');
-          setSidebar(`
-            <div class="side-group">Routes &amp; RPC</div>
-            <button class="nav ${sub === 'pages' ? 'active' : ''}" onclick="renderRoutes('pages')"><span>Pages</span><span class="nav-count">${d.pages.length}</span></button>
-            <button class="nav ${sub === 'endpoints' ? 'active' : ''}" onclick="renderRoutes('endpoints')"><span>JSON Endpoints</span><span class="nav-count">${d.endpoints.length}</span></button>
-            <button class="nav ${sub === 'rpc' ? 'active' : ''}" onclick="renderRoutes('rpc')"><span>RPC Playground</span><span class="nav-count">${d.rpcs.length}</span></button>
-          `);
-
-          if (sub === 'rpc') {
-            const opts = d.rpcs.map(r => `<option value="${esc(r.name)}">${esc(r.name)}(${esc(r.params.map(p => p.name).join(', '))})</option>`).join('');
-            setMain(`
-              <h1>RPC Playground</h1>
-              <div class="card">
-                <div class="card-head"><span>Invoke Ruby Server Function</span><code>POST ${esc(RPC_URL)}</code></div>
-                <div class="pad">
-                  <div class="row" style="margin-bottom:10px">
-                    <select id="rpc-fn" style="flex:1;min-width:240px">${opts || '<option value="">No RPCs registered</option>'}</select>
-                    <button class="btn" id="rpc-run">Run RPC</button>
-                  </div>
-                  <label class="muted" style="display:block;margin-bottom:4px;font-size:12px">Arguments (JSON array)</label>
-                  <textarea id="rpc-args">[]</textarea>
-                  <pre id="rpc-out" style="margin-top:12px">Select a server function and click Run RPC.</pre>
-                </div>
-              </div>
-              <div class="card">
-                <div class="card-head"><span>Registered Server Functions</span><span>${d.rpcs.length}</span></div>
-                <table>
-                  <thead><tr><th>Function</th><th>Parameters</th><th>Guards</th><th>Source</th></tr></thead>
-                  <tbody>${d.rpcs.map(r => `<tr>
-                    <td><code>${esc(r.name)}()</code></td>
-                    <td><code>${esc(r.params.map(p => p.name).join(', ') || '—')}</code></td>
-                    <td>${r.auth ? `<span class="badge b-warn">auth: ${esc(r.auth)}</span> ` : ''}${r.rateLimit ? `<span class="badge b-attr">${esc(r.rateLimit)}</span>` : (!r.auth ? '<span class="muted">public</span>' : '')}</td>
-                    <td><code>${esc(r.file)}:${r.line}</code></td>
-                  </tr>`).join('') || '<tr><td colspan="4" class="muted">No server functions registered.</td></tr>'}</tbody>
-                </table>
-              </div>
-            `);
-            document.getElementById('rpc-run').onclick = async () => {
-              const fn = document.getElementById('rpc-fn').value;
-              const out = document.getElementById('rpc-out');
-              if (!fn) return;
-              let args;
-              try { args = JSON.parse(document.getElementById('rpc-args').value || '[]'); }
-              catch (err) { out.textContent = 'Invalid JSON args: ' + err.message; return; }
-              const t0 = performance.now();
-              const res = await fetch(RPC_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-Lyn-Rpc': '1' },
-                body: JSON.stringify({ fn, args })
-              });
-              const ms = (performance.now() - t0).toFixed(1);
-              const text = await res.text();
-              try { out.textContent = `HTTP ${res.status} (${ms} ms)\\n` + JSON.stringify(JSON.parse(text), null, 2); }
-              catch { out.textContent = `HTTP ${res.status} (${ms} ms)\\n` + text; }
-            };
-            return;
-          }
-
-          if (sub === 'endpoints') {
-            setMain(`
-              <h1>JSON &amp; Multipart Endpoints</h1>
-              <div class="card">
-                <div class="card-head"><span>Registered Endpoints</span><span>${d.endpoints.length}</span></div>
-                <table>
-                  <thead><tr><th>Methods</th><th>Path</th><th>Handler</th><th>Auth</th><th>Source</th></tr></thead>
-                  <tbody>${d.endpoints.map(e => `<tr>
-                    <td>${e.methods.map(m => `<span class="badge ${m === 'GET' ? 'b-get' : 'b-post'}">${esc(m)}</span>`).join(' ')}</td>
-                    <td><code>${esc(e.pattern)}</code></td>
-                    <td><code>${esc(e.fn)}()</code></td>
-                    <td>${e.auth ? `<span class="badge b-warn">${esc(e.auth)}</span>` : '<span class="badge b-get">public</span>'}</td>
-                    <td><code>${esc(e.file)}:${e.line}</code></td>
-                  </tr>`).join('') || '<tr><td colspan="5" class="muted">No endpoints defined.</td></tr>'}</tbody>
-                </table>
-              </div>
-            `);
-            return;
-          }
-
-          setMain(`
-            <h1>.lynr Pages</h1>
-            <div class="card">
-              <div class="card-head"><span>File-Based &amp; Route Pages</span><span>${d.pages.length}</span></div>
-              <table>
-                <thead><tr><th>Path</th><th>Component</th><th>JS Footprint</th><th>Source</th></tr></thead>
-                <tbody>${d.pages.map(p => `<tr>
-                  <td><a href="${esc(p.pattern)}"><code>GET ${esc(p.pattern)}</code></a></td>
-                  <td><code>&lt;${esc(p.component)} /&gt;</code></td>
-                  <td><span class="badge ${p.interactive ? 'b-post' : 'b-get'}">${p.interactive ? 'Interactive Island' : 'Static (0 B JS)'}</span></td>
-                  <td><code>${esc(p.file)}:${p.line}</code></td>
-                </tr>`).join('') || '<tr><td colspan="4" class="muted">No pages discovered.</td></tr>'}</tbody>
-              </table>
-            </div>
-          `);
-        }
-
-        // --- COMPONENT GRAPH (the same view in every Lyn port: studio-graph.js) ---
-        async function renderGraph() {
-          setSidebar(`<div class="side-group">Components</div><div class="pad muted" style="padding:8px 10px;font-size:12px">Props, what renders what, and who reads or writes each context. Click a box to see its details; scroll to zoom, drag to move.</div>`);
-          setMain('<h1>Component graph <button class="btn sec" onclick="renderGraph()">Refresh</button></h1><div id="lyn-graph"><p class="muted">Reading the project…</p></div>');
-          let data;
-          try { data = await api('graph'); } catch (err) { data = { error: String(err) }; }
-          const box = document.getElementById('lyn-graph');
-          if (!box) return;
-          if (data.error) { box.innerHTML = `<div class="card pad"><span class="badge b-err">Error</span> ${esc(data.error)}</div>`; return; }
-          LynGraph.mount(box, data);
-        }
-
-        // --- 3. LIVE HUB ---
-        async function renderLive(sub) {
-          activeSub = sub;
-          const d = await api('live');
-          setSidebar(`
-            <div class="side-group">Realtime Live Hub</div>
-            <button class="nav ${sub === 'channels' ? 'active' : ''}" onclick="renderLive('channels')"><span>Channels &amp; Broadcast</span><span class="nav-count">${d.channels.length}</span></button>
-            <button class="nav ${sub === 'events' ? 'active' : ''}" onclick="renderLive('events')"><span>Recent Events</span><span class="nav-count">${d.events.length}</span></button>
-          `);
-
-          setMain(`
-            <h1>Realtime Live Hub <span class="badge b-attr">Cursor #${d.cursor}</span></h1>
-            <div class="card">
-              <div class="card-head"><span>Broadcast Test Notification</span><span>SSE &amp; Poll</span></div>
-              <div class="pad">
-                <div class="row">
-                  <input id="live-ch" value="${esc(d.channels[0] || 'tasks')}" placeholder="channel" />
-                  <input id="live-pl" value='{"ping":true}' placeholder="JSON payload" style="flex:1;min-width:220px" />
-                  <button class="btn" id="live-send">Notify Channel</button>
-                </div>
-                <p class="muted" style="margin:10px 0 0">Authorized channels: ${d.channels.map(c => `<span class="badge b-attr">${esc(c)}</span>`).join(' ') || '<em>none registered</em>'}</p>
-              </div>
-            </div>
-            <div class="card">
-              <div class="card-head"><span>Recent Events</span><span>${d.events.length}</span></div>
-              <table>
-                <thead><tr><th>ID</th><th>Channel</th><th>Payload</th></tr></thead>
-                <tbody>${d.events.map(e => `<tr><td><code>#${e.id}</code></td><td><code>${esc(e.channel)}</code></td><td><code>${esc(JSON.stringify(e.payload))}</code></td></tr>`).join('') || '<tr><td colspan="3" class="muted">No live events published yet.</td></tr>'}</tbody>
-              </table>
-            </div>
-          `);
-          document.getElementById('live-send').onclick = async () => {
-            const channel = document.getElementById('live-ch').value;
-            let payload = null;
-            try { payload = JSON.parse(document.getElementById('live-pl').value || 'null'); } catch {}
-            await api('live/notify', { method: 'POST', body: JSON.stringify({ channel, payload }) });
-            renderLive(sub);
-          };
-        }
-
-        // --- 3b. QUEUE & JOBS ---
-        async function renderQueue(sub) {
-          activeSub = sub;
-          const d = await api('queue');
-          const jobs = d.recent || [];
-          const filtered = sub === 'failed' ? jobs.filter(j => j.status === 'failed') : jobs;
-          setSidebar(`
-            <div class="side-group">Durable Job Queue</div>
-            <button class="nav ${sub === 'all' ? 'active' : ''}" onclick="renderQueue('all')"><span>Recent Jobs</span><span class="nav-count">${jobs.length}</span></button>
-            <button class="nav ${sub === 'failed' ? 'active' : ''}" onclick="renderQueue('failed')"><span>Failed</span><span class="nav-count">${d.failed || 0}</span></button>
-          `);
-          setMain(`
-            <h1>Durable Job Queue</h1>
-            <div class="grid">
-              <div class="stat"><div class="label">Queued</div><div class="val">${d.queued || 0}</div></div>
-              <div class="stat"><div class="label">Running</div><div class="val">${d.running || 0}</div></div>
-              <div class="stat"><div class="label">Completed</div><div class="val">${d.completed || 0}</div></div>
-              <div class="stat"><div class="label">Failed</div><div class="val">${d.failed || 0}</div></div>
-            </div>
-            <div class="card">
-              <div class="card-head"><span>Jobs &amp; Live Progress</span><span>${filtered.length}</span></div>
-              <table>
-                <thead><tr><th>ID</th><th>Job</th><th>Status</th><th>Progress</th><th>Message</th></tr></thead>
-                <tbody>${filtered.map(j => `<tr>
-                  <td><code>${esc(j.id)}</code></td>
-                  <td><code>${esc(j.name)}</code></td>
-                  <td><span class="badge ${j.status === 'completed' ? 'b-get' : j.status === 'failed' ? 'b-err' : 'b-post'}">${esc(j.status)}</span></td>
-                  <td><code>${j.percent || 0}%</code></td>
-                  <td>${esc(j.message || j.error || '—')}</td>
-                </tr>`).join('') || '<tr><td colspan="5" class="muted">No background jobs dispatched yet.</td></tr>'}</tbody>
-              </table>
-            </div>
-          `);
-        }
-
-        // --- 3b. DATABASE ---
-        // sub: null (tables and migrations), or { connection, table, page }
-        async function renderDatabase(sub) {
-          activeSub = sub;
-          const d = await api('database');
-          const all = d.connections.flatMap(c => c.tables.map(t => ({ ...t, connection: c.name })));
-          const pending = d.migrations.filter(m => !m.ranAt);
-          setSidebar(`
-            <div class="side-group">Database</div>
-            <button class="nav ${sub ? '' : 'active'}" data-db="-1"><span>Tables &amp; Migrations</span><span class="nav-count">${pending.length ? pending.length + ' pending' : all.length}</span></button>
-            ${d.connections.map(c => `<div class="side-group">${esc(c.name)} (${esc(c.dialect || 'not available')})</div>` +
-              all.map((t, i) => t.connection !== c.name ? '' : `<button class="nav ${sub && sub.table === t.name && sub.connection === c.name ? 'active' : ''}" data-db="${i}"><span>${esc(t.name)}</span><span class="nav-count">${t.rows}</span></button>`).join('')).join('')}
-          `);
-          document.querySelectorAll('[data-db]').forEach(b => {
-            const t = all[Number(b.dataset.db)];
-            b.onclick = () => renderDatabase(t ? { connection: t.connection, table: t.name, page: 1 } : null);
-          });
-          if (sub) {
-            const r = await api(`database/table?connection=${encodeURIComponent(sub.connection)}&table=${encodeURIComponent(sub.table)}&page=${sub.page}`);
-            if (!r.ok) return setMain(`<h1>${esc(sub.table)}</h1><p class="muted">${esc(r.error)}</p>`);
-            setMain(`
-              <h1>${esc(sub.table)}</h1>
-              <div class="card" style="overflow-x:auto">
-                <div class="card-head"><span>Page ${r.page} of ${r.pages}</span>
-                  <span><button class="btn sec" id="db-prev" ${r.page <= 1 ? 'disabled' : ''}>Previous</button> <button class="btn sec" id="db-next" ${r.page >= r.pages ? 'disabled' : ''}>Next</button></span></div>
-                <table>
-                  <thead><tr>${r.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead>
-                  <tbody>${r.rows.map(row => `<tr>${row.map(v => `<td>${v === null ? '<span class="muted">null</span>' : esc(v)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${r.columns.length}" class="muted">No rows.</td></tr>`}</tbody>
-                </table>
-              </div>
-            `);
-            document.getElementById('db-prev').onclick = () => renderDatabase({ ...sub, page: r.page - 1 });
-            document.getElementById('db-next').onclick = () => renderDatabase({ ...sub, page: r.page + 1 });
-            return;
-          }
-          setMain(`
-            <h1>Database ${pending.length ? `<button class="btn" id="db-migrate">Run ${pending.length} pending</button>` : ''}</h1>
-            <p class="muted" id="db-note">${esc(d.error || '')}</p>
-            <div class="card">
-              <div class="card-head"><span>Tables</span><span>${all.length}</span></div>
-              <table>
-                <thead><tr><th>Table</th><th>Connection</th><th>Rows</th><th>Columns</th></tr></thead>
-                <tbody>${all.map(t => `<tr><td><code>${esc(t.name)}</code></td><td>${esc(t.connection)}</td><td>${t.rows}</td><td><code>${t.columns.map(esc).join(', ')}</code></td></tr>`).join('') || '<tr><td colspan="4" class="muted">No tables: connect a database in bootstrap.rb with Lyn::Db.connect.</td></tr>'}</tbody>
-              </table>
-              ${d.connections.filter(c => c.error).map(c => `<p class="muted">${esc(c.name)}: ${esc(c.error)}</p>`).join('')}
-            </div>
-            <div class="card">
-              <div class="card-head"><span>Migrations</span><span>${d.migrations.length}</span></div>
-              <table>
-                <thead><tr><th>Migration</th><th>Status</th><th>Batch</th><th>Ran at</th></tr></thead>
-                <tbody>${d.migrations.map(m => `<tr><td><code>${esc(m.name)}</code></td><td><span class="badge ${m.ranAt ? 'b-get' : 'b-warn'}">${m.ranAt ? 'ran' : 'pending'}</span></td><td>${m.batch ?? ''}</td><td>${esc(m.ranAt || '')}</td></tr>`).join('') || '<tr><td colspan="4" class="muted">No migrations: lynr make:migration create_posts</td></tr>'}</tbody>
-              </table>
-            </div>
-          `);
-          const run = document.getElementById('db-migrate');
-          if (run) run.onclick = async () => {
-            const r = await api('database/migrate', { method: 'POST', body: '{}' });
-            await renderDatabase(null);
-            document.getElementById('db-note').textContent = r.ok ? `Ran ${r.ran.join(', ')}` : r.error;
-          };
-        }
-
-        // --- 4. PROFILER ---
-        async function renderProfiler(sub) {
-          activeSub = sub;
-          const d = await api('profiler');
-          const entries = d.entries || [];
-          const filtered = sub === 'errors' ? entries.filter(e => e.status >= 400) : entries;
-          setSidebar(`
-            <div class="side-group">Request Profiler</div>
-            <button class="nav ${sub === 'all' ? 'active' : ''}" onclick="renderProfiler('all')"><span>All Requests</span><span class="nav-count">${entries.length}</span></button>
-            <button class="nav ${sub === 'errors' ? 'active' : ''}" onclick="renderProfiler('errors')"><span>Errors (4xx/5xx)</span><span class="nav-count">${entries.filter(e => e.status >= 400).length}</span></button>
-          `);
-          setMain(`
-            <h1>Request Profiler <button class="btn sec" id="prof-clear">Clear Log</button></h1>
-            <div class="card">
-              <div class="card-head"><span>Recent HTTP &amp; RPC Requests</span><span>${filtered.length}</span></div>
-              <table>
-                <thead><tr><th>Time</th><th>Method</th><th>Path</th><th>Status</th><th>Duration</th></tr></thead>
-                <tbody>${filtered.map(e => `<tr>
-                  <td><code>${esc(e.time)}</code></td>
-                  <td><span class="badge ${e.method === 'GET' ? 'b-get' : 'b-post'}">${esc(e.method)}</span></td>
-                  <td><code>${esc(e.path)}</code></td>
-                  <td><span class="badge ${e.status < 300 ? 'b-get' : e.status < 400 ? 'b-post' : 'b-err'}">${e.status}</span></td>
-                  <td><code>${e.durationMs} ms</code></td>
-                </tr>`).join('') || '<tr><td colspan="5" class="muted">No matching requests recorded yet.</td></tr>'}</tbody>
-              </table>
-            </div>
-          `);
-          document.getElementById('prof-clear').onclick = async () => {
-            await api('profiler/clear', { method: 'POST' });
-            renderProfiler(sub);
-          };
-        }
-
-        // --- 5. DIAGNOSTICS ---
-        async function renderDiagnostics(sub) {
-          activeSub = sub;
-          const d = await api('diagnostics');
-          setSidebar(`
-            <div class="side-group">Diagnostics &amp; Bundles</div>
-            <button class="nav ${sub === 'check' ? 'active' : ''}" onclick="renderDiagnostics('check')"><span>lynr check</span><span class="nav-count">${d.errors.length}</span></button>
-            <button class="nav ${sub === 'files' ? 'active' : ''}" onclick="renderDiagnostics('files')"><span>Compiled .lynr Files</span><span class="nav-count">${d.files.length}</span></button>
-          `);
-
-          setMain(`
-            <h1>Compiler Diagnostics <span class="badge ${d.ok ? 'b-get' : 'b-err'}">${d.ok ? '0 PROBLEMS' : d.errors.length + ' ERROR(S)'}</span></h1>
-            <div class="card">
-              <div class="card-head"><span>Prism &amp; JSX Check</span><span>${d.ok ? 'PASS' : 'FAIL'}</span></div>
-              <div class="pad">
-                ${d.errors.length ? `<pre>${esc(d.errors.map(e => `${e.file}:${e.line}:${e.col}: ${e.message}`).join('\\n'))}</pre>` : '<span class="badge b-get">OK</span> All .lynr templates compiled cleanly via Ruby Prism.'}
-              </div>
-            </div>
-            <div class="card">
-              <div class="card-head"><span>Compiled .lynr Files &amp; Tree-Shaken JS</span><span>${d.files.length} files</span></div>
-              <table>
-                <thead><tr><th>File</th><th>Components</th><th>Emitted JS</th><th>Modules</th><th>rb Helpers</th></tr></thead>
-                <tbody>${d.files.map(f => `<tr>
-                  <td><code>${esc(f.file)}</code></td>
-                  <td>${f.components.map(c => `<span class="badge ${c.interactive ? 'b-post' : 'b-get'}">${esc(c.name)}</span>`).join(' ') || '<span class="muted">endpoints/helpers</span>'}</td>
-                  <td><code>${f.jsBytes} B</code></td>
-                  <td>${f.modules.map(m => `<span class="badge b-attr">${esc(m)}</span>`).join('') || '<span class="muted">—</span>'}</td>
-                  <td>${f.rbHelpers.map(h => `<code>${esc(h)}</code>`).join(' ') || '<span class="muted">—</span>'}</td>
-                </tr>`).join('')}</tbody>
-              </table>
-            </div>
-          `);
-        }
-
-        loadTab('overview', 'summary');
-        </script>
-        </body>
-        </html>
-      HTML
-    end
-  end
-
-  class RequestProfiler
-    MAX_ENTRIES = 100
-
-    def initialize
-      @entries = []
-      @mutex = Mutex.new
-    end
-
-    def record(method:, path:, status:, duration_ms:)
-      @mutex.synchronize do
-        @entries.unshift(
-          "time" => Time.now.strftime("%H:%M:%S"),
-          "method" => method.to_s,
-          "path" => path.to_s,
-          "status" => status.to_i,
-          "durationMs" => duration_ms.round(2)
-        )
-        @entries.pop while @entries.length > MAX_ENTRIES
-      end
-    end
-
-    def entries
-      @mutex.synchronize { @entries.dup }
-    end
-
-    def clear!
-      @mutex.synchronize { @entries.clear }
+    # lib/lyn/ui/studio.html, the same file in every Lyn port, with the shared graph view put in for its one placeholder
+    def render_html
+      PortInfo.fill(PortInfo.ui_file("studio.html"), "__STUDIO_GRAPH_JS__" => PortInfo.ui_file("studio-graph.js"))
     end
   end
 end

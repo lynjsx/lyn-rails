@@ -10,7 +10,7 @@ module Lyn
                   :csrf_verifier, :auth_resolver, :rpc_guard,
                   :studio_hosts, :allowed_origins, :trusted_proxies, :max_body_bytes, :login_path,
                   :security_headers, :error_logger, :require_service_signature, :max_json_bytes, :hsts,
-                  :migrations_dir, :middleware
+                  :migrations_dir, :middleware, :name, :components_dir, :database, :port
     attr_writer :service_secret
 
     # Peers whose X-Forwarded-For is believed: loopback and private networks (a reverse proxy on the same host or LAN)
@@ -57,12 +57,56 @@ module Lyn
       end
       @service_secret = nil
       @require_service_signature = false
-      @migrations_dir = "db/migrations"
+      @migrations_dir = nil       # lyn.json "migrations"; nil: database/migrations (db/migrations in older apps)
       @middleware = [] # names of middleware `lynr serve` installs (lyn.json "middleware"), see Lyn::Middleware
+      @name = nil                 # lyn.json "name": the app's name, the Admin Console's title ("<name> Admin")
+      @components_dir = nil       # lyn.json "components"; nil: components/ in the first source folder
+      @database = nil             # lyn.json "database": the SQLite file used when the bootstrap connects none
+      @port = nil                 # lyn.json "port": what `lynr serve` listens on without --port (8080)
     end
 
+    DEFAULT_MIGRATIONS = "database/migrations"
+    OLD_MIGRATIONS = "db/migrations"
+
+    # The migrations folder: lyn.json "migrations", else database/migrations. An app made before the standard layout
+    # that has db/migrations (and no database/migrations) keeps it, with a notice naming the new folder.
     def migrations_path
-      File.expand_path(@migrations_dir.to_s, @root)
+      return File.expand_path(@migrations_dir.to_s, @root) if @migrations_dir && !@migrations_dir.to_s.empty?
+      standard = File.expand_path(DEFAULT_MIGRATIONS, @root)
+      old = File.expand_path(OLD_MIGRATIONS, @root)
+      if !File.directory?(standard) && File.directory?(old)
+        Config.notice(@root, "the migrations folder is now #{DEFAULT_MIGRATIONS} (still reading #{OLD_MIGRATIONS}; " \
+                             "move it, or set \"migrations\": \"#{OLD_MIGRATIONS}\" in lyn.json)")
+        return old
+      end
+      standard
+    end
+
+    # Where components go (lynr ui:add, Studio's UI kit and generators): lyn.json "components", else components/ in
+    # the first source folder
+    def components_path
+      return File.expand_path(@components_dir.to_s, @root) if @components_dir && !@components_dir.to_s.empty?
+      File.join(source_paths.first || File.expand_path("ui", @root), "components")
+    end
+
+    def database_path
+      return nil if @database.nil? || @database.to_s.empty?
+      File.expand_path(@database.to_s, @root)
+    end
+
+    DEFAULT_PORT = 8080
+
+    def serve_port
+      @port.to_i.positive? ? @port.to_i : DEFAULT_PORT
+    end
+
+    # One line, once per project and message, about an old key or folder that still works
+    def self.notice(root, message)
+      @notices ||= {}
+      key = "#{root}\0#{message}"
+      return if @notices[key]
+      @notices[key] = true
+      warn "[lyn-ruby] lyn.json: #{message}" unless ENV["LYN_QUIET_NOTICES"] == "1"
     end
 
     # config.service_secret, else LYN_SERVICE_SECRET as it is now: read when used, so a secret that bootstrap.rb
@@ -114,6 +158,10 @@ module Lyn
         cfg.public_dir = data["public"] if data["public"]
         cfg.migrations_dir = data["migrations"] if data["migrations"].is_a?(String)
         cfg.middleware = Array(data["middleware"]).map(&:to_s) if data["middleware"]
+        cfg.name = data["name"].to_s.strip if data["name"].is_a?(String) && !data["name"].strip.empty?
+        cfg.components_dir = data["components"] if data["components"].is_a?(String)
+        cfg.database = data["database"] if data["database"].is_a?(String)
+        cfg.port = data["port"].to_i if data["port"].is_a?(Integer) || data["port"].to_s.match?(/\A\d+\z/)
       end
       cfg
     end

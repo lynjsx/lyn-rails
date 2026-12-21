@@ -58,6 +58,11 @@ module Lyn
         @entries.keys
       end
 
+      # The definition of a server function the browser may call, or nil
+      def fn_def(name)
+        @entries[name.to_s]&.fn_def
+      end
+
       # signed: the request carries a valid service signature (Lyn::Service), so it comes from another node of the app
       def dispatch(payload, request: nil, user: nil, signed: false)
         if signed && payload["fn"].is_a?(String) && (entry = @service_entries[payload["fn"]])

@@ -45,7 +45,7 @@ module Lyn
         @project = project
         @middlewares = []
         @profiler = Lyn::RequestProfiler.new
-        @studio = Lyn::Studio.new(project, @profiler)
+        @studio = Lyn::Studio.new(project, @profiler, global_middlewares: -> { global_middleware_names })
         @admin_panel = nil
         if project.config.admin_enabled?
           @admin_panel = Lyn::AdminPanel.new(
@@ -114,6 +114,21 @@ module Lyn
         self
       end
 
+      # The app's middleware by name, outermost first (Lyn Studio's Auth & Middleware tab)
+      def global_middleware_names
+        named = @project.config.middleware.map { |n| "#{n} (lyn.json)" }
+        named + @middlewares.map do |mw|
+          if mw.is_a?(Proc)
+            file, line = mw.source_location
+            file ? "app.use block (#{file.sub("#{@project.config.root}/", '')}:#{line})" : "app.use block"
+          elsif mw.is_a?(Module)
+            mw.name.to_s
+          else
+            mw.class.name.to_s
+          end
+        end
+      end
+
       MAX_LIVE_CHANNELS = 64
       MAX_SSE_STREAMS = 256
 
@@ -127,7 +142,8 @@ module Lyn
       end
 
       AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request
-                      lyn_response_cookies lyn_http_request].freeze
+                      lyn_response_cookies lyn_http_request lyn_impersonating lyn_impersonator_id lyn_sql_log
+                      lyn_request_error].freeze
 
       # Runs the block with this thread's signed-in user and Permissions.grant put back as they were afterwards. A web
       # server's threads serve one visitor after another: without this, a user a middleware or page signed in with
@@ -223,6 +239,9 @@ module Lyn
         # Cookies Lyn::Auth.login/logout set while the request runs go on its response
         jar = Thread.current[:lyn_response_cookies] = []
         Thread.current[:lyn_http_request] = req
+        profiling = profiled?(req)
+        Thread.current[:lyn_sql_log] = profiling ? [] : nil
+        Thread.current[:lyn_request_error] = nil
         res = chain.call(req)
         jar.each { |c| res.add_header("set-cookie", c) }
         cfg = @project.config
@@ -239,11 +258,44 @@ module Lyn
         if cfg.hsts && !cfg.hsts.to_s.empty? && req.https? && !res.headers.key?("strict-transport-security")
           res["strict-transport-security"] = cfg.hsts.to_s
         end
-        if cfg.studio_enabled? && req.valid_path? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr"
+        if profiling
           ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0
-          @profiler.record(method: req.method, path: req.path, status: res.status, duration_ms: ms)
+          begin
+            @profiler.record(req: req, res: res, duration_ms: ms, queries: Thread.current[:lyn_sql_log] || [],
+                             route: profile_route(req), error: Thread.current[:lyn_request_error], user: req.user,
+                             impersonating: Lyn::Auth.impersonating?,
+                             param_names: ->(fn) { @project.server_registry.fn_def(fn)&.params&.map(&:name) })
+          rescue StandardError => e
+            warn "[lyn-ruby] profiler: #{e.class}: #{e.message}"
+          end
         end
         res
+      end
+
+      # Studio's profiler records the app's requests (not Studio's own, the hot reloader's or the runtime's files)
+      def profiled?(req)
+        cfg = @project.config
+        cfg.studio_enabled? && req.valid_path? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr" &&
+          !req.path.start_with?("#{cfg.assets_path}/")
+      end
+
+      # What answered the request, for the profiler: {kind, pattern, handler, params}
+      def profile_route(req)
+        cfg = @project.config
+        if req.path == cfg.rpc_path
+          fn = (req.json["fn"] rescue nil)
+          return { "kind" => "rpc", "pattern" => cfg.rpc_path, "handler" => fn.is_a?(String) ? fn : nil, "params" => {} }
+        end
+        return { "kind" => "live", "pattern" => cfg.live_path, "handler" => nil, "params" => {} } if req.path == cfg.live_path
+        if (hit = @project.match_endpoint(req.method, req.path))
+          return { "kind" => "endpoint", "pattern" => hit[0].pattern, "handler" => hit[0].fn_def.name, "params" => hit[1] }
+        end
+        if (hit = @project.match_page(req.path))
+          return { "kind" => "page", "pattern" => hit[0].pattern, "handler" => hit[0].comp_def.name, "params" => hit[1] }
+        end
+        @admin_panel&.handles?(req.path) ? { "kind" => "admin", "pattern" => admin_prefix, "handler" => nil, "params" => {} } : nil
+      rescue StandardError
+        nil
       end
 
       # route_request, with errors turned into responses that don't reveal internals outside dev mode
@@ -281,6 +333,7 @@ module Lyn
 
       def internal_error(err, req)
         cfg = @project.config
+        Thread.current[:lyn_request_error] = "#{err.class}: #{err.message}"
         Lyn::SourceMap.remap!(err)
         begin
           cfg.error_logger&.call(err, req)
@@ -351,6 +404,11 @@ module Lyn
         user = @admin_panel.session_user(req) if user.nil? && @admin_panel
         user = Lyn::Auth.user_from_request(req) if user.nil?
         user = Lyn::Auth.current_user if user.nil?
+        # Lyn Studio's "Sign in as" (development only: Studio is never on in production)
+        if @project.config.studio_enabled? && (imp = Lyn::Auth.impersonation(req))
+          Lyn::Auth.mark_impersonation(imp)
+          user = imp[:user]
+        end
         req.user = user
       end
 

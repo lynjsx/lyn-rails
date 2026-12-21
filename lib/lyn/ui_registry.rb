@@ -1,0 +1,442 @@
+# frozen_string_literal: true
+
+require "json"
+require "digest"
+require "fileutils"
+require "net/http"
+require "uri"
+require "time"
+require_relative "errors"
+
+module Lyn
+  # The UI kit (lib/lyn/ui_kit: lynr ui:list / ui:add, Studio's UI Kit) and shareable component bundles
+  # (`lyn-ui/v1` .lyn-ui.json files: Studio's Export and Install).
+  module UiKit
+    class Error < Lyn::Error; end
+
+    SCHEMA = "lyn-ui/v1"
+    DIR = File.expand_path("ui_kit", __dir__)
+
+    INFO = {
+      "DataTable" => { "category" => "Data", "tags" => %w[table list sort search pagination] },
+      "Pagination" => { "category" => "Navigation", "tags" => %w[pagination navigation ssr spa] },
+      "VirtualList" => { "category" => "Data", "tags" => %w[virtual list performance scroll] }
+    }.freeze
+
+    module_function
+
+    # [{name, version, category, description, tags, file}]
+    def catalog
+      Dir.glob(File.join(DIR, "*.lynr")).sort.map do |file|
+        name = File.basename(file, ".lynr")
+        info = INFO.fetch(name, { "category" => "General", "tags" => [] })
+        { "name" => name, "version" => "1.0.0", "category" => info["category"],
+          "description" => File.foreach(file).first.to_s.delete_prefix("#").strip,
+          "tags" => info["tags"], "file" => file }
+      end
+    end
+
+    # Copies a kit component into dest_dir as <Name>.lynr; the path written
+    def add(component, dest_dir, overwrite: false)
+      found = catalog.find { |c| c["name"].casecmp?(component.to_s) }
+      raise Error, "Unknown UI component '#{component}'. Available: #{catalog.map { |c| c['name'] }.join(', ')}" unless found
+      path = File.join(dest_dir, "#{found['name']}.lynr")
+      write_new(path, File.read(found["file"], encoding: "UTF-8"), overwrite)
+      path
+    end
+
+    # A project .lynr file as a lyn-ui/v1 bundle (it must compile and hold a component)
+    def export(file, meta = {})
+      raise Error, "Component file not found: #{file}" unless File.file?(file)
+      source = File.read(file, encoding: "UTF-8")
+      components = compile!(source, file)
+      raise Error, "No Lyn components found in #{file}" if components.empty?
+      name = sanitize_name(meta["name"].to_s.empty? ? File.basename(file, ".lynr").split("_").map(&:capitalize).join : meta["name"])
+      {
+        "schema" => SCHEMA,
+        "name" => name,
+        "version" => meta["version"].to_s.empty? ? "1.0.0" : meta["version"].to_s,
+        "description" => meta["description"].to_s.empty? ? "Shareable Lyn UI component (#{name})" : meta["description"].to_s,
+        "author" => meta["author"].to_s,
+        "license" => meta["license"].to_s.empty? ? "MIT" : meta["license"].to_s,
+        "tags" => Array(meta["tags"] || ["lyn-ui"]),
+        "components" => components,
+        "source" => source
+      }
+    end
+
+    # Installs a bundle (its JSON text) into dest_dir as <Name>.lynr, after checking that it compiles
+    def install(json, dest_dir, overwrite: false)
+      bundle = begin
+        JSON.parse(json.to_s, max_nesting: 32)
+      rescue JSON::ParserError => e
+        raise Error, "Invalid .lyn-ui.json bundle: #{e.message}"
+      end
+      raise Error, "Unsupported UI bundle schema (expected #{SCHEMA})" unless bundle.is_a?(Hash) && bundle["schema"] == SCHEMA
+      name = sanitize_name(bundle["name"].to_s)
+      source = bundle["source"].to_s
+      raise Error, "UI bundle is missing component source" if source.empty?
+      compile!(source, "#{name}.lynr")
+      path = File.join(dest_dir, "#{name}.lynr")
+      write_new(path, source, overwrite)
+      path
+    end
+
+    # The component names in source; raises when it doesn't compile
+    def compile!(source, file)
+      cf = Compiler::FileCompiler.compile_source(source, file: file)
+      cf.components.map(&:name)
+    rescue CompileError, SyntaxError => e
+      raise Error, "It doesn't compile: #{e.message}"
+    end
+
+    # Never through a symbolic link: that would change a file outside the folder the component goes to
+    def write_new(path, contents, overwrite)
+      raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
+      raise Error, "Component already exists: #{path} (pass force to overwrite)" if File.exist?(path) && !overwrite
+      FileUtils.mkdir_p(File.dirname(path))
+      File.write(path, contents)
+    end
+
+    def sanitize_name(name)
+      raise Error, "Invalid component name: '#{name}'" if name.include?("/") || name.include?("\\") || name.include?("..")
+      clean = name.gsub(/[^A-Za-z0-9_]/, "")
+      raise Error, "Invalid component name: '#{name}'" if clean.empty? || !clean[0].match?(/[A-Za-z]/)
+      clean[0].upcase + clean[1..]
+    end
+  end
+
+  # The Online Component Explorer: Lyn UI components in a GitHub repository (default lynjsx/ruby-components), one folder
+  # each: components/[<Category>/]<Name>/{component/<Name>.lynr, demo/Demo.lynr, docs/README.md, faq/FAQ.md, preview/*},
+  # or a registry.json at the root listing them.
+  #
+  # Every call resolves the branch to a commit first and reads files at that commit, so the files of one listing,
+  # preview or install come from the same commit. Installs are recorded in lyn-ui.lock.json at the project root
+  # (repo, branch, commit, and the sha256 of the source and of the installed file); installing again at a recorded
+  # commit must give the same bytes. Only HTTPS to GitHub, no redirects, at most 5 MB a file. (lyn-php: RemoteRegistry)
+  module UiRemote
+    class Error < Lyn::Error; end
+
+    DEFAULT_REPO = "lynjsx/ruby-components"
+    DEFAULT_BRANCH = "main"
+    MAX_BYTES = 5 * 1024 * 1024
+    CACHE_TTL = 300
+    COMMIT_TTL = 60
+    LOCK_FILE = "lyn-ui.lock.json"
+    EXT = ".lynr"
+
+    class << self
+      # A callable(url) => {status:, body:} used instead of the network (tests)
+      attr_accessor :fetcher
+
+      def reset!
+        @fetcher = nil
+        @commits = {}
+      end
+
+      def list(repo = DEFAULT_REPO, branch = DEFAULT_BRANCH, cache_dir: nil, refresh: false)
+        repo = validate_repo(repo)
+        branch = validate_branch(branch)
+        cache_file = cache_dir && File.join(cache_dir, "remote-ui-#{Digest::SHA256.hexdigest("#{repo}@#{branch}")}.json")
+        if !refresh && cache_file && File.file?(cache_file) && Time.now - File.mtime(cache_file) < CACHE_TTL
+          cached = JSON.parse(File.read(cache_file)) rescue nil
+          return cached.merge("cached" => true) if cached.is_a?(Hash) && cached["items"]
+        end
+
+        commit = resolve_commit(repo, branch)
+        result = commit ? list_at(repo, branch, commit) : finalize(repo, branch, "github", [], nil)
+        if cache_file
+          FileUtils.mkdir_p(File.dirname(cache_file))
+          File.write(cache_file, JSON.generate(result))
+        end
+        result
+      end
+
+      # A file's text at the branch's commit (branch may be a commit SHA)
+      def preview(file, repo = DEFAULT_REPO, branch = DEFAULT_BRANCH)
+        repo = validate_repo(repo)
+        branch = validate_branch(branch)
+        file = file.to_s.delete_prefix("/")
+        raise Error, "Invalid remote component file path: '#{file}'" unless asset_file?(file)
+        commit = resolve_commit(repo, branch)
+        raise Error, "#{repo} has no branch or commit '#{branch}'" unless commit
+        url = raw_url(repo, commit, file)
+        resp = fetch(url)
+        raise Error, "Could not fetch #{file} from #{repo} (HTTP #{resp[:status]})" unless resp[:status] == 200
+        body = resp[:body].to_s.dup.force_encoding(Encoding::UTF_8)
+        pinned = { "repo" => repo, "branch" => branch, "commit" => commit, "url" => url,
+                   "sha256" => Digest::SHA256.hexdigest(resp[:body].to_s) }
+        if file.end_with?(".lyn-ui.json")
+          bundle = JSON.parse(body) rescue nil
+          src = bundle.is_a?(Hash) && bundle["source"].is_a?(String) ? bundle["source"] : body
+          return { "file" => file, "kind" => "bundle", "source" => src, "bundle" => bundle.is_a?(Hash) ? bundle : nil }.merge(pinned)
+        end
+        { "file" => file, "kind" => file.end_with?(".md") ? "markdown" : "lyn", "source" => body, "bundle" => nil }.merge(pinned)
+      end
+
+      # Installs a component file into dest_dir and records it in the lock file. commit: install that commit of
+      # branch (the one a listing was read at). {path, repo, branch, commit, file, sourceSha256, sha256, lockFile}
+      def install_pinned(file, dest_dir, repo: DEFAULT_REPO, branch: DEFAULT_BRANCH, overwrite: false, commit: nil, lock_file: nil)
+        file = file.to_s.delete_prefix("/")
+        raise Error, "Only #{EXT} or .lyn-ui.json component files can be installed: '#{file}'" unless component_file?(file)
+        raise Error, "Not a commit SHA: '#{commit}'" if commit && !commit_sha?(commit)
+        pv = preview(file, repo, commit || branch)
+        pv["branch"] = validate_branch(branch) if commit
+        lock_file ||= File.join(project_root(dest_dir), LOCK_FILE)
+        lock = read_lock(lock_file)
+        lock["components"].each_value do |entry|
+          next unless entry["repo"] == pv["repo"] && entry["file"] == file && entry["commit"] == pv["commit"]
+          next if entry["sourceSha256"] == pv["sha256"]
+          raise Error, "#{file} from #{pv['repo']}@#{pv['commit']} doesn't match the sha256 in #{lock_file}: the download " \
+                       "was changed on the way, nothing was installed"
+        end
+        path = if pv["kind"] == "bundle"
+                 UiKit.install(pv["bundle"] ? JSON.generate(pv["bundle"]) : pv["source"], dest_dir, overwrite: overwrite)
+               else
+                 name = UiKit.sanitize_name(File.basename(file, EXT))
+                 UiKit.compile!(pv["source"], "#{name}#{EXT}")
+                 target = File.join(dest_dir, "#{name}#{EXT}")
+                 UiKit.write_new(target, pv["source"], overwrite)
+                 target
+               end
+        installed = {
+          "repo" => pv["repo"], "branch" => pv["branch"], "commit" => pv["commit"], "file" => file, "url" => pv["url"],
+          "sourceSha256" => pv["sha256"], "sha256" => Digest::SHA256.file(path).hexdigest,
+          "installedAt" => Time.now.utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+        }
+        lock["components"][lock_key(lock_file, path)] = installed
+        lock["components"] = lock["components"].sort.to_h
+        File.write(lock_file, JSON.pretty_generate(lock) + "\n")
+        { "path" => path }.merge(installed).merge("lockFile" => lock_file)
+      end
+
+      def resolve_commit(repo, branch)
+        repo = validate_repo(repo)
+        branch = validate_branch(branch)
+        return branch.downcase if commit_sha?(branch)
+        @commits ||= {}
+        key = "#{repo}@#{branch}"
+        hit = @commits[key]
+        return hit[0] if hit && Time.now.to_f - hit[1] < COMMIT_TTL
+        resp = fetch("https://api.github.com/repos/#{repo}/commits/#{branch}")
+        # 404: no such repository or branch; 409: an empty repository; 422: no commit for that name
+        return nil if [404, 409, 422].include?(resp[:status])
+        raise Error, "#{repo} has moved on GitHub: use its current owner/name" if [301, 302, 307, 308].include?(resp[:status])
+        sha = resp[:status] == 200 ? (JSON.parse(resp[:body].to_s)["sha"] rescue nil) : nil
+        raise Error, "Could not resolve #{repo}@#{branch} to a commit (HTTP #{resp[:status]})" unless sha.is_a?(String) && commit_sha?(sha)
+        @commits[key] = [sha.downcase, Time.now.to_f]
+        sha.downcase
+      end
+
+      def commit_sha?(ref)
+        ref.to_s.match?(/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/i)
+      end
+
+      private
+
+      def list_at(repo, branch, commit)
+        reg = fetch(raw_url(repo, commit, "registry.json"))
+        if reg[:status] == 200
+          data = JSON.parse(reg[:body].to_s) rescue nil
+          if data
+            raw = data.is_a?(Hash) && data["components"].is_a?(Array) ? data["components"] : (data.is_a?(Array) ? data : [])
+            items = raw.filter_map { |entry| registry_item(entry, repo, commit) }
+            return finalize(repo, branch, "registry.json", items, commit)
+          end
+        end
+        tree = fetch("https://api.github.com/repos/#{repo}/git/trees/#{commit}?recursive=1")
+        return finalize(repo, branch, "github", [], commit) if [404, 409].include?(tree[:status])
+        raise Error, "Could not query GitHub repository #{repo} (HTTP #{tree[:status]})" unless tree[:status] == 200
+        blobs = (JSON.parse(tree[:body].to_s)["tree"] rescue nil).to_a.filter_map do |n|
+          n["path"] if n.is_a?(Hash) && n["type"] == "blob" && n["path"].is_a?(String)
+        end
+        finalize(repo, branch, "github-tree", tree_items(blobs, repo, commit), commit)
+      end
+
+      def registry_item(entry, repo, commit)
+        return nil unless entry.is_a?(Hash) && entry["file"].is_a?(String)
+        file = entry["file"].delete_prefix("/")
+        return nil unless component_file?(file)
+        pick = ->(k, test) { v = entry[k]; v.is_a?(String) && send(test, v.delete_prefix("/")) ? v.delete_prefix("/") : nil }
+        image = pick.call("image", :image_file?)
+        contrib = entry["contributor"].is_a?(Hash) ? entry["contributor"] : {}
+        {
+          "name" => (entry["name"] || File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(EXT)).to_s,
+          "version" => (entry["version"] || "1.0.0").to_s,
+          "description" => entry["description"].to_s,
+          "category" => (entry["category"] || "General").to_s,
+          "author" => (contrib["name"] || entry["author"] || repo.split("/").first).to_s,
+          "website" => http_url(contrib["website"] || entry["website"]),
+          "contributedAt" => (contrib["date"] || entry["contributedAt"] || entry["date"]).to_s,
+          "tags" => Array(entry["tags"]).map(&:to_s),
+          "file" => file, "demo" => pick.call("demo", :asset_file?), "docs" => pick.call("docs", :asset_file?),
+          "faq" => pick.call("faq", :asset_file?), "image" => image,
+          "imageUrl" => image && raw_url(repo, commit, image),
+          "kind" => file.end_with?(".lyn-ui.json") ? "bundle" : "lyn"
+        }
+      end
+
+      SECTIONS = %w[component demo docs faq preview].freeze
+
+      def tree_items(blobs, repo, commit)
+        grouped = {}
+        standalone = []
+        blobs.each do |path|
+          if (m = path.match(%r{\Acomponents/([A-Za-z0-9_-]+)/([A-Za-z0-9_-]+)/(component|demo|docs|faq|preview)/(.+)\z}))
+            category = m[1].tr("-_", "  ").split.map(&:capitalize).join(" ")
+            key = "#{category}/#{m[2]}"
+            name = m[2]
+            section = m[3]
+          elsif (m = path.match(%r{\A(?:components/)?([A-Za-z0-9_-]+)/(component|demo|docs|faq|preview)/(.+)\z}))
+            category = "Components"
+            key = name = m[1]
+            section = m[2]
+          else
+            standalone << path if component_file?(path)
+            next
+          end
+          g = (grouped[key] ||= { "name" => name, "category" => category })
+          slot = section == "component" ? "file" : section == "preview" ? "image" : section
+          ok = case section
+               when "component" then component_file?(path)
+               when "preview" then image_file?(path)
+               else asset_file?(path)
+               end
+          g[slot] ||= path if ok
+        end
+        owner = repo.split("/").first
+        items = grouped.values.select { |g| g["file"] }.map do |g|
+          bundle = g["file"].end_with?(".lyn-ui.json")
+          tags = [g["category"].downcase, bundle ? "bundle" : "lyn"]
+          %w[demo docs faq].each { |k| tags << k if g[k] }
+          { "name" => g["name"], "version" => "1.0.0", "description" => "Component package from #{repo}",
+            "category" => g["category"], "author" => owner, "website" => "https://github.com/#{owner}", "contributedAt" => "",
+            "tags" => tags.uniq, "file" => g["file"], "demo" => g["demo"], "docs" => g["docs"], "faq" => g["faq"],
+            "image" => g["image"], "imageUrl" => g["image"] && raw_url(repo, commit, g["image"]),
+            "kind" => bundle ? "bundle" : "lyn" }
+        end
+        standalone.each do |file|
+          bundle = file.end_with?(".lyn-ui.json")
+          dir = File.dirname(file)
+          category = dir == "." ? "General" : File.basename(dir).capitalize
+          items << { "name" => File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(EXT), "version" => "1.0.0",
+                     "description" => "Component from #{repo} (#{file})", "category" => category, "author" => owner,
+                     "tags" => [category.downcase, bundle ? "bundle" : "lyn"], "file" => file, "demo" => nil,
+                     "docs" => nil, "faq" => nil, "kind" => bundle ? "bundle" : "lyn" }
+        end
+        items
+      end
+
+      def finalize(repo, branch, source, items, commit)
+        {
+          "repo" => repo, "branch" => branch, "commit" => commit, "source" => source, "empty" => items.empty?,
+          "cached" => false,
+          "categories" => items.map { |i| i["category"].to_s }.reject(&:empty?).uniq.sort,
+          "tags" => items.flat_map { |i| Array(i["tags"]).map { |t| t.to_s.strip.downcase } }.reject(&:empty?).uniq.sort,
+          "items" => items
+        }
+      end
+
+      def read_lock(lock_file)
+        return { "lockfileVersion" => 1, "components" => {} } unless File.file?(lock_file)
+        lock = JSON.parse(File.read(lock_file)) rescue nil
+        # Never overwrite a lock file that can't be read: it is the record of what was installed
+        raise Error, "#{lock_file} is not a Lyn UI lock file" unless lock.is_a?(Hash) && lock["components"].is_a?(Hash)
+        { "lockfileVersion" => 1, "components" => lock["components"] }
+      end
+
+      def lock_key(lock_file, path)
+        base = "#{File.realpath(File.dirname(lock_file))}/"
+        full = File.realpath(path)
+        full.start_with?(base) ? full.delete_prefix(base) : full
+      end
+
+      # The nearest folder at or above dir with lyn.json or a Gemfile, else dir
+      def project_root(dir)
+        cur = File.expand_path(dir)
+        cur = File.dirname(cur) until File.directory?(cur) || File.dirname(cur) == cur
+        loop do
+          return cur if %w[lyn.json Gemfile].any? { |m| File.file?(File.join(cur, m)) }
+          return File.expand_path(dir) if File.dirname(cur) == cur
+          cur = File.dirname(cur)
+        end
+      end
+
+      def validate_repo(repo)
+        repo = repo.to_s.strip
+        raise Error, "Invalid GitHub repository format '#{repo}' (expected owner/repo)" unless repo.match?(%r{\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z})
+        repo
+      end
+
+      def validate_branch(branch)
+        branch = branch.to_s.strip
+        if branch.empty? || branch.include?("..") || !branch.match?(%r{\A[A-Za-z0-9_./-]+\z})
+          raise Error, "Invalid branch name: '#{branch}'"
+        end
+        branch
+      end
+
+      def safe_path?(file)
+        !file.empty? && !file.start_with?("/") && !file.include?("..") && !file.include?("\\")
+      end
+
+      def component_file?(file)
+        safe_path?(file) && (file.end_with?(EXT) || file.end_with?(".lyn-ui.json"))
+      end
+
+      def asset_file?(file)
+        component_file?(file) || (safe_path?(file) && file.end_with?(".md"))
+      end
+
+      def image_file?(file)
+        safe_path?(file) && file.match?(/\.(svg|png|jpe?g|webp)\z/i)
+      end
+
+      def http_url(url)
+        url = url.to_s.strip
+        url.match?(%r{\Ahttps?://[^\s/]+}i) ? url : nil
+      end
+
+      # The file's raw.githubusercontent.com address, its name encoded: a ? or # would otherwise end the path
+      def raw_url(repo, ref, file)
+        "https://raw.githubusercontent.com/#{repo}/#{ref}/#{file.split('/').map { |p| URI.encode_www_form_component(p).gsub('+', '%20') }.join('/')}"
+      end
+
+      def fetch(url)
+        return @fetcher.call(url) if @fetcher
+        uri = URI(url)
+        raise Error, "Only HTTPS to GitHub" unless uri.scheme == "https" && %w[api.github.com raw.githubusercontent.com].include?(uri.host)
+        last = { status: 503, body: "" }
+        3.times do |attempt|
+          begin
+            last = get_once(uri)
+          rescue StandardError => e
+            raise Error, "Failed to fetch #{url}: #{e.message}" if attempt == 2
+            sleep(0.15 * (attempt + 1))
+            next
+          end
+          return last unless [502, 503, 504].include?(last[:status])
+          sleep(0.15 * (attempt + 1)) if attempt < 2
+        end
+        last
+      end
+
+      # No redirects: a file and its commit are read from GitHub itself or not at all
+      def get_once(uri)
+        Net::HTTP.start(uri.host, uri.port, use_ssl: true, open_timeout: 8, read_timeout: 8) do |http|
+          req = Net::HTTP::Get.new(uri)
+          req["User-Agent"] = "lyn-studio"
+          req["Accept"] = "application/vnd.github+json"
+          http.request(req) do |res|
+            body = +""
+            res.read_body do |chunk|
+              body << chunk
+              raise Error, "#{uri} is larger than #{MAX_BYTES} bytes" if body.bytesize > MAX_BYTES
+            end
+            return { status: res.code.to_i, body: body }
+          end
+        end
+      end
+    end
+  end
+end

@@ -134,7 +134,7 @@ class StudioGraphTest < Minitest::Test
     html = studio("").body_string
     assert_includes html, 'data-tab="graph"'
     assert_includes html, "window.LynGraph = { mount, layout };", "the shared graph view is in the page"
-    assert_includes html, File.read(File.expand_path("../lib/lyn/studio-graph.js", __dir__)), "unchanged"
+    assert_includes html, File.read(File.expand_path("../lib/lyn/ui/studio-graph.js", __dir__)), "unchanged"
     res = studio("/api/graph")
     assert_equal 200, res.status
     data = JSON.parse(res.body_string)

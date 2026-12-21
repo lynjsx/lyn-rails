@@ -78,6 +78,36 @@ module Lyn
     end
 
     # ---------------------------------------------------------------------------------------------------------------
+    # Studio: hints and samples in Ruby (lyn-php: PortInfo::studioText). HTML, except rpcPlaceholder and
+    # bundlePlaceholder, which the page escapes.
+
+    class << self
+      def studio_text
+        {
+          "envEmpty" => "No .env variables loaded via <code>Lyn::Env.load</code>",
+          "cacheEmpty" => "Nothing is cached. Keep a slow result with " \
+                          "<code>Lyn::Cache.remember(key, ttl: seconds) { ... }</code>.",
+          "servicesEmpty" => "No remote microservices registered. Call " \
+                             "<code>Lyn::Service.register(\"billing\", \"http://...\")</code> in <code>app/boot.rb</code> " \
+                             "and mark functions with <code>service \"billing\"</code>.",
+          "rpcPlaceholder" => "Server function name (e.g. save_task)",
+          "middlewareEmpty" => "No global middleware: add it with <code>app.use { |req, next_fn| ... }</code> or " \
+                               "lyn.json <code>\"middleware\"</code> and <code>Lyn::Middleware.define</code>.",
+          "accountsEmpty" => "No accounts discovered. Connect a database with a <code>users</code> table, or configure " \
+                             "<code>Lyn::Auth.configure(users_provider: ...)</code>.",
+          "dbNotConnected" => "No database connected. Set <code>\"database\"</code> in lyn.json, or call " \
+                              "<code>Lyn::Db.connect(\"database/app.sqlite\")</code> in <code>app/boot.rb</code>.",
+          "queueEmpty" => "No active or delayed jobs in queue. Dispatch jobs with " \
+                          "<code>Lyn::Queue.dispatch(\"job_name\", { ... })</code>.",
+          "queueProgressEmpty" => "No tracked progress yet. Call <code>job.progress(pct, msg)</code> inside a " \
+                                  "<code>Lyn::Queue.define</code> handler.",
+          "crudAuthLabel" => "Protect with <code>auth</code>",
+          "bundlePlaceholder" => '{"schema":"lyn-ui/v1","name":"MyCard","source":"def MyCard(title: \"\")\n  ..."}'
+        }
+      end
+    end
+
+    # ---------------------------------------------------------------------------------------------------------------
     # Admin Console: texts and the Docs tab (lyn-php: PortInfo::adminText, PortInfo::adminDocs)
 
     ADMIN_DOCS_FILE = File.expand_path("admin-docs.json", __dir__)

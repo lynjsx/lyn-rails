@@ -128,6 +128,63 @@ module Lyn
         query(sql, params).first
       end
 
+      # Lyn Studio's SQL runner: runs one statement Studio::SqlGuard took for a read so that the database refuses any
+      # write (SQLite's query_only; a read-only transaction that is rolled back on MySQL and PostgreSQL).
+      def read_only_query(sql)
+        if @ffi
+          return connection_lock do
+            run_ffi("PRAGMA query_only = ON")
+            begin
+              run_ffi(sql)
+            ensure
+              run_ffi("PRAGMA query_only = OFF")
+            end
+          end
+        end
+        if @driver == :sqlite_cli
+          raw = run_sqlite_cli("PRAGMA query_only = ON;\n#{sql}", json: true)
+          return raw.strip.empty? ? [] : JSON.parse(raw)
+        end
+        rollback = defined?(::ActiveRecord::Rollback) ? ::ActiveRecord::Rollback : nil
+        case dialect
+        when :sqlite
+          execute("PRAGMA query_only = ON")
+          begin
+            query(sql)
+          ensure
+            execute("PRAGMA query_only = OFF")
+          end
+        else
+          raise Error, "Read-only queries need an ActiveRecord connection on #{dialect}" unless rollback && @native.respond_to?(:transaction)
+          rows = nil
+          execute("SET TRANSACTION READ ONLY") if dialect == :mysql # (the next transaction)
+          @native.transaction(requires_new: true) do
+            execute("SET TRANSACTION READ ONLY") if dialect == :postgres
+            rows = query(sql)
+            raise rollback
+          end
+          rows
+        end
+      end
+
+      # Lyn Studio's SQL runner with "Allow write queries": runs sql as it is. The rows it changed, or nil when the
+      # connection can't say.
+      def write_statement(sql)
+        if @ffi
+          return connection_lock do
+            run_ffi(sql)
+            run_ffi("SELECT changes() AS n").first&.fetch("n", nil)
+          end
+        end
+        if @driver == :sqlite_cli
+          raw = run_sqlite_cli("#{sql.sub(/;\s*\z/, '')};\nSELECT changes() AS n;", json: true)
+          return raw[/\[\{"n":(\d+)\}\]\s*\z/, 1]&.to_i
+        end
+        return @native.exec_update(sql) if @native.respond_to?(:exec_update)
+        execute(sql)
+        nil
+      end
+
       # How many #transaction blocks are open on this connection: 0 outside one, 2 inside a nested one.
       def transaction_level
         tx.depth
@@ -533,7 +590,54 @@ module Lyn
       end
     end
 
+    # Records what each statement took while Db.recording_queries runs (Lyn Studio's profiler)
+    module QueryLog
+      MAX = 100
+
+      def execute(sql, params = [])
+        QueryLog.timed(sql, params) { super }
+      end
+
+      def query(sql, params = [])
+        QueryLog.timed(sql, params) { super }
+      end
+
+      def insert(sql, params = [])
+        QueryLog.timed(sql, params) { super }
+      end
+
+      def self.timed(sql, params)
+        log = Thread.current[:lyn_sql_log]
+        return yield if log.nil? || Thread.current[:lyn_sql_timing]
+        Thread.current[:lyn_sql_timing] = true
+        t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        result = nil
+        begin
+          result = yield
+        ensure
+          Thread.current[:lyn_sql_timing] = false
+          if log.length < MAX
+            log << { "sql" => sql.to_s, "bindings" => Array(params).map { |v| v.is_a?(String) && v.bytesize > 200 ? "#{v.byteslice(0, 200)}…" : v },
+                     "rows" => result.is_a?(Array) ? result.length : 0,
+                     "durationMs" => ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(3) }
+          end
+        end
+        result
+      end
+    end
+    Connection.prepend(QueryLog)
+
     class << self
+      # The statements the block runs on this thread: [{"sql", "bindings", "rows", "durationMs"}] (up to 100)
+      def recording_queries
+        saved = Thread.current[:lyn_sql_log]
+        log = Thread.current[:lyn_sql_log] = []
+        result = yield
+        [result, log]
+      ensure
+        Thread.current[:lyn_sql_log] = saved
+      end
+
       # Register a lazy connection factory (zero overhead on requests that don't query the DB)
       def register(name = :default, &factory)
         @factories ||= {}

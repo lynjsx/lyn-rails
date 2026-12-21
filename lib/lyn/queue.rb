@@ -247,6 +247,32 @@ module Lyn
         rec["id"]
       end
 
+      # Puts every failed job back in the queue; returns how many
+      def retry_all
+        ids = failed_jobs.map { |j| j["id"] }
+        ids.count { |id| self.retry(id) }
+      end
+
+      # Removes a failed job for good. true when there was one
+      def forget(id)
+        @mutex.synchronize do
+          rec = load(id.to_s)
+          return false unless rec && rec["status"] == "failed"
+          with_store_lock { delete(rec["id"]) }
+          true
+        end
+      end
+
+      # Removes every failed job; returns how many
+      def flush_failed
+        failed_jobs.count { |j| forget(j["id"]) }
+      end
+
+      # Every job, oldest first (completed ones too)
+      def all_jobs
+        @mutex.synchronize { records }
+      end
+
       private
 
       def lease_for(rec)
@@ -338,6 +364,13 @@ module Lyn
       def records
         sync_from_disk!
         @order.filter_map { |id| @jobs[id] }
+      end
+
+      def delete(id)
+        @jobs.delete(id)
+        @order.delete(id)
+        @stamps.delete(id)
+        File.delete(File.join(@storage_dir, "#{id}.json")) if @storage_dir && JOB_ID.match?(id) && File.exist?(File.join(@storage_dir, "#{id}.json"))
       end
 
       def claim_next(now)
@@ -477,6 +510,11 @@ module Lyn
         conn.table(TABLE).select("record").order_by("created_at").get.filter_map { |r| decode(r) }
       end
 
+      def delete(id)
+        ensure_table!
+        conn.table(TABLE).where("id", id).delete
+      end
+
       def find_unique(name, key)
         ensure_table!
         rows = conn.table(TABLE).select("record").where("name", name).where("unique_key", key)
@@ -535,6 +573,20 @@ module Lyn
       def stats = manager.stats
       def failed_jobs = manager.failed_jobs
       def retry(id) = manager.retry(id)
+      def retry_all = manager.retry_all
+      def forget(id) = manager.forget(id)
+      def flush_failed = manager.flush_failed
+      def all_jobs = manager.all_jobs
+
+      # Job ids are "job_" and 12 hex digits; Lyn Studio's page sends them as numbers (48 bits fit a JS number)
+      def numeric_id(id)
+        id.to_s.match?(/\Ajob_[0-9a-f]{12}\z/) ? id.to_s.delete_prefix("job_").to_i(16) : nil
+      end
+
+      def job_id(number)
+        n = Integer(number, exception: false) || (number.is_a?(Numeric) ? number.to_i : nil)
+        n && n.positive? && n < 2**48 ? format("job_%012x", n) : nil
+      end
       def owner_of(id) = manager.owner_of(id)
       def owner?(id, user_id) = manager.owner?(id, user_id)
       # Asks whichever store is in use when the guard runs (use_database may come after the channel is declared)
