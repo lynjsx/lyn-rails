@@ -85,10 +85,14 @@ when it starts:
 ### What each tab shows
 
 - **Overview**: Ruby and `lyn-ruby` versions, file, component (static vs interactive), page, endpoint, server
-  function and live channel counts, and an **Environment** list. The list shows variables starting with `LYN_`,
-  `RAILS_`, `RACK_`, `RUBY`, `PORT`, `HOST` and `APP_ENV`; any whose name contains `SECRET`, `TOKEN`, `PASSWORD`,
-  `PASSWD`, `KEY`, `CREDENTIAL`, `AUTH`, `PRIVATE`, `DSN` or `DATABASE_URL` is shown as
-  `•••••••• (redacted)`.
+  function and live channel counts, and an **Environment** list. The list shows the values loaded from `.env` files
+  with `Lyn::Env.load`, and the variables starting with `LYN_`, `RAILS_`, `RACK_`, `RUBY`, `PORT`, `HOST` and
+  `APP_ENV`. Any whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `KEY`, `CREDENTIAL`, `AUTH`,
+  `PRIVATE`, `DSN` or `DATABASE_URL` arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters
+  are hidden whole), and the password in a URL (`redis://••••@host`) is hidden too. For a value from a `.env` file,
+  **Unmask** shows the full value and **Copy** copies it; both fetch it then from `POST /_lyn/studio/api/env/reveal`,
+  which only Studio's own page can call (`POST`, `X-Lyn-Studio: 1`, same-origin) and which only gives values loaded
+  from `.env` files, never the process environment. A masked value set only in the process environment stays masked.
 - **Routes & RPC**: every page and endpoint with its file and line, and the **RPC Playground**: pick a server
   function, type its arguments as a JSON array (`["Ada", "Hello"]`), press run, and see the HTTP status, the time
   in ms and the pretty-printed JSON answer. The playground goes through the real `POST /_lyn/rpc`, so `auth`

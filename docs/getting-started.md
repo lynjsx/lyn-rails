@@ -427,8 +427,8 @@ is dropped.
 To create a random secret, run `ruby -rsecurerandom -e 'puts SecureRandom.hex(32)'`.
 
 > **Security**: Never commit `.env` to Git. Keys matching `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `KEY`,
-> `CREDENTIAL`, `AUTH`, `PRIVATE`, `DSN`, or `DATABASE_URL` are automatically redacted inside
-> **Lyn Studio → Overview → Environment**.
+> `CREDENTIAL`, `AUTH`, `PRIVATE`, `DSN`, or `DATABASE_URL` have the middle of their value hidden inside
+> **Lyn Studio → Overview → Environment** (**Unmask** and **Copy** fetch the full value of one loaded from a `.env` file).
 
 Keep `.env` in the app folder, never inside `public/`. In production, set real environment variables on the
 server instead of shipping a `.env` file.

@@ -3,6 +3,11 @@
 module Lyn
   # Zero-dependency `.env` loader and typed environment helpers.
   module Env
+    MASK = "\u2022" * 8
+
+    # The values read from .env files by load, for Studio's .env view (the process environment is not in here)
+    @loaded = {}
+
     class << self
       def load(path = ".env", overwrite: false)
         return {} unless path && File.file?(path)
@@ -28,9 +33,37 @@ module Lyn
           end
 
           loaded[key] = val
+          @loaded[key] = val
           ENV[key] = val if overwrite || !ENV.key?(key)
         end
         loaded
+      end
+
+      # A value loaded from a .env file by load (not the process environment), or nil.
+      def loaded(key)
+        key.nil? ? nil : @loaded[key.to_s]
+      end
+
+      # The keys loaded from .env files by load, sorted.
+      def loaded_keys
+        @loaded.keys.sort
+      end
+
+      # Forgets what load read (for tests); ENV is left as it is.
+      def reset_loaded!
+        @loaded = {}
+        nil
+      end
+
+      # Hides the middle of a value, keeping a few characters at each end so two values can be told apart: under
+      # 8 characters it is hidden whole, 8-15 keep 2 at each end, 16 or more keep 4. By character, so a multibyte
+      # character is never cut in half.
+      def mask_middle(value)
+        s = value.to_s.dup.force_encoding(Encoding::UTF_8)
+        s = value.to_s.b unless s.valid_encoding?
+        return MASK.dup if s.length < 8
+        keep = s.length >= 16 ? 4 : 2
+        "#{s[0, keep]}#{MASK}#{s[-keep..]}"
       end
 
       def get(key, default = nil)

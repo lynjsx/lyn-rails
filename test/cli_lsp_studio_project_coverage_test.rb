@@ -388,8 +388,10 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
 
       r_ov = app.handle(Lyn::Http::Request.build(method: "GET", path: "/_lyn/studio/api/overview", headers: { "Host" => "localhost" }, remote_addr: "127.0.0.1"))
       ov = JSON.parse(r_ov.body_string)
-      assert_includes ov.dig("env", "LYN_TEST_SECRET"), "redacted"
-      assert_equal "hello_pub", ov.dig("env", "LYN_TEST_PUBLIC")
+      env_rows = ov["env"].to_h { |r| [r["key"], r] }
+      assert env_rows.dig("LYN_TEST_SECRET", "masked")
+      assert_equal "su••••••••et", env_rows.dig("LYN_TEST_SECRET", "value")
+      assert_equal "hello_pub", env_rows.dig("LYN_TEST_PUBLIC", "value")
 
       r_q = app.handle(Lyn::Http::Request.build(method: "GET", path: "/_lyn/studio/api/queue", headers: { "Host" => "localhost" }, remote_addr: "127.0.0.1"))
       assert_equal 200, r_q.status
