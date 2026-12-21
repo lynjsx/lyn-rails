@@ -286,7 +286,7 @@ When a `Lyn::Admin::TABLE` and a `Lyn::Admin::IMPORT` share the same `group`, th
 
 `/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with brute-force rate limiting, signed HttpOnly session cookies, and a Sign Out button in the topbar.
 
-Login attempts are limited per address (`10` / `60s`; an IPv6 address counts as its `/64` network) and per account (`30` / `300s`, from any address). With a [cache store shared between processes](cache.md#choosing-a-cache-driver) both limits hold across all of them.
+Login attempts are limited per address (`10` / `60s`; an IPv6 address counts as its `/64` network) and per account (`20` / `300s`, from addresses that haven't signed in to it in the last 30 days, so others can't lock its owner out). With a [cache store shared between processes](cache.md#choosing-a-cache-driver) both limits hold across all of them.
 
 Changing an account's password (or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH`) ends the console sessions made with the old one. This doesn't apply to accounts checked by your own `authenticate:`, whose passwords Lyn can't see.
 

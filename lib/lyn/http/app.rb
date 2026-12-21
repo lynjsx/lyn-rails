@@ -65,7 +65,7 @@ module Lyn
         guard: nil,
         ability: nil,
         authenticate: nil,
-        title: "Lyn Admin",
+        title: nil,
         built_in_login: true,
         require_login: nil,
         auto_discover: true,

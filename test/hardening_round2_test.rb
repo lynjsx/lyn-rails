@@ -383,7 +383,8 @@ class HardeningRound2Test < Minitest::Test
   def test_h44_exported_cells_are_not_formulas
     skip "node not found" unless system("node", "--version", out: File::NULL, err: File::NULL)
     html = make_app.then { |app| Lyn::AdminPanel.new(app.project).send(:render_html) }
-    fns = html[/^function exportCsv\(id\) \{.*?^\}/m]
+    # The shared page's exportCsv, and shownCols, which it calls
+    fns = html[/^function shownCols\(it, row\) \{.*?^\}/m] + "\n" + html[/^function exportCsv\(id\) \{.*?^\}/m]
     js = <<~JS
       let captured = '';
       const schema = { items: [] };

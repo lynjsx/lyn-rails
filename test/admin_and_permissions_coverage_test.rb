@@ -198,7 +198,7 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
       assert_equal "path", sp_item["params"].find { |p| p["name"] == "id" }["source"]
       assert_equal [], sp_item["params"].find { |p| p["name"] == "tags" }["default"]
       assert_equal({}, sp_item["params"].find { |p| p["name"] == "opts" }["default"])
-      assert_equal "any", sp_item["params"].find { |p| p["name"] == "calc" }["rubyType"]
+      assert_equal "mixed", sp_item["params"].find { |p| p["name"] == "calc" }["valueType"]
 
       # Lower group_order wins for ZetaGroup
       zeta_grp = disc[:groups].find { |g| g["name"] == "ZetaGroup" }
