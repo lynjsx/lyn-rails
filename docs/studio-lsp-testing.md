@@ -93,6 +93,27 @@ when it starts:
   function, type its arguments as a JSON array (`["Ada", "Hello"]`), press run, and see the HTTP status, the time
   in ms and the pretty-printed JSON answer. The playground goes through the real `POST /_lyn/rpc`, so `auth`
   guards and validation apply as they would for a visitor.
+- **Components**: the component graph. Every component of the project is a box: pages (with their route), layouts
+  and components, in columns from the pages to what they render.
+  - **Renders**: an arrow from a component to each component it uses, labelled with the props it passes
+    (`title, count, children`); tags inside `{...}` (a `.map { }` block, a condition) and attribute values count
+    too. A layout's dashed arrow points to the pages it wraps.
+  - **Contexts**: shared browser state (`cart = context("cart", [])`) and the request's values on the server
+    (`Lyn::Runtime::ContextStore.read(:locale)`) are round boxes. An orange arrow goes from each component that
+    writes a context (a handler assigns to its variable, `cart = cart + [sku]`, or the server calls
+    `ContextStore.set` / `define`, in `bootstrap.rb` too), a dotted one to each component that only reads it. The
+    server value of a key (`ContextStore.set("cart", ...)`, the starting value the islands get) is its own box,
+    `server:cart`, next to the browser's `client:cart`.
+  - Click a box for its details: the props with their defaults (a page's `id: Integer` shows `Integer` as its type),
+    what it renders and with which props, who renders it (and a required prop they leave out), the layouts around
+    it, and its contexts. Clicking a context lists who writes and who reads it.
+  - The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing
+    renders, and files that couldn't be read (with the compile error), are listed when nothing is selected.
+  - The graph is read from the compiler's own analysis of every `.lynr` file (Prism and the JSX parser), so a file
+    with an error is listed and the rest is still drawn. Pages and layouts are found the way the router finds them:
+    `route "..."` above a def, or a file under `pages/`, with the `Layout` of its folder and the folders above it.
+  - A component's `id` is its name, as tags find components by name. A name declared in more than one file (the
+    `Layout` of each folder of `pages/`) gets its file in front: `ui/pages/admin/layout.lynr:Layout`.
 - **Live Hub**: the opened channels and patterns, the current cursor, the 50 most recent events, and a form to
   **broadcast a test event** to any channel. Try it with the `Ticker` component from the
   [live() guide](live.md#the-three-ways-to-call-live): send payload `64000` on channel `ticker`, and every open
@@ -123,7 +144,22 @@ curl -s http://127.0.0.1:8080/_lyn/studio/api/diagnostics # check results and pe
 # {"ok":true,"errors":[],"files":[{"file":"ui/pages/chat.lynr","jsBytes":855,"modules":["live","server","blocks"],
 #   "rbHelpers":["map","at","truthy"],"components":[{"name":"Chat","interactive":true,
 #   "stateVars":["author","draft","error"],"liveVars":["messages"],"callCount":0,"line":13}]}, ...]}
+
+curl -s http://127.0.0.1:8080/_lyn/studio/api/graph       # the component graph (here: examples/coop)
+# {"components":[{"id":"Layout","name":"Layout","file":"ui/pages/layout.lynr","line":22,"kind":"layout","route":null,
+#   "layouts":[],"props":[{"name":"children","type":"","required":true,"default":null}],"renders":[],
+#   "contexts":[{"id":"client:coop_theme","key":"coop_theme","kind":"client","access":"write","variable":"theme"}, ...]},
+#   ...],
+#  "contexts":[{"id":"client:coop_theme","key":"coop_theme","kind":"client","default":"CoopStore.theme",
+#   "readers":["Layout"],"writers":["Layout"]}, ...],
+#  "problems":[]}
 ```
+
+The graph's shape is the same in every Lyn port, which all draw it with the same view: `{components: [{id, name,
+file, line, kind, route, layouts, props: [{name, type, required, default}], renders: [{component, tag, props, line}],
+contexts: [{id, key, kind, access, variable?}]}], contexts: [{id, key, kind, default, readers, writers}], problems:
+[{file, line, message}]}`. `kind` is `page`, `layout` or `component`; a context's `kind` is `client` (`context()`)
+or `server` (`ContextStore`), and its `default` the code written as the default, or null.
 
 The other endpoints are `GET /api/overview`, `GET /api/queue`, `GET /api/profiler`, `POST /api/profiler/clear`
 and `POST /api/live/notify` (body `{"channel": "...", "payload": ...}`), all under `/_lyn/studio`.

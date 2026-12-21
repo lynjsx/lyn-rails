@@ -668,3 +668,5 @@ module Lyn
     end
   end
 end
+
+require_relative "project_graph"
