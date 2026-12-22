@@ -344,7 +344,7 @@ module Lyn
           raise "Redis error: reply too large" if len > MAX_REPLY_BYTES
           data = sock.read(len)
           sock.read(2) # trailing CRLF
-          data
+          data&.force_encoding(Encoding::UTF_8) # (keys and values are written as UTF-8)
         when "*"
           cnt = body.to_i
           return nil if cnt < 0

@@ -696,7 +696,7 @@ module Lyn
       Schedule.tasks.each do |t|
         nxt = Schedule.next_runs(t).first
         flags = [t.timezone && "tz #{t.timezone.respond_to?(:name) ? t.timezone.name : t.timezone}",
-                 t.without_overlapping && "no overlap"].compact.join(", ")
+                 t.without_overlapping && "no overlap"].select(&:itself).join(", ")
         puts format("%-24s %-16s next %s%s", t.name, t.expression, nxt ? nxt.strftime("%Y-%m-%d %H:%M") : "-",
                     flags.empty? ? "" : "  (#{flags})")
       end

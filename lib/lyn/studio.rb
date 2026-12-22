@@ -305,7 +305,7 @@ module Lyn
                                     .map { |m| m.to_s.match?(/\A[A-Z]/) ? m.to_s : ":#{m}" }
       out << "middleware #{names.join(', ')}" unless names.empty?
       Array(defn.permissions).each { |p| out << "permission #{p.key.to_s.dump}" }
-      out << "service #{defn.service.name.to_s.dump}" if defn.respond_to?(:service) && defn.service
+      out << "service #{defn.service.to_s.dump}" if defn.respond_to?(:service) && defn.service
       meta = defn.admin&.meta
       if meta && !(meta.respond_to?(:hidden) && meta.hidden)
         out << "admin group: #{meta.group.to_s.dump}, type: #{meta.type.to_s.dump}"
@@ -389,7 +389,7 @@ module Lyn
     def services_payload
       owned = Hash.new { |h, k| h[k] = [] }
       @project.compiled_files.each_value do |cf|
-        cf.functions.each { |fn| owned[fn.service.name.to_s] << fn.name if fn.service }
+        cf.functions.each { |fn| owned[fn.service.to_s] << fn.name if fn.service }
       end
       {
         "self" => ENV["LYN_SPLIT_ROLE"].to_s.empty? ? "app" : ENV["LYN_SPLIT_ROLE"],
@@ -447,9 +447,10 @@ module Lyn
       nil
     end
 
-    # What Studio shows of a user: never a password hash. An app's own user object: only these fields
+    # What Studio shows of a user: never a password hash, token or secret, and an id that JavaScript would round as text.
+    # An app's own user object: only these fields
     def shown_user(user)
-      return Lyn::Auth.public_user(user.transform_keys(&:to_s)) if user.is_a?(Hash)
+      return shown_rows([Lyn::Auth.public_user(user.transform_keys(&:to_s)).reject { |k, _| SECRET_COLUMN_RE.match?(k) }]).first if user.is_a?(Hash)
       user && %w[id name email role].filter_map { |k| [k, user.public_send(k)] if user.respond_to?(k) }.to_h
     end
 
@@ -461,7 +462,7 @@ module Lyn
     end
 
     def impersonation_payload(req)
-      impersonation_state(req).merge("accounts" => Lyn::Auth.impersonatable_accounts(50))
+      impersonation_state(req).merge("accounts" => Lyn::Auth.impersonatable_accounts(50).map { |a| shown_user(a) })
     end
 
     def impersonate_start(req)

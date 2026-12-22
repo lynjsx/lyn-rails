@@ -11,6 +11,15 @@ module Lyn
 
     module_function
 
+    # Writes the answer for the demo in dir to out, and returns the process's exit status
+    def main(dir, out = $stdout)
+      answer_to = out.dup
+      out.reopen($stderr)
+      answer_to.write(JSON.generate(answer(dir)), "\n")
+      answer_to.close
+      0
+    end
+
     def answer(dir)
       { "html" => page(dir) }
     rescue SystemExit
@@ -36,10 +45,5 @@ module Lyn
   end
 end
 
-if $PROGRAM_NAME == __FILE__
-  answer_to = $stdout.dup
-  $stdout.reopen($stderr)
-  answer_to.write(JSON.generate(Lyn::RemoteDemoChild.answer(ARGV.fetch(0))), "\n")
-  answer_to.flush
-  exit!(0) # (whatever the demo registered with at_exit)
-end
+# exit!: nothing the demo registered with at_exit runs
+exit!(Lyn::RemoteDemoChild.main(ARGV.fetch(0))) if $PROGRAM_NAME == __FILE__
