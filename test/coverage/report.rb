@@ -7,8 +7,8 @@ require "coverage"
 class CoverageReport
   # Just under what the suite covers (Ruby 4.0 on Linux, as CI runs it): a change that brings lines without tests fails.
   # Raise them when the numbers go up; don't lower them to get a change in.
-  LIBRARY_MINIMUM = 97.0
-  FILE_MINIMUM = 95.0
+  LIBRARY_MINIMUM = 97.3
+  FILE_MINIMUM = 96.0
   # The files the file minimum is for: the Studio, the Admin Console, the project's configuration and what they run on
   FILES = %w[
     admin_panel auth cache cli compiler/ruby_emitter config db db/migrator db/sqlite_ffi env errors http/app http/dev_server http/json_body
