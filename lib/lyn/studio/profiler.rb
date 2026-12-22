@@ -64,7 +64,7 @@ module Lyn
         "context" => { "user" => user_summary(user), "isImpersonating" => impersonating, "values" => {} },
         "response" => {
           "status" => res.status.to_i,
-          "size" => res_body ? res_body.bytesize : nil,
+          "size" => res_body ? res_body.bytesize : 0, # (a stream's length isn't known)
           "headers" => redact_headers(res.headers, secrets),
           "preview" => res_body && preview(res_body, res.headers["content-type"].to_s, secrets)
         },
@@ -95,7 +95,7 @@ module Lyn
       kb = File.read("/proc/self/status")[/VmRSS:\s+(\d+)/, 1] if File.readable?("/proc/self/status")
       kb ? (kb.to_i / 1024.0).round(2) : (GC.stat[:heap_live_slots].to_i * 40 / 1_048_576.0).round(2)
     rescue StandardError
-      nil
+      0
     end
 
     def user_summary(user)
@@ -135,7 +135,8 @@ module Lyn
       return nil if body.empty?
       if type.include?("json") || body.lstrip.start_with?("{", "[")
         data = JSON.parse(body) rescue nil
-        return forget(secrets, sanitize(data)) if data.is_a?(Hash) || data.is_a?(Array)
+        # (an answer may repeat a body that couldn't be read, so the texts in it are looked through as well)
+        return redact_texts(sanitize(data), secrets) if data.is_a?(Hash) || data.is_a?(Array)
       end
       text = forget(secrets, utf8(body))
       redact_text(text.length > 512 ? "#{text[0, 512]}…" : text, secrets)
@@ -153,6 +154,15 @@ module Lyn
           [s, JSON.generate(s)[1...-1], URI.encode_www_form_component(s), URI.encode_uri_component(s), CGI.escapeHTML(s)]
         end
         forms.empty? ? value : value.gsub(Regexp.union(forms.uniq.sort_by { |s| -s.length }), MASK)
+      else value
+      end
+    end
+
+    def redact_texts(value, secrets)
+      case value
+      when Hash then value.to_h { |k, v| [k, redact_texts(v, secrets)] }
+      when Array then value.map { |v| redact_texts(v, secrets) }
+      when String then redact_text(value, secrets)
       else value
       end
     end

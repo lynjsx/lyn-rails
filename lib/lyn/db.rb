@@ -307,6 +307,23 @@ module Lyn
         []
       end
 
+      # The columns as the database describes them: {name, type, nullable, default, pk}. An error is raised, not hidden: a
+      # table that can't be read isn't one without columns
+      def column_details(name)
+        t = name.to_s
+        if @native && @native.respond_to?(:columns)
+          keys = @native.respond_to?(:primary_keys) ? Array(@native.primary_keys(t)).map(&:to_s) : []
+          return @native.columns(t).map do |c|
+            { "name" => c.name.to_s, "type" => (c.respond_to?(:sql_type) ? c.sql_type : c.type).to_s, "nullable" => c.null != false,
+              "default" => c.default&.to_s, "pk" => keys.include?(c.name.to_s) }
+          end
+        end
+        query("PRAGMA table_info(#{quote_name(t)});").map do |r|
+          { "name" => r["name"].to_s, "type" => r["type"].to_s, "nullable" => r["notnull"].to_i.zero?, "default" => r["dflt_value"]&.to_s,
+            "pk" => r["pk"].to_i.positive? }
+        end
+      end
+
       # A table's or column's name exactly as the database has it (order-items, a name with quotes or spaces), quoted.
       # quote_ident is for names that come from code or a request: it drops everything but letters, digits and _.
       def quote_name(name)
@@ -635,31 +652,32 @@ module Lyn
       MAX = 100
 
       def execute(sql, params = [])
-        QueryLog.timed(sql, params) { super }
+        QueryLog.timed(self, sql, params) { super }
       end
 
       def query(sql, params = [])
-        QueryLog.timed(sql, params) { super }
+        QueryLog.timed(self, sql, params) { super }
       end
 
       def insert(sql, params = [])
-        QueryLog.timed(sql, params) { super }
+        QueryLog.timed(self, sql, params) { super }
       end
 
-      def self.timed(sql, params)
+      def self.timed(conn, sql, params)
         log = Thread.current[:lyn_sql_log]
         return yield if log.nil? || Thread.current[:lyn_sql_timing]
         Thread.current[:lyn_sql_timing] = true
         t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        at = Time.now.to_f
         result = nil
         begin
           result = yield
         ensure
           Thread.current[:lyn_sql_timing] = false
           if log.length < MAX
-            log << { "sql" => sql.to_s, "bindings" => Array(params).map { |v| v.is_a?(String) && v.bytesize > 200 ? "#{v.byteslice(0, 200)}…" : v },
+            log << { "connection" => Db.name_of(conn), "sql" => sql.to_s, "bindings" => Array(params).map { |v| v.is_a?(String) && v.bytesize > 200 ? "#{v.byteslice(0, 200)}…" : v },
                      "rows" => result.is_a?(Array) ? result.length : 0,
-                     "durationMs" => ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(3) }
+                     "durationMs" => ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(3), "time" => at.round(3) }
           end
         end
         result
@@ -668,7 +686,13 @@ module Lyn
     Connection.prepend(QueryLog)
 
     class << self
-      # The statements the block runs on this thread: [{"sql", "bindings", "rows", "durationMs"}] (up to 100)
+      # The name a connection was registered under
+      def name_of(conn)
+        (@connections || {}).key(conn).to_s
+      end
+
+      # The statements the block runs on this thread: [{"connection", "sql", "bindings", "rows", "durationMs", "time"}]
+      # (up to 100)
       def recording_queries
         saved = Thread.current[:lyn_sql_log]
         log = Thread.current[:lyn_sql_log] = []

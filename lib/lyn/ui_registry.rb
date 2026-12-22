@@ -45,8 +45,9 @@ module Lyn
       path
     end
 
-    # A project .lynr file as a lyn-ui/v1 bundle (it must compile and hold a component)
-    def export(file, meta = {})
+    # A project .lynr file as a lyn-ui/v1 bundle (it must compile and hold a component). requires: the components of
+    # other files that it uses, which an app needs as well
+    def export(file, meta = {}, requires: [])
       raise Error, "Component file not found: #{file}" unless File.file?(file)
       source = File.read(file, encoding: "UTF-8")
       components = compile!(source, file)
@@ -62,21 +63,25 @@ module Lyn
         "tags" => Array(meta["tags"] || ["lyn-ui"]),
         "components" => components,
         "source" => source
-      }
+      }.merge(requires.empty? ? {} : { "requires" => requires })
     end
 
-    # Installs a bundle (its JSON text) into dest_dir as <Name>.lynr, after checking that it compiles
-    def install(json, dest_dir, overwrite: false)
+    # Installs a bundle (its JSON text) into dest_dir as <Name>.lynr, after checking that it compiles. have: whether the
+    # app has a component of this name, to check what the bundle requires
+    def install(json, dest_dir, overwrite: false, have: nil)
       bundle = begin
         JSON.parse(json.to_s, max_nesting: 32)
       rescue JSON::ParserError => e
         raise Error, "Invalid .lyn-ui.json bundle: #{e.message}"
       end
       raise Error, "Unsupported UI bundle schema (expected #{SCHEMA})" unless bundle.is_a?(Hash) && bundle["schema"] == SCHEMA
+      %w[name source].each { |k| raise Error, "The UI bundle's \"#{k}\" must be text" unless bundle.fetch(k, "").is_a?(String) }
       name = sanitize_name(bundle["name"].to_s)
       source = bundle["source"].to_s
       raise Error, "UI bundle is missing component source" if source.empty?
       compile!(source, "#{name}.lynr")
+      missing = have ? Array(bundle["requires"]).grep(String).reject { |needed| have.call(needed) } : []
+      raise Error, "#{name} needs #{missing.join(', ')}, which this app doesn't have: install that first" if missing.any?
       path = File.join(dest_dir, "#{name}.lynr")
       write_new(path, source, overwrite)
       path
@@ -208,7 +213,7 @@ module Lyn
       INSTALLING = Mutex.new
       private_constant :INSTALLING
 
-      def install_one(file, dest_dir, repo: DEFAULT_REPO, branch: DEFAULT_BRANCH, overwrite: false, commit: nil, lock_file: nil)
+      def install_one(file, dest_dir, repo: DEFAULT_REPO, branch: DEFAULT_BRANCH, overwrite: false, commit: nil, lock_file: nil, have: nil)
         file = file.to_s.delete_prefix("/")
         raise Error, "Only #{EXT} or .lyn-ui.json component files can be installed: '#{file}'" unless component_file?(file)
         raise Error, "Not a commit SHA: '#{commit}'" if commit && !commit_sha?(commit)
@@ -223,7 +228,7 @@ module Lyn
                        "was changed on the way, nothing was installed"
         end
         path = if pv["kind"] == "bundle"
-                 UiKit.install(pv["bundle"] ? JSON.generate(pv["bundle"]) : pv["source"], dest_dir, overwrite: overwrite)
+                 UiKit.install(pv["bundle"] ? JSON.generate(pv["bundle"]) : pv["source"], dest_dir, overwrite: overwrite, have: have)
                else
                  name = UiKit.sanitize_name(File.basename(file, EXT))
                  UiKit.compile!(pv["source"], "#{name}#{EXT}")
@@ -304,7 +309,7 @@ module Lyn
           "category" => (entry["category"] || "General").to_s,
           "author" => (contrib["name"] || entry["author"] || repo.split("/").first).to_s,
           "website" => http_url(contrib["website"] || entry["website"]),
-          "contributedAt" => (contrib["date"] || entry["contributedAt"] || entry["date"]).to_s,
+          "contributedAt" => (contrib["date"] || entry["contributedAt"] || entry["date"])&.to_s,
           "tags" => Array(entry["tags"]).map(&:to_s),
           "file" => file, "demo" => pick.call("demo", :asset_file?), "docs" => pick.call("docs", :asset_file?),
           "faq" => pick.call("faq", :asset_file?), "image" => image,

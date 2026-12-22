@@ -213,13 +213,8 @@ module Lyn
         return with_security_headers(host_err)
       end
 
-      if @allow_loopback_dev && !access_configured? && !loopback_request?(request)
-        return with_security_headers(
-          Http::Response.json(
-            { "ok" => false, "error" => "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" },
-            status: 403
-          )
-        )
+      if @allow_loopback_dev && !access_configured? && !request.local_visitor?
+        return with_security_headers(not_local(request))
       end
 
       # Built-in login page and auth endpoints (accessible before admin session exists)
@@ -789,7 +784,7 @@ module Lyn
     def rbac_superuser?(request, user)
       return true if console_admin?(user) || vouched_session?(request)
       return true if user.nil? && @guard # access_error has already had its yes
-      @allow_loopback_dev && !own_access_rule? && !should_require_login? && request.from_this_machine?
+      @allow_loopback_dev && !own_access_rule? && !should_require_login? && request.local_visitor?
     end
 
     # A session signed in with LYN_ADMIN_PASSWORD, or through authenticate: with no ability: to narrow it down
@@ -1047,7 +1042,6 @@ module Lyn
         "ok" => true,
         # Without a database what is saved lives in this process only: the page says so and saves nothing
         "dbAvailable" => storage_mode == "db",
-        "storageMode" => storage_mode,
         "permissions" => Lyn::Permissions.discover_in_project(@project),
         "roles" => Lyn::Permissions.list_roles,
         "groups" => Lyn::Permissions.list_user_groups,
@@ -1390,13 +1384,13 @@ module Lyn
     ENV_ADMIN_ID = "env-admin"
     SESSION_PURPOSE = "lyn_admin_session"
     SESSION_TTL = 8 * 3600
-    # In the session token of someone who signed in without a password: it holds while that is still allowed
+    # In every session token: whether it was given without a password. Such a one holds while that is still allowed
     QUICK_KEY = "_quick"
 
     # A signed token made for the admin session only (an app session or reset token is not one), for 8 hours.
     # Secure on HTTPS and always in production (TLS may end at a proxy this app can't see).
     def build_session_cookie(user, request)
-      token = Lyn::Auth.sign_token(user.merge("_pwf" => password_fingerprint(user["id"])),
+      token = Lyn::Auth.sign_token({ QUICK_KEY => false }.merge(user, "_pwf" => password_fingerprint(user["id"])),
                                    purpose: SESSION_PURPOSE, ttl: SESSION_TTL)
       "#{COOKIE_NAME}=#{token}; Path=/; Max-Age=#{SESSION_TTL}; HttpOnly; SameSite=Lax#{secure_flag(request)}"
     end
@@ -1419,15 +1413,18 @@ module Lyn
       return nil unless data.is_a?(Hash)
 
       data.delete("_exp")
-      refresh_session_user(data)
+      refresh_session_user(data, here: quick_login_offered? && request.local_visitor?)
     end
     public :session_user
     alias admin_session_user session_user
 
     # A changed password ends the sessions made with the old one: someone who had it is signed out.
-    def refresh_session_user(data)
+    # One without a password ends when a password is needed, and doesn't count when its cookie comes from elsewhere.
+    # Tokens that don't say how they were made are from before 0.10, which gave them to a tunnel's visitors too.
+    def refresh_session_user(data, here:)
       made_with = data.delete("_pwf").to_s
-      return nil if data.delete(QUICK_KEY) && !quick_login_offered?
+      quick = data.delete(QUICK_KEY)
+      return nil if quick.nil? || (quick && !here)
       return data if @authenticate && data["id"] != ENV_ADMIN_ID
       return nil unless Lyn::Auth.secure_compare(made_with, password_fingerprint(data["id"]))
       return data if data["id"] == ENV_ADMIN_ID
@@ -1543,13 +1540,7 @@ module Lyn
       end
 
       if @allow_loopback_dev
-        unless request.from_this_machine?
-          return Http::Response.json(
-            { "ok" => false, "error" => "Lyn Admin is open without a password only to a browser on this machine, at localhost. " \
-                                        "To use it at another address, set LYN_ADMIN_PASSWORD or pass ability:, authenticate: or guard: to app.admin()" },
-            status: 403
-          )
-        end
+        return not_local(request) unless request.local_visitor?
         return nil
       end
 
@@ -1584,16 +1575,14 @@ module Lyn
       false
     end
 
-    def loopback_request?(request)
-      forwarded = request.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
-      request.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
-    end
-
-    def loopback_ip?(ip)
-      return true if ip.to_s.strip.downcase == "localhost"
-      IPAddr.new(ip.to_s.delete_prefix("[").delete_suffix("]")).loopback?
-    rescue IPAddr::Error, ArgumentError
-      false
+    # The console is open without a password only at this computer (Http::LocalVisitor)
+    def not_local(request)
+      Http::Response.json(
+        { "ok" => false, "error" => "Lyn Admin is open without a password only to a browser on this machine" \
+                                    "#{Http::LocalVisitor.reason(request.headers)}. To use it from elsewhere, set LYN_ADMIN_PASSWORD " \
+                                    "or pass ability:, authenticate: or guard: to app.admin()" },
+        status: 403
+      )
     end
 
     def expects_json?(request)

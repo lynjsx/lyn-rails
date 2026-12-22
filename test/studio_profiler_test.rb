@@ -99,6 +99,11 @@ class StudioProfilerTest < Minitest::Test
       end
     end
 
+    # Neither does the answer's own message repeat what was sent
+    res = @app.handle(request("POST", "/api/echo", body: '{"name":"Maya","password":"cut-secret-1', headers: { "Content-Type" => "application/json" }))
+    assert_match(/\A\{"ok":false,"error":"Invalid JSON body: [^{"]+"/, res.body_string)
+    refute_includes res.body_string, "cut-secret-1"
+
     long = '{"note":"' + ("x" * 5000) + '","password":"cut-secret-1"}'
     text, = profiled("POST", "/api/echo", body: long)
     refute_secret text, "cut-secret-1", "after the first 4096 characters"

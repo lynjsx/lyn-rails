@@ -1,40 +1,11 @@
 # frozen_string_literal: true
 
 require_relative "support/parity_app"
-require "net/http"
 
 # The Studio, the Admin Console and the project files at their edges, with `lynr serve` as people run it: production,
 # folders with spaces, files written on Windows, an app without the usual parts, bodies that are too large
 class EdgeCasesTest < Minitest::Test
   include ParityApp
-
-  def free_port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
-
-  # A real server on dir; the block gets a caller: call.(path, headers) => the Net::HTTP response
-  def serve(dir, *options, env: {})
-    port = free_port
-    log = File.join(@dir, "server-#{port}.log")
-    pid = Process.spawn(env, RbConfig.ruby, LYNR, "serve", dir, "--port=#{port}", *options, chdir: @dir, out: [log, "a"], err: [log, "a"])
-    Timeout.timeout(20) do
-      TCPSocket.new("127.0.0.1", port).close
-    rescue Errno::ECONNREFUSED
-      flunk File.read(log) if Process.wait(pid, Process::WNOHANG)
-      sleep 0.05
-      retry
-    end
-    yield(lambda do |path, headers = {}, body = nil|
-      Net::HTTP.start("127.0.0.1", port, read_timeout: 20) do |http|
-        req = (body ? Net::HTTP::Post : Net::HTTP::Get).new(path, headers)
-        req.body = body
-        http.request(req)
-      end
-    end, -> { File.read(log) })
-  ensure
-    if pid
-      Process.kill("TERM", pid) rescue nil
-      Process.wait(pid) rescue nil
-    end
-  end
 
   STUDIO = { "X-Lyn-Studio" => "1", "Content-Type" => "application/json" }.freeze
   ADMIN = { "X-Lyn-Admin" => "1", "Content-Type" => "application/json" }.freeze
@@ -96,7 +67,8 @@ class EdgeCasesTest < Minitest::Test
     serve("my shop é") do |call, log|
       assert_equal "200", call.("/").code, log.call
       get = ->(action) { call.("/_lyn/studio/api/#{action}", STUDIO).then { |r| assert_equal("200", r.code, action) && JSON.parse(r.body) } }
-      assert_equal ["ui/pages/about.lynr"], get.("routes")["pages"].map { |p| p["file"] }.grep(/about/)
+      assert_includes get.("routes")["pages"].map { |p| p["path"] }, "/about"
+      assert_includes get.("ui/catalog")["files"], "ui/pages/about.lynr"
       assert_equal ["sqlite", true], get.("db/tables").values_at("driver", "connected")
       assert_equal [], get.("diagnostics")["problems"]
       %w[overview graph services middlewares impersonation migrations queue cache profiler ui/catalog].each { |action| get.(action) }

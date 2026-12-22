@@ -30,7 +30,6 @@ module Lyn
     SECRET_ENV_RE = /SECRET|TOKEN|PASS|PWD|KEY|CREDENTIAL|AUTH|PRIVATE|SALT|PEM|CERT|DSN|DATABASE_URL/i
     HEADER = "x-lyn-studio"
     HOSTS_ENV = "LYN_STUDIO_HOSTS"
-    LOOPBACK_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
 
     # global_middlewares: a callable listing the app's middleware (App#use and lyn.json "middleware") by name.
     # signed_in: a callable giving the user of a request, whoever Studio signed in as aside
@@ -58,10 +57,11 @@ module Lyn
     # - Host must be localhost, *.localhost, a loopback address, or a name in LYN_STUDIO_HOSTS / config.studio_hosts:
     #   a page on a DNS-rebinding domain reaches 127.0.0.1 with its own name as Host
     # - nothing a browser says came from another site (Sec-Fetch-Site: cross-site, or an Origin that isn't this host)
-    # - the peer must be loopback, and no forwarded-for hop may say the request came from elsewhere
+    # - the visitor must be local (Http::LocalVisitor): the connection comes from this machine, and no header says that
+    #   a tunnel or proxy passed it on for somebody elsewhere
     def access_refusal(req)
       host = req.host_name
-      unless host.empty? || allowed_host?(host)
+      unless req.header("host").to_s.strip.empty? || allowed_host?(host)
         return error_json("Lyn Studio doesn't answer to the host name '#{host}': only to localhost, *.localhost, this " \
                           "machine's addresses and the names you allow, so that a page on another site can't reach it " \
                           "through DNS rebinding. To open Studio at this name, add #{HOSTS_ENV}=#{host} to .env.", 403)
@@ -72,9 +72,8 @@ module Lyn
       if (err = cross_origin_error(req))
         return err
       end
-      forwarded = req.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
-      unless req.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
-        return error_json("Lyn Studio is only available from this machine", 403)
+      unless req.local_visitor?
+        return error_json("Lyn Studio is only available from this machine#{Http::LocalVisitor.reason(req.headers)}", 403)
       end
       nil
     end
@@ -82,15 +81,9 @@ module Lyn
     private
 
     def allowed_host?(host)
-      return true if LOOPBACK_HOSTS.include?(host) || host.end_with?(".localhost") || loopback_ip?(host)
+      return true if Http::LocalVisitor.local_host?(host)
       listed = Array(@project.config.studio_hosts) + [Lyn::Env.loaded(HOSTS_ENV), ENV[HOSTS_ENV]].compact.flat_map { |v| v.to_s.split(",") }
-      listed.map { |h| h.to_s.strip.downcase.sub(/\A\[/, "").sub(/\](:\d+)?\z/, "").sub(/:\d+\z/, "") }.include?(host)
-    end
-
-    def loopback_ip?(ip)
-      IPAddr.new(ip.to_s.delete_prefix("[").delete_suffix("]")).loopback?
-    rescue IPAddr::Error, ArgumentError
-      false
+      listed.map { |h| h.to_s.strip.downcase.sub(/\A\[/, "").sub(/\](:\d+)?\z/, "").sub(/:\d+\z/, "") }.reject(&:empty?).include?(host)
     end
 
     def error_json(message, status, headers = {})
@@ -255,11 +248,7 @@ module Lyn
              "env" => env_rows,
              "framework" => PortInfo.framework,
              "features" => PortInfo::STUDIO_FEATURES,
-             "text" => PortInfo.studio_text,
-             # lyn-ruby's own
-             "hotReload" => @project.config.hot_reload,
-             "rpcPath" => @project.config.rpc_path,
-             "livePath" => @project.config.live_path
+             "text" => PortInfo.studio_text
            })
     end
 
@@ -281,14 +270,16 @@ module Lyn
           shown = val.gsub(%r{(://)[^/@\s]*@}, "\\1••••@")
           masked = shown != val
         end
-        { "key" => k, "value" => shown, "masked" => masked, "fromFile" => !Lyn::Env.loaded(k).nil? }
+        { "key" => k, "value" => shown, "masked" => masked }
       end
     end
 
     def env_reveal(req)
       key = body(req).text("key")
       value = key.empty? ? nil : Lyn::Env.loaded(key)
-      return error_json("Unknown .env variable", 404) if value.nil?
+      if value.nil?
+        return error_json(ENV.key?(key) ? "#{key} comes from the process's environment: only values of .env are shown in full" : "Unknown .env variable", 404)
+      end
       json({ "key" => key, "value" => value })
     end
 
@@ -352,6 +343,14 @@ module Lyn
       end
     end
 
+    # id: Integer, String and Float mark a parameter that has to be there, though Ruby sees a default
+    def param_row(param)
+      splat = %i[rest keyrest].include?(param.kind)
+      { "name" => param.name.to_s, "type" => param_type(param),
+        "optional" => splat || (%i[opt keyopt].include?(param.kind) && !Http::ParamTypes.required_marker?(param.default_code)),
+        "nullable" => param.default_code.to_s.strip == "nil", "variadic" => splat }
+    end
+
     def param_code(param)
       case param.kind
       when :opt then "#{param.name} = #{param.default_code}"
@@ -369,17 +368,15 @@ module Lyn
         "pages" => @project.page_routes.map do |r|
           { "method" => "GET", "path" => r.pattern, "component" => r.comp_def.name,
             "layouts" => r.layouts.map { |_mod, name, comp| (f = @project.layout_file(comp)) ? "#{rel_path(f)}:#{name}" : name },
-            "attributes" => describe(r.comp_def), "file" => rel_path(r.file), "line" => r.comp_def.line,
-            "interactive" => r.comp_def.is_interactive }
+            "attributes" => describe(r.comp_def) }
         end,
         "endpoints" => @project.endpoint_routes.map do |r|
           { "method" => r.methods.join("|"), "path" => r.pattern, "function" => r.fn_def.name,
-            "params" => r.fn_def.params.map(&:name), "attributes" => describe(r.fn_def),
-            "file" => rel_path(r.file), "line" => r.fn_def.line }
+            "params" => r.fn_def.params.map { |p| param_row(p) }, "attributes" => describe(r.fn_def) }
         end,
         "serverFunctions" => server_functions.map do |fn, file, callers|
           { "function" => fn.name, "path" => rel_path(file), "line" => fn.line, "callers" => callers,
-            "params" => fn.params.map { |p| { "name" => p.name, "type" => param_type(p), "optional" => %i[opt keyopt rest keyrest].include?(p.kind) } },
+            "params" => fn.params.map { |p| param_row(p).slice("name", "type", "optional") },
             "signature" => "#{fn.name}(#{fn.params.map { |p| param_code(p) }.join(', ')})",
             "attributes" => describe(fn) }
         end
@@ -503,7 +500,7 @@ module Lyn
     # One table that can't be read (a virtual one whose module is missing) says so, and the others are still listed
     def table_row(conn, table)
       { "name" => table, "rows" => conn.query_one("SELECT COUNT(*) AS n FROM #{conn.quote_name(table)}").fetch("n").to_i,
-        "columns" => conn.columns(table).map { |c| { "name" => c } } }
+        "columns" => conn.column_details(table) }
     rescue StandardError => e
       { "name" => table, "rows" => nil, "columns" => [], "error" => e.message }
     end
@@ -527,7 +524,8 @@ module Lyn
         row.to_h { |k, v| [k, SECRET_COLUMN_RE.match?(k.to_s) && !v.nil? ? "••••••••" : v] }
       end
       json({ "items" => items, "total" => total, "page" => page, "perPage" => per_page,
-             "lastPage" => [(total + per_page - 1) / per_page, 1].max, "columns" => cols.map { |c| { "name" => c } } })
+             "lastPage" => [(total + per_page - 1) / per_page, 1].max, "hasMore" => page * per_page < total,
+             "columns" => conn.column_details(table) })
     rescue Lyn::Db::Error => e
       error_json(e.message, 422)
     end
@@ -601,7 +599,6 @@ module Lyn
         "delayed" => queued.count { |j| j["available_at"].to_f > now },
         "reserved" => running,
         "failed" => jobs.count { |j| j["status"] == "failed" },
-        "completed" => jobs.count { |j| j["status"] == "completed" },
         "queues" => queued.empty? && running.zero? ? {} : { "default" => queued.length + running }
       }
     end
@@ -616,24 +613,25 @@ module Lyn
       active = jobs.select { |j| %w[queued running].include?(j["status"]) }.last(50).reverse
       failed = jobs.select { |j| j["status"] == "failed" }.last(50).reverse
       {
-        "connected" => true, "initialized" => true, "store" => Lyn::Queue.manager.class.name.split("::").last,
+        "connected" => true, "initialized" => true,
         "stats" => queue_stats(jobs),
         "jobs" => active.map do |j|
-          { "id" => Lyn::Queue.numeric_id(j["id"]), "jobId" => j["id"], "queue" => "default", "name" => j["name"],
-            "payload" => j["payload"], "attempts" => j["attempts"], "maxAttempts" => j["max_attempts"],
+          { "id" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"], "payload" => j["payload"],
+            "attempts" => j["attempts"], "maxAttempts" => j["max_attempts"],
             "priority" => j["priority"], "availableAt" => unix(j["available_at"]),
             "reservedAt" => j["status"] == "running" ? unix(j["reserved_at"] || j["created_at"]) : nil,
-            "reservedBy" => j["status"] == "running" ? j["worker"] : nil, "leaseUntil" => unix(j["lease_until"]),
+            "reservedBy" => j["status"] == "running" ? j["worker"] : nil,
             "uniqueKey" => j["unique_key"], "lastError" => j["error"], "createdAt" => unix(j["created_at"]) }
         end,
         "failed" => failed.map do |j|
-          { "id" => Lyn::Queue.numeric_id(j["id"]), "jobId" => j["id"], "queue" => "default", "name" => j["name"],
-            "payload" => JSON.generate(j["payload"]), "exception_class" => j["error_class"].to_s, "error_message" => j["error"].to_s,
-            "attempts" => j["attempts"], "created_at" => unix(j["created_at"]), "failed_at" => unix(j["updated_at"]) }
+          # (jobs don't keep the backtrace: it is in the log)
+          { "id" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"],
+            "payload" => JSON.generate(j["payload"]), "attempts" => j["attempts"], "exception_class" => j["error_class"].to_s,
+            "error_message" => j["error"].to_s, "trace" => nil, "failed_at" => unix(j["updated_at"]) }
         end,
         "progress" => jobs.reject { |j| j["status"] == "queued" && j["percent"].to_i.zero? }.last(25).reverse.map do |j|
-          { "jobId" => j["id"], "queue" => "default", "name" => j["name"], "status" => j["status"], "progress" => j["percent"],
-            "message" => j["message"], "error" => j["error"], "updatedAt" => unix(j["updated_at"] || j["created_at"]) }
+          { "jobId" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"], "status" => j["status"], "progress" => j["percent"],
+            "message" => j["message"].to_s, "result" => j["result"], "error" => j["error"], "updatedAt" => unix(j["updated_at"] || j["created_at"]) }
         end
       }
     end
@@ -668,8 +666,8 @@ module Lyn
       return json({ "ok" => true, "removed" => Lyn::Queue.flush_failed, "stats" => queue_stats }) if data.flag("all")
       id = job_id_of(data.id)
       return error_json("Specify a failed job id or all=true", 400) unless id
-      removed = Lyn::Queue.forget(id)
-      json({ "ok" => removed, "removed" => removed ? 1 : 0, "stats" => queue_stats })
+      return error_json("No failed job #{data['id']}", 404) unless Lyn::Queue.forget(id)
+      json({ "ok" => true, "removed" => 1, "stats" => queue_stats })
     end
 
     # --- Cache: the keys, never the values (those may be what one visitor saw) ---------------------------------------
@@ -721,12 +719,22 @@ module Lyn
       installed
     end
 
+    # Components have no namespace in Ruby: every file of the app uses them by name. The page shows this where the
+    # other languages have theirs
+    COMPONENTS_NAMESPACE = "<Name />"
+
+    # How a component that was just installed is used
+    def tag_of(path)
+      name = File.read(path, encoding: "UTF-8").scrub[/^\s*def\s+([A-Z]\w*)/, 1]
+      name ? "<#{name} />" : COMPONENTS_NAMESPACE
+    end
+
     def ui_catalog
       refresh
       {
         "catalog" => UiKit.catalog.map { |c| c.reject { |k, _| k == "file" }.merge("installed" => installed?(c["name"])) },
         "componentsDir" => rel_path(components_dir),
-        "componentsNamespace" => nil,
+        "componentsNamespace" => COMPONENTS_NAMESPACE,
         "tables" => Db.connected? ? Db.connection.tables.reject { |t| t.start_with?("_lyn_") } : [],
         "files" => @project.compiled_files.keys.map { |f| rel_path(f) }.sort
       }
@@ -744,7 +752,7 @@ module Lyn
       data["items"] = data["items"].map do |item|
         item.merge("installed" => installed?(File.basename(item["file"].to_s).delete_suffix(".lyn-ui.json").delete_suffix(".lynr")))
       end
-      json(data.merge("componentsDir" => rel_path(components_dir), "componentsNamespace" => nil))
+      json(data.merge("componentsDir" => rel_path(components_dir), "componentsNamespace" => COMPONENTS_NAMESPACE))
     rescue UiRemote::Error => e
       error_json(e.message, 422)
     end
@@ -785,9 +793,9 @@ module Lyn
       return error_json("\"commit\" must be a full commit SHA", 422) unless commit.empty? || UiRemote.commit_sha?(commit)
       res = unless_it_breaks_the_app do
         UiRemote.install_pinned(file, components_dir, repo: repo, branch: branch, overwrite: data.flag("force"),
-                                                      commit: commit.empty? ? nil : commit)
+                                                      commit: commit.empty? ? nil : commit, have: @project.method(:resolve_component))
       end
-      json({ "ok" => true, "path" => rel_path(res["path"]), "namespace" => nil, "commit" => res["commit"], "sha256" => res["sha256"] })
+      json({ "ok" => true, "path" => rel_path(res["path"]), "namespace" => tag_of(res["path"]), "commit" => res["commit"], "sha256" => res["sha256"] })
     rescue UiRemote::Error, UiKit::Error => e
       error_json(e.message, 422)
     end
@@ -797,7 +805,7 @@ module Lyn
       name = data.text("name")
       return error_json("Component name is required", 400) if name.empty?
       path = unless_it_breaks_the_app { UiKit.add(name, components_dir, overwrite: data.flag("force")) }
-      json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
+      json({ "ok" => true, "path" => rel_path(path), "namespace" => tag_of(path) })
     rescue UiKit::Error => e
       error_json(e.message, 422)
     end
@@ -811,7 +819,7 @@ module Lyn
                                                table_names: true)
       refresh
       json({ "ok" => true, "path" => rel_path(res[:path]), "component" => res[:component], "table" => res[:table],
-             "route" => res[:route], "mode" => res[:mode], "leftOut" => res[:left_out] })
+             "route" => res[:route], "mode" => res[:mode] })
     rescue Scaffold::Error => e
       error_json(e.message, 422)
     end
@@ -831,17 +839,25 @@ module Lyn
         return error_json("Only .lynr files inside the project's source folders can be exported", 404)
       end
       meta = %w[name version author description].to_h { |k| [k, data.text(k)] }
-      json({ "ok" => true, "bundle" => UiKit.export(abs, meta) })
+      json({ "ok" => true, "bundle" => UiKit.export(abs, meta, requires: used_from_other_files(abs)) })
     rescue UiKit::Error => e
       error_json(e.message, 422)
+    end
+
+    # The app's components that a file's components render and that are declared elsewhere
+    def used_from_other_files(file)
+      all = @project.graph["components"]
+      own, others = all.partition { |c| File.realpath(File.join(@project.config.root, c["file"])) == file }
+      ids = own.flat_map { |c| c["renders"].map { |r| r["component"] } }
+      others.select { |c| ids.include?(c["id"]) }.map { |c| c["name"] }.uniq.sort
     end
 
     def ui_install(req)
       data = body(req)
       raw = data.text("bundle")
       return error_json("Paste a .lyn-ui.json bundle to install", 400) if raw.empty?
-      path = unless_it_breaks_the_app { UiKit.install(raw, components_dir, overwrite: data.flag("force")) }
-      json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
+      path = unless_it_breaks_the_app { UiKit.install(raw, components_dir, overwrite: data.flag("force"), have: @project.method(:resolve_component)) }
+      json({ "ok" => true, "path" => rel_path(path), "namespace" => tag_of(path) })
     rescue UiKit::Error => e
       error_json(e.message, 422)
     end

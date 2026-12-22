@@ -6,6 +6,7 @@ require "tmpdir"
 require "fileutils"
 require "open3"
 require "rbconfig"
+require "net/http"
 require "socket"
 require "timeout"
 require_relative "../../lib/lyn_ruby"
@@ -117,5 +118,34 @@ module ParityApp
 
   def run_lynr(*args, dir: @dir, env: {}, stdin: "")
     Open3.capture3(env, RbConfig.ruby, LYNR, *args, chdir: dir, stdin_data: stdin)
+  end
+
+  def free_port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
+
+  # `lynr serve` on dir, in a process of its own; the block gets a caller, call.(path, headers, body = nil) => the
+  # Net::HTTP response, what the server has printed, and its port
+  def serve(dir, *options, env: {})
+    port = free_port
+    log = File.join(@dir, "server-#{port}.log")
+    pid = Process.spawn(env, RbConfig.ruby, LYNR, "serve", dir, "--port=#{port}", *options, chdir: @dir, out: [log, "a"], err: [log, "a"])
+    Timeout.timeout(20) do
+      TCPSocket.new("127.0.0.1", port).close
+    rescue Errno::ECONNREFUSED
+      flunk File.read(log) if Process.wait(pid, Process::WNOHANG)
+      sleep 0.05
+      retry
+    end
+    yield(lambda do |path, headers = {}, body = nil|
+      Net::HTTP.start("127.0.0.1", port, read_timeout: 20) do |http|
+        req = (body ? Net::HTTP::Post : Net::HTTP::Get).new(path, headers)
+        req.body = body
+        http.request(req)
+      end
+    end, -> { File.read(log) }, port)
+  ensure
+    if pid
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
   end
 end

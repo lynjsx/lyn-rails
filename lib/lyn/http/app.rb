@@ -284,21 +284,21 @@ module Lyn
           !req.path.start_with?("#{cfg.assets_path}/")
       end
 
-      # What answered the request, for the profiler: {kind, pattern, handler, params}
+      # What answered the request, for the profiler: {kind (page, endpoint or rpc), pattern, handler, params}, or nil
       def profile_route(req)
         cfg = @project.config
         if req.path == cfg.rpc_path
           fn = (req.json["fn"] rescue nil)
-          return { "kind" => "rpc", "pattern" => cfg.rpc_path, "handler" => fn.is_a?(String) ? fn : nil, "params" => {} }
+          return { "kind" => "rpc", "pattern" => cfg.rpc_path, "handler" => fn.is_a?(String) ? fn : "batch", "params" => {} }
         end
-        return { "kind" => "live", "pattern" => cfg.live_path, "handler" => nil, "params" => {} } if req.path == cfg.live_path
+        return { "kind" => "endpoint", "pattern" => cfg.live_path, "handler" => "live", "params" => {} } if req.path == cfg.live_path
         if (hit = @project.match_endpoint(req.method, req.path))
           return { "kind" => "endpoint", "pattern" => hit[0].pattern, "handler" => hit[0].fn_def.name, "params" => hit[1] }
         end
         if (hit = @project.match_page(req.path))
           return { "kind" => "page", "pattern" => hit[0].pattern, "handler" => hit[0].comp_def.name, "params" => hit[1] }
         end
-        @admin_panel&.handles?(req.path) ? { "kind" => "admin", "pattern" => admin_prefix, "handler" => nil, "params" => {} } : nil
+        nil
       rescue StandardError
         nil
       end

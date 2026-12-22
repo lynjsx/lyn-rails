@@ -59,16 +59,17 @@ class AdminDevSignInTest < Minitest::Test
     end
   end
 
+  # (which headers count, and how they are read, is in local_visitor_test.rb)
   def test_any_forwarding_header_turns_it_off
     app = make_app
-    %w[Forwarded X-Forwarded-For X-Forwarded-Host X-Forwarded-Proto X-Forwarded-Server X-Real-IP CF-Connecting-IP CF-Ray
-       True-Client-IP X-Client-IP X-Cluster-Client-IP Via Fly-Client-IP Fastly-Client-IP X-Original-Host X-Azure-ClientIP].each do |name|
-      # (an empty value too: the header is there)
-      ["127.0.0.1", ""].each { |value| assert_refused(app, "#{name}: #{value}", headers: { name => value }) }
-      assert_equal name.downcase, request("GET", "/", headers: { name => "x" }).forwarding_header
+    %w[X-Forwarded-For X-Forwarded-Host X-Real-IP CF-Connecting-IP True-Client-IP X-Client-IP X-Cluster-Client-IP Fly-Client-IP].each do |name|
+      assert_refused(app, name, headers: { name => "203.0.113.9" })
+    end
+    %w[Forwarded X-Forwarded-Proto X-Forwarded-Server CF-Ray Via Fastly-Client-IP X-Original-Host X-Azure-ClientIP].each do |name|
+      assert_refused(app, "#{name}, which doesn't say for whom", headers: { name => "127.0.0.1.test" })
     end
     %w[Accept Origin Referer X-Requested-With Cookie X-Viable Sec-Fetch-Site].each do |name|
-      assert_nil request("GET", "/", headers: { name => "x" }).forwarding_header, name
+      assert_nil Lyn::Http::LocalVisitor.remote_header(request("GET", "/", headers: { name => "x" }).headers), name
     end
     assert_equal 200, dev_login(app).status, "none of them: the developer"
   end
@@ -180,11 +181,12 @@ class AdminDevSignInTest < Minitest::Test
     ENV["LYN_ADMIN_HOSTS"] = TUNNEL
     app = make_app
     assert_equal 200, admin(app, "GET", "/api/schema", host: LOCAL).status
-    { "a tunnel by an allowed name" => { host: TUNNEL }, "forwarded" => { host: LOCAL, headers: { "X-Real-IP" => "203.0.113.9" } },
+    assert_equal 200, admin(app, "GET", "/api/schema", host: TUNNEL).status, "at this machine, by a name that is allowed"
+    { "a tunnel by an allowed name" => { host: TUNNEL, headers: { "X-Forwarded-For" => "203.0.113.9" } }, "forwarded" => { host: LOCAL, headers: { "X-Real-IP" => "203.0.113.9" } },
       "another machine" => { host: LOCAL, ip: "192.168.1.9" } }.each do |why, opts|
       res = admin(app, "GET", "/api/schema", **opts)
       assert_equal 403, res.status, why
-      assert_match(/localhost/, parse(res)["error"], why)
+      assert_match(/only to a browser on this machine.*LYN_ADMIN_PASSWORD/, parse(res)["error"], why)
       assert_equal 403, admin(app, "POST", "/api/rbac/roles", { "name" => "R", "permissions" => ["*"] }, **opts).status, why
     end
   end

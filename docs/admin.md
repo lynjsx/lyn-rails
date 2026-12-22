@@ -314,9 +314,13 @@ It is only for you, on the machine the app runs on, so all of these must hold:
 
 - the app is not in production, and none of `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `ability:`, `guard:` and `authenticate:` is configured. Once you configure one, sign in with it; sessions made without a password end;
 - the connection comes from this machine, and the address bar shows a name of this machine: `localhost`, `*.localhost` or a loopback address (`127.0.0.1`, `[::1]`). A name that is only allowed (`allowed_hosts:`, `LYN_ADMIN_HOSTS`), such as a tunnel's, does not count;
-- the request carries no header of a proxy or tunnel (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`...).
+- no header says that a proxy or tunnel passed the request on for somebody elsewhere: the addresses in `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Fly-Client-IP` are loopback addresses, `X-Forwarded-Host` is a local name or the same as `Host`, and nothing was passed on without an address.
 
-An app without a `users` table opens the console in development without signing in, under the same conditions. To use the console over a tunnel or from another machine, set `LYN_ADMIN_PASSWORD`.
+A session made this way works only from this machine and ends when you configure a login.
+
+An app without a `users` table opens the console in development without signing in, to visitors at this machine (an allowed name works then too). To use the console over a tunnel or from another machine, set `LYN_ADMIN_PASSWORD`.
+
+What passes on no address can't be told from a browser on this machine: a raw TCP forward (`ssh -R`, `ngrok tcp`), or a proxy that adds no header, such as nginx with only `proxy_pass`. Before you share a development server that way, set `LYN_ADMIN_PASSWORD` and turn Studio off (`lynr serve --prod`). A proxy on your own machine has to pass on the visitor's address and the name: in nginx `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and `proxy_set_header Host $host;`, in Apache `ProxyPreserveHost On`.
 
 Under `lynr serve` the console answers only to local names, IP addresses and the names you allow, also when `LYN_ADMIN_PASSWORD` is set: a website whose domain resolves to `127.0.0.1` is refused.
 

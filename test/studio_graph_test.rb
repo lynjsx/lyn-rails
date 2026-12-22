@@ -157,7 +157,7 @@ class StudioGraphTest < Minitest::Test
       globalThis.setInterval = () => 0;
       globalThis.document = { getElementById: el, querySelectorAll: () => [], querySelector: () => el('q'), addEventListener() {}, createElement: () => el('new'), head: { appendChild() {} }, documentElement: { dataset: {} }, body: el('body') };
       let reply = { components: [{ id: 'Index' }], contexts: [], problems: [] };
-      globalThis.fetch = async url => ({ json: async () => url.endsWith('/api/graph') ? reply : { pages: [], endpoints: [], rpcs: [], env: {} } });
+      globalThis.fetch = async url => ({ ok: true, status: 200, text: async () => JSON.stringify(url.endsWith('/api/graph') ? reply : { pages: [], endpoints: [], rpcs: [], env: {} }) });
     JS
     check = <<~'JS'
       ;(async () => {

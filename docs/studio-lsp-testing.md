@@ -207,6 +207,18 @@ ssh -L 8080:127.0.0.1:8080 you@devbox
 # then, on your laptop: http://localhost:8080/_lyn/studio
 ```
 
+**Tunnels and proxies.** A tunnel (ngrok, cloudflared) connects from this machine for visitors anywhere, so Studio also
+reads what it says about them: every address in `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`,
+`True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Fly-Client-IP` must be a loopback address, and
+`X-Forwarded-Host` a local name or the same as `Host`. The refusal names the header. A request passed on without any
+address is refused too.
+
+What says nothing can't be told from your own browser: a raw TCP forward (`ssh -R`, `ngrok tcp`), or a proxy that adds
+no header, such as nginx with only `proxy_pass`. Whoever reaches the server that way has Studio, which runs SQL and
+writes files: share the app with `lynr serve --prod` instead. A proxy on your own machine works when it passes on the
+address and the name: in nginx `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and
+`proxy_set_header Host $host;`, in Apache `ProxyPreserveHost On`.
+
 **In Docker**, requests forwarded from the host arrive from the Docker network, not from loopback, so Studio
 refuses them. Open it from inside the container, or run the container with host networking on Linux.
 `config.studio_hosts` only adds allowed `Host` names; it does not let other machines in.
@@ -507,7 +519,8 @@ second test builds the app with `hot: true`. With `hot: true`, a 500 response al
 ## Common mistakes and troubleshooting
 
 **Studio says "only available from this machine".** You're reaching it over the network, through Docker or through
-a proxy. Use an SSH tunnel; see [above](#why-studio-only-answers-this-machine).
+a proxy or tunnel (the message then names the header). Use an SSH tunnel; see
+[above](#why-studio-only-answers-this-machine).
 
 **Studio answers 404.** Hot reload is off (`lynr serve --no-hot`, production Rails, or `AppTester.from_config`).
 

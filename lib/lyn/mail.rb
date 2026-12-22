@@ -201,9 +201,11 @@ module Lyn
         ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
         ssl.hostname = @host
         ssl.sync_close = true
-        Timeout.timeout(@timeout, SmtpError, "SMTP timeout") { ssl.connect }
+        Timeout.timeout(@timeout) { ssl.connect }
         ssl.post_connection_check(@host) if @verify
         ssl
+      rescue IO::TimeoutError, Timeout::Error
+        raise SmtpError, "SMTP timeout"
       end
 
       def cmd(sock, line, expected)

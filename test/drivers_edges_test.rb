@@ -137,7 +137,7 @@ class DriversEdgesTest < Minitest::Test
 
   # Each in a process of its own: the library is looked for once
   def ruby(code, env = {})
-    out, status = Open3.capture2e(env, RbConfig.ruby, "-I#{File.expand_path('../lib', __dir__)}", "-rlyn_ruby", "-e", code, chdir: @dir)
+    out, status = Open3.capture2e(env, RbConfig.ruby, "-I#{File.expand_path('../lib', __dir__)}", "-e", "require 'lyn_ruby'\n#{code}", chdir: @dir)
     assert status.success?, out
     out
   end
@@ -230,8 +230,8 @@ class DriversEdgesTest < Minitest::Test
     out = ruby(<<~RUBY)
       require "lyn/split"
       r, w = IO.pipe
-      app = Process.spawn(RbConfig.ruby, "-I\#{$LOAD_PATH.first}", "-rlyn_ruby", "-rlyn/split", "-e", <<~APP, out: w)
-        child = Process.spawn({ "LYN_SPLIT_PARENT" => Process.pid.to_s }, RbConfig.ruby, "-I\#{$LOAD_PATH.first}", "-rlyn_ruby", "-rlyn/split", "-e", "Lyn::Split.follow_parent; $stdout.puts(Process.pid); $stdout.flush; sleep 60")
+      app = Process.spawn(RbConfig.ruby, "-I\#{$LOAD_PATH.first}", "-e", <<~APP, out: w)
+        child = Process.spawn({ "LYN_SPLIT_PARENT" => Process.pid.to_s }, RbConfig.ruby, "-I\#{$LOAD_PATH.first}", "-e", "require 'lyn/split'; Lyn::Split.follow_parent; $stdout.puts(Process.pid); $stdout.flush; sleep 60")
         sleep 60
       APP
       service = r.gets.to_i

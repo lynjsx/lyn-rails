@@ -36,7 +36,9 @@ class StudioDataTest < Minitest::Test
     assert_equal 200, status
     assert_equal ODD_NAMES.sort, data["tables"].map { |t| t["name"] }.sort
     data["tables"].each do |t|
-      assert_equal [1, [{ "name" => "id" }, { "name" => "col #{t['name']}" }]], t.values_at("rows", "columns"), t["name"]
+      assert_equal [1, [{ "name" => "id", "type" => "INTEGER", "nullable" => true, "default" => nil, "pk" => true },
+                        { "name" => "col #{t['name']}", "type" => "TEXT", "nullable" => true, "default" => nil, "pk" => false }]],
+                   t.values_at("rows", "columns"), t["name"]
       status, rows = studio(app, "db/rows?table=#{URI.encode_www_form_component(t['name'])}")
       assert_equal 200, status, t["name"]
       assert_equal [{ "id" => ODD_NAMES.index(t["name"]), "col #{t['name']}" => t["name"] }], rows["items"]
@@ -75,8 +77,9 @@ class StudioDataTest < Minitest::Test
     conn.execute("CREATE TABLE logins (id INTEGER PRIMARY KEY, password_hash TEXT, api_token TEXT, note TEXT)")
     260.times { |i| conn.execute("INSERT INTO logins VALUES (?, 'h', NULL, ?)", [i + 1, "n#{i}"]) }
     app = make_app
-    assert_equal({ "items" => [], "total" => 0, "page" => 1, "perPage" => 25, "lastPage" => 1,
-                   "columns" => [{ "name" => "id" }, { "name" => "name" }] }, studio(app, "db/rows?table=empty")[1])
+    assert_equal({ "items" => [], "total" => 0, "page" => 1, "perPage" => 25, "lastPage" => 1, "hasMore" => false,
+                   "columns" => [{ "name" => "id", "type" => "INTEGER", "nullable" => true, "default" => nil, "pk" => true },
+                                 { "name" => "name", "type" => "TEXT", "nullable" => true, "default" => nil, "pk" => false }] }, studio(app, "db/rows?table=empty")[1])
     status, data = studio(app, "db/rows?table=logins&page=99999999999999999999999&perPage=100")
     assert_equal [200, []], [status, data["items"]]
     { "" => [260, 25], "&page=2" => [235, 25], "&page=11" => [10, 10], "&page=12" => [nil, 0], "&page=0" => [260, 25], "&page=-3" => [260, 25],
@@ -347,7 +350,7 @@ class StudioDataTest < Minitest::Test
       now = Time.now.to_f
       data = studio(app, "queue")[1]
       assert_equal [true, true], data.values_at("connected", "initialized")
-      assert_equal({ "pending" => 2, "delayed" => 1, "reserved" => 0, "failed" => 0, "completed" => 0, "queues" => { "default" => 3 } }, data["stats"], name)
+      assert_equal({ "pending" => 2, "delayed" => 1, "reserved" => 0, "failed" => 0, "queues" => { "default" => 3 } }, data["stats"], name)
       data["jobs"].each do |j|
         # Unix seconds, as numbers: the page compares them with the clock and makes dates of them
         %w[availableAt createdAt].each { |k| assert_kind_of Numeric, j[k], "#{name} #{k}" }
@@ -367,11 +370,12 @@ class StudioDataTest < Minitest::Test
       failed = data["failed"].first
       assert_equal ["boom", "ArgumentError", "no <b>luck</b>", '{"to":"é </script>"}'], failed.values_at("name", "exception_class", "error_message", "payload")
       done = data["progress"].find { |p| p["status"] == "completed" }
-      assert_equal ["fine", 100, "half"], done.values_at("name", "progress", "message")
+      assert_equal ["fine", 100, "half", 1, running["id"]], done.values_at("name", "progress", "message", "result", "jobId")
       assert_in_delta now, done["updatedAt"], 60
 
       # The id goes back as it was sent: a number, the same number as text, or the app's own id
-      [failed["id"], failed["id"].to_s, failed["jobId"]].each do |id|
+      own_id = Lyn::Queue.all_jobs.find { |j| j["name"] == "boom" }["id"]
+      [failed["id"], failed["id"].to_s, own_id].each do |id|
         status, again = studio(app, "queue/retry", { "id" => id })
         assert_equal [200, 1, failed["id"]], [status, again["retried"], again["jobId"]], "#{name} #{id.inspect}"
         studio(app, "queue/work", { "maxJobs" => 1 })
@@ -380,7 +384,7 @@ class StudioDataTest < Minitest::Test
         assert_includes [400, 422], studio(app, "queue/retry", { "id" => id })[0], "#{name} #{id.inspect}"
       end
       assert_equal 404, studio(app, "queue/retry", { "id" => 123 })[0]
-      assert_equal [false, 0], studio(app, "queue/forget", { "id" => 123 })[1].values_at("ok", "removed")
+      assert_equal 404, studio(app, "queue/forget", { "id" => 123 })[0]
       assert_equal [true, 1], studio(app, "queue/forget", { "id" => failed["id"].to_s })[1].values_at("ok", "removed")
       assert_equal [true, 0], studio(app, "queue/forget", { "all" => true })[1].values_at("ok", "removed")
       assert_equal 0, studio(app, "queue/retry", { "all" => true })[1]["retried"]

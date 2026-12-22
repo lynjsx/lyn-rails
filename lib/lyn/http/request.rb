@@ -3,6 +3,7 @@
 require "json"
 require "uri"
 require "ipaddr"
+require_relative "local_visitor"
 require_relative "uploaded_file"
 require_relative "../config"
 require_relative "../errors"
@@ -93,8 +94,9 @@ module Lyn
             ip = peer
             if trusted_proxy?(peer)
               hops.reverse_each do |hop|
-                ip = hop
-                break unless trusted_proxy?(hop)
+                # (some proxies write the port too: with it, each connection would be another client)
+                ip = LocalVisitor.hop_address(hop) || hop
+                break unless trusted_proxy?(ip)
               end
             end
             ip
@@ -124,42 +126,25 @@ module Lyn
       end
 
       def loopback_peer?
-        IPAddr.new(@env["REMOTE_ADDR"].to_s.empty? ? "127.0.0.1" : @env["REMOTE_ADDR"].to_s).loopback?
-      rescue IPAddr::Error, ArgumentError
-        false
+        LocalVisitor.loopback?(@env["REMOTE_ADDR"])
       end
 
-      # What proxies, CDNs and tunnels add to the requests they pass on
-      FORWARDING_HEADERS = /\A(?:forwarded.*|via|x-forwarded.*|x-original-.+|cf-.+|cdn-loop|client-ip|true-client-ip|
-        (?:fly|fastly)-client-ip|do-connecting-ip|
-        x-(?:real|client|cluster-client|remote|azure-client|envoy-external)-(?:ip|addr|address)|
-        x-(?:azure|appengine|vercel|envoy)-.+)\z/x
-
-      # The first header showing that a proxy or tunnel passed this request on (Forwarded, X-Forwarded-*, X-Real-IP,
-      # CF-Connecting-IP...), or nil. For checks that ask whether the visitor sits at this machine: a tunnel running
-      # here connects from 127.0.0.1 for visitors from anywhere. Its absence proves nothing: combine it with others.
-      def forwarding_header
-        @headers.keys.find { |name| FORWARDING_HEADERS.match?(name.to_s.downcase.tr("_", "-")) }
+      # Whether the visitor sits at this computer, as far as a request can show it: the connection comes from a
+      # loopback address, and no header says that a proxy or tunnel passed it on for somebody elsewhere. The one check
+      # for everything that only the developer may use.
+      def local_visitor?
+        LocalVisitor.local?(@env["REMOTE_ADDR"], @headers)
       end
 
-      # Whether the visitor sits at this machine, as far as the request can show it: the connection comes from a
-      # loopback address, Host is a name of this machine (localhost, *.localhost, 127.0.0.1, [::1]), and nothing says
-      # that the request was passed on. A page on a domain that resolves to 127.0.0.1 (DNS rebinding) has its own name
-      # as Host, and so has a tunnel.
+      # A local visitor who used a name of this computer (localhost, *.localhost, 127.0.0.1, [::1]). A page on a domain
+      # that resolves to 127.0.0.1 (DNS rebinding) has its own name as Host, and so has a tunnel.
       def from_this_machine?
-        return false if @env["REMOTE_ADDR"].to_s.empty? || !loopback_peer? || forwarding_header
-        name = host_name
-        name == "localhost" || name.end_with?(".localhost") || (!name.empty? && IPAddr.new(name).loopback?)
-      rescue IPAddr::Error, ArgumentError
-        false
+        local_visitor? && LocalVisitor.local_host?(header("host"))
       end
 
-      # Host header without the port ("localhost", "127.0.0.1", "::1"), lowercased.
+      # Host header without the port ("localhost", "127.0.0.1", "::1"), lowercased; "" when it names none
       def host_name
-        h = header("host").to_s.strip.downcase
-        return "" if h.empty?
-        return h[1...h.index("]")] if h.start_with?("[") && h.include?("]")
-        h.split(":", 2).first.to_s
+        LocalVisitor.host_name(header("host"))
       end
 
       # Whether a browser says this request comes from another site: Sec-Fetch-Site, else an Origin whose
@@ -319,7 +304,8 @@ module Lyn
       rescue JSON::NestingError
         json_error("nested deeper than #{MAX_JSON_DEPTH} levels")
       rescue JSON::ParserError, EncodingError => e
-        json_error(e.message.to_s.split(" at line").first.to_s[0, 80])
+        # (what JSON quotes from the body stays out of the answer and the logs: older versions quote all of it)
+        json_error(e.message.to_s.split(" at line").first.to_s.sub(/:?(?: at)? ['"].*/m, "")[0, 80])
       end
 
       def json_error(why)

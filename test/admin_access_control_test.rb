@@ -109,7 +109,7 @@ class AdminAccessControlTest < Minitest::Test
                  group.values_at("memberCount", "roles", "effectivePermissions")
 
     state = ask.("GET", "")
-    assert_equal [true, true, "db"], state.values_at("ok", "dbAvailable", "storageMode")
+    assert_equal [true, true], state.values_at("ok", "dbAvailable")
     assert_equal true, state["permissions"].find { |p| p["key"] == "tasks.archive" }["isCustom"]
     role = state["roles"].find { |r| r["slug"] == "archivist" }
     assert_equal [2, 1, [group["id"]], false], role.values_at("permissionCount", "groupCount", "groupIds", "isSystem")
@@ -177,7 +177,7 @@ class AdminAccessControlTest < Minitest::Test
     app = make_app
     Lyn::Permissions.create_role("From boot", permissions: %w[a.b])
     state = parse(admin(app, "GET", "/api/rbac"))
-    assert_equal [true, false, "memory", []], state.values_at("ok", "dbAvailable", "storageMode", "users")
+    assert_equal [true, false, []], state.values_at("ok", "dbAvailable", "users")
     assert_equal ["from_boot"], state["roles"].map { |r| r["slug"] }
     assert_equal 404, admin(app, "GET", "/api/rbac/inspect?userId=1").status
   end

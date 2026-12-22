@@ -212,6 +212,49 @@ class StudioAppEdgesTest < Minitest::Test
     assert_equal 0, server.instance_variable_get(:@connections), "its place is free again"
   end
 
+  def exchange(server, text, close: false)
+    client, sock = UNIXSocket.pair
+    client.write(text)
+    client.close_write if close
+    server.send(:serve_client, sock)
+    client.read
+  ensure
+    client&.close
+  end
+
+  def test_headers_that_come_twice_and_heads_that_stop_halfway
+    app = make_app({ "ui/api/seen.lynr" => "route \"/api/seen\"\ndef seen(req)\n  { \"cookie\" => req.header(\"cookie\"), \"accept\" => req.header(\"accept\"), \"for\" => req.header(\"x-forwarded-for\") }\nend\n" })
+    server = Lyn::Http::DevServer.new(app)
+    answer = exchange(server, "GET /api/seen HTTP/1.1\r\nHost: 127.0.0.1\r\nCookie: a=1\r\nAccept: text/html\r\nCookie: b=2\r\nAccept: */*\r\nX_Forwarded_For: 1.2.3.4\r\nConnection: close\r\n\r\n")
+    assert_equal({ "cookie" => "a=1; b=2", "accept" => "text/html, */*", "for" => nil }, JSON.parse(answer.split("\r\n\r\n", 2).last))
+    ["Host: 127.0.0.1\r\nHost: evil.test", "Host: 127.0.0.1\r\nContent-Length: 0\r\nContent-Length: 5", "Host : 127.0.0.1", "Host: 127.0.0.1\r\nX: a\0b"].each do |headers|
+      assert_match(%r{\AHTTP/1\.1 400 }, exchange(server, "GET / HTTP/1.1\r\n#{headers}\r\n\r\n"), headers)
+    end
+    assert_match(%r{\AHTTP/1\.1 400 }, exchange(server, "GET / HTTP/1.1\r\nHost: 127", close: true))
+    assert_equal "", exchange(server, "", close: true), "nobody asked anything"
+  end
+
+  # The page listens for changes; the stream says when a file is saved, and ends when the page is closed
+  def test_the_hot_reload_stream
+    app = make_app
+    server = Lyn::Http::DevServer.new(app, hmr_interval: 0.02)
+    server.instance_variable_set(:@running, true)
+    client, sock = UNIXSocket.pair
+    client.write("GET /_lyn/hmr?stream=1 HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: text/event-stream\r\n\r\n")
+    serving = Thread.new { server.send(:serve_client, sock) }
+    seen = +""
+    wait_for = ->(pattern) { Timeout.timeout(10) { seen << client.readpartial(4096) until seen.match?(pattern) } }
+    wait_for.(/^data: .*\n\n/)
+    assert_match(%r{\AHTTP/1\.1 200 OK\r\ncontent-type: text/event-stream}, seen)
+    wait_for.(/^: keepalive$/)
+    seen.clear
+    write("ui/pages/about.lynr", "def About\n  <p>new</p>\nend\n")
+    wait_for.(/^data: \{.*"code"/)
+    client.close
+    assert serving.join(5), "the stream has ended with the page"
+    assert_empty server.instance_variable_get(:@sse_sockets)
+  end
+
   def test_an_answer_that_fails_while_it_is_sent
     app = make_app
     server = Lyn::Http::DevServer.new(app)
