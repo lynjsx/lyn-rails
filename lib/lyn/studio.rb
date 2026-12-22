@@ -387,12 +387,12 @@ module Lyn
       refresh
       {
         "pages" => @project.page_routes.map do |r|
-          { "method" => "GET", "path" => r.pattern, "component" => r.comp_def.name,
+          { "method" => "GET", "path" => r.pattern.start_with?("/") ? r.pattern : "/#{r.pattern}", "component" => r.comp_def.name,
             "layouts" => r.layouts.map { |_mod, name, comp| (f = @project.layout_file(comp)) ? "#{rel_path(f)}:#{name}" : name },
             "attributes" => describe(r.comp_def) }
         end,
         "endpoints" => @project.endpoint_routes.map do |r|
-          { "method" => r.methods.join("|"), "path" => r.pattern, "function" => r.fn_def.name,
+          { "method" => r.methods.join("|"), "path" => r.pattern.start_with?("/") ? r.pattern : "/#{r.pattern}", "function" => r.fn_def.name,
             "params" => r.fn_def.params.map { |p| param_row(p) }, "attributes" => describe(r.fn_def) }
         end,
         "serverFunctions" => server_functions.map do |fn, file, callers|

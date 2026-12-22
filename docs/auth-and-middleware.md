@@ -297,7 +297,7 @@ def login(req)
   # The login form posts to its own URL, so "?next=/somewhere" from the `auth` redirect is still here.
   # Only accept a path on this site ("/dashboard"), never "//evil.example" or "https://evil.example".
   target = req.query["next"].to_s
-  target = "/dashboard" unless target.match?(%r{\A/(?![/\\])})
+  target = "/dashboard" unless target.start_with?("/") && Lyn::Http::Response.local_url?(target)
   Lyn::Http::Response.redirect(target)
 end
 

@@ -600,6 +600,11 @@ module Lyn
       [Regexp.new("\\A#{regex_str}\\z"), pnames]
     end
 
+    # A route's pattern as an address, whichever way it was written: a leading / and {name} for each parameter
+    def self.address(pattern)
+      "/#{pattern.to_s.delete_prefix('/')}".gsub(%r{(?<=/):([A-Za-z_][A-Za-z0-9_]*)(?=/|\z)}, '{\1}')
+    end
+
     def normalize_path(path)
       p = path.to_s.split("?", 2).first.to_s
       p = "/#{p}" unless p.start_with?("/")

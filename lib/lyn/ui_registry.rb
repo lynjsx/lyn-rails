@@ -457,7 +457,7 @@ module Lyn
 
       def http_url(url)
         url = url.to_s.strip
-        url.match?(%r{\Ahttps?://[^\s/]+}i) ? url : nil
+        url unless url.start_with?("/") || Http::Response.address(url).nil?
       end
 
       # The file's raw.githubusercontent.com address, its name encoded: a ? or # would otherwise end the path

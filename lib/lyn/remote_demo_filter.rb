@@ -77,8 +77,15 @@ module Lyn
       ops = program(machine, Process.pid)
       code = ops.map { |op| op.pack("SCCL") }.join
       call(prctl, 38, 1, 0, 0, 0) # PR_SET_NO_NEW_PRIVS
-      call(seccomp, 1, 1, [ops.length].pack("Sx6") + [code].pack("p")) # SECCOMP_SET_MODE_FILTER, for all threads (TSYNC)
+      # (as an address: syscall takes a string only as text, up to its first NUL. Both stay in a variable, so that they are
+      # still there when the kernel reads them)
+      filter = [ops.length, address_of(code)].pack("Sx6Q")
+      call(seccomp, 1, 1, address_of(filter)) # SECCOMP_SET_MODE_FILTER, for all threads (TSYNC)
       raise NotImplementedError, "the filter does nothing" unless refused?
+    end
+
+    def address_of(bytes)
+      [bytes].pack("P").unpack1("Q")
     end
 
     # A last look: whether opening a folder that everybody may open is refused now

@@ -187,7 +187,7 @@ module Lyn
       @allow_loopback_dev = !!allow_loopback_dev
       @allowed_hosts = Array(allowed_hosts).map(&:to_s)
       clean = "/" + prefix.to_s.gsub(%r{\A/+|/+\z}, "")
-      @prefix = clean == "/" ? PREFIX : clean
+      @prefix = clean == "/" || Http::Response.address(clean).nil? ? PREFIX : clean
       @rpc_path = rpc_path.to_s
       @studio_url = studio_url
     end
@@ -493,7 +493,7 @@ module Lyn
         title: title,
         description: desc,
         method_str: endpoint ? (endpoint.methods.first || "GET") : "POST",
-        path: endpoint ? endpoint.pattern : nil,
+        path: endpoint ? Project.address(endpoint.pattern) : nil,
         placeholders: placeholders,
         params: params,
         ability: auth_ability,
@@ -545,7 +545,8 @@ module Lyn
     def finalize_item(id:, kind:, fn_name:, admin_meta:, title:, description:, method_str:, path:, placeholders:, params:, ability:, attributes:, source:, discovery:)
       has_upload = params.any? { |p| p["input"] == "file" }
       has_required = params.any? { |p| p["required"] && (p["default"].nil? || p["default"] == "") }
-      auto_load = admin_meta.auto_load.nil? ? (Lyn::Admin.default_auto_load?(admin_meta.type) && !has_required) : admin_meta.auto_load
+      # (never one that does something: Refresh would do it again)
+      auto_load = Lyn::Admin.default_auto_load?(admin_meta.type) && (admin_meta.auto_load.nil? ? !has_required : admin_meta.auto_load)
 
       default_submit = case admin_meta.type
                        when Lyn::Admin::TABLE, Lyn::Admin::LOG then "Load"
@@ -850,7 +851,6 @@ module Lyn
       roles_count = Lyn::Permissions.list_roles.length
       groups_count = Lyn::Permissions.list_user_groups.length
 
-      studio_href = @studio_url.respond_to?(:call) ? @studio_url.call : @studio_url
       mode = access_configured? ? "guarded" : "dev-loopback"
 
       Http::Response.json({
@@ -1739,8 +1739,11 @@ module Lyn
       render_page("admin.html")
     end
 
+    def studio_href
+      Http::Response.address(@studio_url.respond_to?(:call) ? @studio_url.call : @studio_url)
+    end
+
     def render_login_html(request = nil)
-      studio_href = @studio_url.respond_to?(:call) ? @studio_url.call : @studio_url
       accounts = (request ? dev_admin_accounts(request) : []).map do |acc|
         row = acc.transform_keys(&:to_s)
         id = row.key?(Lyn::Auth.id_column.to_s) ? row[Lyn::Auth.id_column.to_s] : row["id"]
@@ -1752,7 +1755,7 @@ module Lyn
         }
       end
       login = {
-        "studioUrl" => studio_href.is_a?(String) && !studio_href.empty? ? studio_href : nil,
+        "studioUrl" => studio_href,
         "devAccounts" => accounts
       }
       login["openAtLocalhost"] = true if request && developer_at_another_name?(request)
