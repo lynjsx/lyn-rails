@@ -1,6 +1,6 @@
 # Lyn Ruby (`.lynr`)
 
-> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.10.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
+> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.11.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
 
 It was called `lyn-rails` up to 0.8. It runs on its own or inside a Ruby on Rails app.
 

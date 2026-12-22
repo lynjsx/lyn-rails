@@ -90,6 +90,8 @@ module Lyn
         when "textDocument/didClose"
           uri = params.dig("textDocument", "uri").to_s
           @documents.delete(uri)
+          # (what the editor shows for a closed file goes away with it)
+          write_message("jsonrpc" => "2.0", "method" => "textDocument/publishDiagnostics", "params" => { "uri" => uri, "diagnostics" => [] })
           nil
         when "textDocument/documentSymbol"
           uri = params.dig("textDocument", "uri").to_s

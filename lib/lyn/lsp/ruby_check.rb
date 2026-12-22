@@ -93,13 +93,13 @@ module Lyn
         message.each_line do |l|
           if (m = l.match(/\A>\s*(\d+)\s*\|/))
             current = m[1].to_i
-          elsif current && (m = l.match(/\A\s*\|\s*\^~*\s+(.+)\z/))
+          elsif current && (m = l.match(/\A\s*\|\s*\^~*\s+(.+?)\s*\z/))
             found << [current, m[1].strip]
           end
         end
         return found unless found.empty?
         message.each_line do |l|
-          m = l.match(/\A.*?:(\d+): (?!warning:)(.+)\z/)
+          m = l.match(/\A.*?:(\d+): (?!warning:)(.+?)\s*\z/)
           found << [m[1].to_i, m[2].strip] if m && !m[2].strip.empty?
         end
         found = found.reject { |_, msg| msg.match?(/\Asyntax errors? found\z|compile error/) } if found.length > 1
@@ -158,13 +158,21 @@ module Lyn
         last = col + (token.empty? ? [text.rstrip.length - col, 1].max : token.length)
         {
           "range" => {
-            "start" => { "line" => src_line - 1, "character" => col },
-            "end" => { "line" => src_line - 1, "character" => last }
+            "start" => { "line" => src_line - 1, "character" => utf16(text, col) },
+            "end" => { "line" => src_line - 1, "character" => utf16(text, last) }
           },
           "severity" => severity,
           "source" => "ruby",
           "message" => message
         }
+      end
+
+      # The column of character `col` of `text` as LSP counts it: in UTF-16 units, two for a character past U+FFFF
+      def utf16(text, col)
+        head = text[0, col].to_s
+        head.encode("UTF-16LE").bytesize / 2 + [col - head.length, 0].max
+      rescue EncodingError
+        col
       end
 
       def dedupe(diags)
