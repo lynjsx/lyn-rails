@@ -264,6 +264,7 @@ class SecurityHardeningTest < Minitest::Test
 
   def test_5_no_known_default_secret
     ENV.delete("LYN_APP_SECRET")
+    saved_key = ENV.delete("APP_KEY") # (lynr new's .env, loaded by an earlier test)
     Lyn::Auth.secret = nil
     ENV["RACK_ENV"] = "production"
     assert_raises(Lyn::Error) { Lyn::Auth.secret }
@@ -279,6 +280,15 @@ class SecurityHardeningTest < Minitest::Test
     Lyn::Auth.secret = nil
     ENV["LYN_APP_SECRET"] = "from-env-secret-value"
     assert_equal "from-env-secret-value", Lyn::Auth.secret
+
+    # Without LYN_APP_SECRET, the APP_KEY of lynr new's .env
+    Lyn::Auth.secret = nil
+    ENV.delete("LYN_APP_SECRET")
+    ENV["APP_KEY"] = "k" * 64
+    assert_equal "k" * 64, Lyn::Auth.secret
+  ensure
+    saved_key.nil? ? ENV.delete("APP_KEY") : ENV["APP_KEY"] = saved_key
+    Lyn::Auth.secret = nil
   end
 
   # --- 6. prototype pollution ----------------------------------------------------------------------------------

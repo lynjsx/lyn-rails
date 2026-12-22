@@ -106,27 +106,23 @@ class RuntimeAndAppTest < Minitest::Test
     # Trigger a normal request so profiler captures it
     tester.get("/api/health").assert_ok
 
-    # Studio HTML shell (matches unified Lyn Studio layout)
-    tester.get("/_lyn/studio").assert_ok
-          .assert_see("Lyn Studio — Developer Management UI")
-          .assert_see("toggle-sidebar")
-          .assert_see("toggle-theme")
-          .assert_see("RPC Playground")
+    # Studio's page: the shared file of every Lyn port, with the graph view put in
+    page = tester.get("/_lyn/studio").assert_ok.body
+    assert_equal Lyn::PortInfo.ui_file("studio.html").sub("__STUDIO_GRAPH_JS__", Lyn::PortInfo.ui_file("studio-graph.js")), page
 
     # Studio JSON APIs
     tester.get("/_lyn/studio/api/overview").assert_ok
-          .assert_json_path("framework", "lyn-ruby")
+          .assert_json_path("framework.id", "lyn-ruby")
           .assert_json_path("pagesCount", 2)
           .assert_json_path("endpointsCount", 9)
 
     routes = tester.get("/_lyn/studio/api/routes").assert_ok.json
-    assert_includes routes["rpcs"].map { |r| r["name"] }, "move_task"
+    assert_includes routes["serverFunctions"].map { |r| r["function"] }, "move_task"
 
-    tester.get("/_lyn/studio/api/diagnostics").assert_ok
-          .assert_json_path("ok", true)
+    assert_equal [], tester.get("/_lyn/studio/api/diagnostics").assert_ok.json["problems"]
 
     prof = tester.get("/_lyn/studio/api/profiler").assert_ok.json
-    assert prof["entries"].any? { |e| e["path"] == "/api/health" && e["status"] == 200 }
+    assert prof["entries"].any? { |e| e["path"] == "/api/health" && e["status"] == 200 && e["route"]["kind"] == "endpoint" }
 
     # Studio's own UI sends X-Lyn-Studio: 1 with every request (POSTs without it are refused)
     tester.post_json("/_lyn/studio/api/live/notify", { "channel" => "tasks", "payload" => { "from" => "studio" } },

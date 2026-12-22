@@ -73,14 +73,15 @@ module Lyn
       # generator do. fields: the --fields text or nil (then the table's columns). guard: "auth", auth "ability" or "".
       # virtual: a page that shows every row in a VirtualList (10,000+ rows) and adds new ones, instead of pages of
       # 15 with edit and delete. Returns {path:, component:, table:, route:, mode:, migration:, left_out:}.
-      def generate(project, model, fields: nil, guard: "auth", force: false, virtual: false)
-        crud = names(model_name(model))
+      # table_names: model may be a table's name too (Studio's form offers the tables)
+      def generate(project, model, fields: nil, guard: "auth", force: false, virtual: false, table_names: false)
+        crud = names(table_names ? model_name(model) : model.to_s)
         fields = fields.to_s.strip.empty? ? nil : parse_fields(fields)
         raise Error, "Connect a database first (\"database\" in lyn.json, or Lyn::Db.connect in the bootstrap)" unless Db.connected?
         pages = project.config.pages_path
         raise Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
         path = File.join(pages, crud.file)
-        raise Error, "#{path} exists already: pass force to replace it" if File.exist?(path) && !force
+        raise Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !force
         raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
         taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions)
                        .select(&:called_from_handlers).map(&:name)
@@ -90,14 +91,14 @@ module Lyn
         left_out = []
         new_table = !Db.table_exists?(crud.table)
         if new_table
-          raise Error, "There is no table #{crud.table}: say what it holds with fields, e.g. title:string,done:boolean" unless fields
+          raise Error, "There is no table #{crud.table}: say what it holds with --fields (Studio: Fields), e.g. title:string,done:boolean" unless fields
         elsif fields
           missing = fields.map(&:name) - Db.columns(crud.table)
           raise Error, "The table #{crud.table} has no column #{missing.first}" if missing.any?
         else
           fields, left_out = read_fields(Db.connection, crud.table)
         end
-        raise Error, "#{crud.table} has no columns to show: name them with fields" if fields.empty?
+        raise Error, "#{crud.table} has no columns to show: name them with --fields" if fields.empty?
         crud.fields = fields
 
         code = virtual ? virtual_page(crud, guard: guard) : page(crud, guard: guard)

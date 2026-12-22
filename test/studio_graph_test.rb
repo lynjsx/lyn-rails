@@ -149,10 +149,12 @@ class StudioGraphTest < Minitest::Test
     html = studio("").body_string
     scripts = html.scan(%r{<script>(.*?)</script>}m).flatten
     harness = <<~'JS'
-      const els = {}; const el = id => els[id] ||= { innerHTML: '', textContent: '', dataset: {}, style: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {} };
+      const els = {}; const el = id => els[id] ||= { innerHTML: '', textContent: '', dataset: {}, style: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null };
       globalThis.window = globalThis;
       globalThis.localStorage = { getItem: () => null, setItem() {} };
       globalThis.matchMedia = () => ({ matches: false });
+      globalThis.addEventListener = () => {};
+      globalThis.setInterval = () => 0;
       globalThis.document = { getElementById: el, querySelectorAll: () => [], querySelector: () => el('q'), addEventListener() {}, createElement: () => el('new'), head: { appendChild() {} }, documentElement: { dataset: {} }, body: el('body') };
       let reply = { components: [{ id: 'Index' }], contexts: [], problems: [] };
       globalThis.fetch = async url => ({ json: async () => url.endsWith('/api/graph') ? reply : { pages: [], endpoints: [], rpcs: [], env: {} } });

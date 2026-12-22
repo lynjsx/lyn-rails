@@ -23,7 +23,7 @@ class CliLspAndDevServerTest < Minitest::Test
       assert_equal 0, code
       parsed = JSON.parse(check_out)
       assert_equal true, parsed["ok"]
-      assert_equal 3, parsed["files"]
+      assert_equal 4, parsed["files"] # layout, index, about and the Counter component
 
       list_out = +""
       assert_equal 0, capture_stdout(list_out) { Lyn::Cli.run(["list", app_dir, "--json"]) }

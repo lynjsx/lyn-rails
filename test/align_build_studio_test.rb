@@ -159,62 +159,61 @@ class AlignBuildStudioTest < Minitest::Test
 
   def test_studio_shows_the_database_and_runs_migrations
     page("index", "def Index\n  return <p></p>\nend\n")
-    assert_equal({ "connections" => [], "migrations" => [] }, JSON.parse(studio("GET", "database").body_string))
+    assert_equal({ "connected" => false, "tables" => [] }, JSON.parse(studio("GET", "db/tables").body_string))
+    assert_equal({ "connected" => false, "migrations" => [] }, JSON.parse(studio("GET", "migrations").body_string))
     db = Lyn::Db.connect(File.join(@dir, "app.sqlite3"))
     db.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, password_hash TEXT, photo BLOB)")
-    60.times { |i| db.table("users").insert("name" => i.zero? ? "x" * 400 : "<b>U#{i}</b>", "password_hash" => "hash#{i}") }
-    refute_includes db.tables, "_lyn_migrations", "looking creates no table"
+    60.times { |i| db.table("users").insert("name" => "<b>U#{i}</b>", "password_hash" => "hash#{i}") }
+    # An app made before the standard layout: db/migrations still works (with a notice naming database/migrations)
     FileUtils.mkdir_p(File.join(@dir, "db/migrations"))
-    File.write(File.join(@dir, "db/migrations/001_tags.rb"), "Lyn::Db.migration do\n  up { |s| s.create(\"tags\") { |t| t.id } }\nend\n")
+    File.write(File.join(@dir, "db/migrations/001_tags.rb"), "Lyn::Db.migration do\n  up { |s| s.create(\"tags\") { |t| t.id } }\n  down { |s| s.drop(\"tags\") }\nend\n")
 
-    data = JSON.parse(studio("GET", "database").body_string)
-    users = data["connections"][0]["tables"].find { |t| t["name"] == "users" }
-    assert_equal [60, %w[id name password_hash photo]], users.values_at("rows", "columns")
-    assert_equal [["001_tags", nil]], data["migrations"].map { |m| m.values_at("name", "ranAt") }
+    tables = JSON.parse(studio("GET", "db/tables").body_string)
+    assert_equal [true, "sqlite"], tables.values_at("connected", "driver")
+    users = tables["tables"].find { |t| t["name"] == "users" }
+    assert_equal [60, %w[id name password_hash photo]], [users["rows"], users["columns"].map { |c| c["name"] }]
 
-    assert_equal 403, studio("POST", "database/migrate").status
-    ran = studio("POST", "database/migrate", headers: { "X-Lyn-Studio" => "1" })
-    assert_equal({ "ok" => true, "ran" => ["001_tags"] }, JSON.parse(ran.body_string))
+    migs = nil
+    _out, err = capture_io { migs = JSON.parse(studio("GET", "migrations").body_string) }
+    assert_match(/database\/migrations/, err) unless err.empty?
+    assert_equal "db/migrations", migs["directory"]
+    assert_equal [{ "migration" => "001_tags", "status" => "pending", "batch" => nil, "ran_at" => nil }], migs["migrations"]
+
+    assert_equal 405, studio("GET", "migrations/run", headers: { "X-Lyn-Studio" => "1" }).status
+    assert_equal 403, studio("POST", "migrations/run").status
+    ran = JSON.parse(studio("POST", "migrations/run", headers: { "X-Lyn-Studio" => "1" }).body_string)
+    assert_equal [true, ["001_tags"]], ran.values_at("ok", "applied")
+    assert_equal "ran", ran["migrations"][0]["status"]
     assert db.table_exists?("tags")
+    back = JSON.parse(studio("POST", "migrations/rollback", headers: { "X-Lyn-Studio" => "1" }).body_string)
+    assert_equal [true, ["001_tags"]], back.values_at("ok", "rolledBack")
+    refute db.table_exists?("tags")
 
-    res = studio("GET", "database/table?connection=default&table=users&page=2")
+    res = studio("GET", "db/rows?table=users&page=2&perPage=50")
     data = JSON.parse(res.body_string)
-    assert_equal [2, 2, 10], [data["page"], data["pages"], data["rows"].length]
-    assert_equal ["1", "#{'x' * 300}…", "••••••••", nil], data["rows"].last
+    assert_equal [60, 2, 50, 2, 10], [data["total"], data["page"], data["perPage"], data["lastPage"], data["items"].length]
+    assert_equal({ "id" => 1, "name" => "<b>U0</b>", "password_hash" => "••••••••", "photo" => nil }, data["items"].last)
+    assert_equal %w[id name password_hash photo], data["columns"].map { |c| c["name"] }
     refute_includes res.body_string, "hash1"
-    ["table=nope", "table=users%22%3BDROP", "connection=x&table=users"].each do |query|
-      assert_equal 404, studio("GET", "database/table?connection=default&#{query}").status
+    assert_equal 100, JSON.parse(studio("GET", "db/rows?table=users&perPage=500").body_string)["perPage"]
+    ["table=nope", "table=users%22%3BDROP", ""].each do |query|
+      assert_equal 404, studio("GET", "db/rows?#{query}").status
     end
   end
 
-  # The tab itself, in Node, with the page's own script
-  def test_the_database_tabs_script_runs
+  # The page's inline scripts parse (the page is lyn-php's; this checks it arrives whole)
+  def test_the_studio_page_script_parses
+    skip "node not found" unless system("node", "--version", out: File::NULL, err: File::NULL)
     page("index", "def Index\n  return <p></p>\nend\n")
     html = Lyn::Http::App.new(project.tap { |pr| pr.config.studio = true })
                          .handle(Lyn::Http::Request.build(method: "GET", path: "/_lyn/studio", headers: { "Host" => "localhost" }, remote_addr: "127.0.0.1")).body_string
-    script = html.scan(%r{<script[^>]*>(.*?)</script>}m).flatten.max_by(&:length)
-    harness = <<~'JS'
-      const els = {}; const el = id => els[id] ||= { innerHTML: '', textContent: '', dataset: {}, style: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {} };
-      globalThis.window = globalThis;
-      globalThis.localStorage = { getItem: () => null, setItem() {} };
-      globalThis.document = { getElementById: el, querySelectorAll: () => [], querySelector: () => el('q'), addEventListener() {}, documentElement: { dataset: {} }, body: el('body') };
-      globalThis.setInterval = () => 0;
-      const replies = { 'database/table': { ok: true, columns: ['id', 'name'], rows: [['1', '<b>x</b>'], ['2', null]], page: 1, pages: 2 },
-        'database': { connections: [{ name: 'default', dialect: 'sqlite', tables: [{ name: 'users', rows: 2, columns: ['id', 'name'] }] }], migrations: [{ name: '001_tags', ranAt: null }] } };
-      globalThis.fetch = async url => ({ json: async () => Object.entries(replies).find(([k]) => url.includes('/api/' + k))?.[1] || {} });
-    JS
-    check = <<~'JS'
-      ;(async () => {
-        await renderDatabase(null);
-        const list = els['studio-main'].innerHTML;
-        await renderDatabase({ connection: 'default', table: 'users', page: 1 });
-        console.log(JSON.stringify([list.includes('users'), list.includes('Run 1 pending'), els['studio-main'].innerHTML.includes('&lt;b&gt;x'), els['studio-main'].innerHTML.includes('<b>x')]));
-        process.exit(0);
-      })();
-    JS
-    file = File.join(@dir, "studio.cjs")
-    File.write(file, "#{harness}\n#{script}\n#{check}")
-    out, err, = Open3.capture3("node", file)
-    assert_equal "[true,true,true,false]", out.lines.last.to_s.strip, err
+    scripts = html.scan(%r{<script[^>]*>(.*?)</script>}m).flatten
+    refute_empty scripts
+    scripts.each_with_index do |js, i|
+      file = File.join(@dir, "studio-#{i}.js")
+      File.write(file, js)
+      out, status = Open3.capture2e("node", "--check", file)
+      assert status.success?, out
+    end
   end
 end

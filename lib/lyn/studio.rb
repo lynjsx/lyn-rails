@@ -753,7 +753,8 @@ module Lyn
       model = data["model"].to_s.strip
       return error_json("Model or table name is required", 400) if model.empty?
       res = Scaffold.generate(@project, model, fields: data["fields"], guard: truthy?(data["auth"]) ? "auth" : "",
-                                               force: truthy?(data["force"]), virtual: truthy?(data["virtual"]))
+                                               force: truthy?(data["force"]), virtual: truthy?(data["virtual"]),
+                                               table_names: true)
       @project.refresh!(force: true)
       json({ "ok" => true, "path" => rel_path(res[:path]), "component" => res[:component], "table" => res[:table],
              "route" => res[:route], "mode" => res[:mode], "leftOut" => res[:left_out] })
