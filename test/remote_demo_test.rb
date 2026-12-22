@@ -245,6 +245,40 @@ class RemoteDemoTest < Minitest::Test
     refute filter.refused?
   end
 
+  # What the kernel is told, without telling it: on Linux too, this process stays as it is
+  def test_the_filter_is_handed_to_the_kernel
+    require "fiddle"
+    filter = Lyn::RemoteDemoFilter
+    memory = ->(address, length) { Fiddle::Pointer.new(address)[0, length] }
+    [true, false].each do |works|
+      calls = []
+      told = -> { filter.apply!("x86_64") }
+      with_stubs(filter, call: ->(*args) { calls << (args.length == 4 ? args.first(3) + [memory.(args[3], 16)] : args) }, refused?: -> { works }) do
+        works ? told.call : assert_match(/does nothing/, assert_raises(NotImplementedError) { told.call }.message)
+      end
+      ops = filter.program("x86_64", Process.pid)
+      assert_equal [[157, 38, 1, 0, 0, 0], [317, 1, 1]], [calls[0], calls[1].first(3)]
+      length, address = calls[1][3].unpack("Sx6Q")
+      assert_equal ops.length, length
+      refute_equal 0, address
+    end
+    text = "a\0b".b
+    assert_equal text, memory.(filter.address_of(text), 3)
+    begin
+      assert_equal Process.pid, filter.call(Etc.uname[:machine] == "x86_64" ? 39 : 172)
+    rescue NotImplementedError
+      refute_includes RUBY_PLATFORM, "linux"
+    end
+  end
+
+  def with_stubs(object, **stubs)
+    kept = stubs.to_h { |name, _| [name, object.method(name)] }
+    silently { stubs.each { |name, block| object.define_singleton_method(name, &block) } }
+    yield
+  ensure
+    silently { kept.each { |name, method| object.define_singleton_method(name, method) } }
+  end
+
   def test_too_much_output_is_refused
     e = assert_raises(Lyn::RemoteDemo::Error) { page(shows("'x' * 300_000"), max_output: 100 * 1024) }
     assert_match(/larger than 100 KB/, e.message)

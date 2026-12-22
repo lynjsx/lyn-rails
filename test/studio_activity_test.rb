@@ -564,6 +564,9 @@ class StudioActivityTest < Minitest::Test
     assert_equal [0o600], files.map { |f| File.stat(f).mode & 0o777 }.uniq
     assert_equal %w[mail runs], folders.map { |f| File.basename(f) }.sort - ["studio"]
     store.run_ended(run, "ran", 1, nil, [])
+    refute Lyn::Studio::PrivateDir.private?(kept("nothing"))
+    File.symlink(kept("mail"), kept("link"))
+    refute Lyn::Studio::PrivateDir.private?(kept("link")), "a link leads where somebody else says"
     # A folder that others can open is closed first
     File.chmod(0o755, kept.chomp("/"))
     studio(@app, "mail")

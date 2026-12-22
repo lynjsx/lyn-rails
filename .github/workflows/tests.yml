@@ -49,6 +49,9 @@ jobs:
         run: |
           ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
           ruby -rprism -rrake -rminitest -e 'puts "Ruby #{RUBY_VERSION}, Prism #{Prism::VERSION}, rake #{Rake::VERSION}, minitest #{Minitest::VERSION}"'
+      # (its own scripts aren't run: nothing here needs them)
+      - name: jsdom, for the tests of Studio's page
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: live() in several tabs
         run: node test/live_tabs.mjs
       - name: Tests
@@ -76,5 +79,7 @@ jobs:
       - name: rake and minitest
         run: |
           ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
+      - name: jsdom, for the tests of Studio's page
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Tests, with their coverage
         run: rake coverage

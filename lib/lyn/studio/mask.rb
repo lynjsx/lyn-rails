@@ -39,9 +39,10 @@ module Lyn
         "#{text.byteslice(0, bytes)}…"
       end
 
-      # The name of an object's class without its module; "custom" when the class has none
+      # The name of an object's class without its module; "custom" when the class has none, or is Object
       def name_of(object)
-        object.class.name.to_s.split("::").last || "custom"
+        name = object.class.name.to_s.split("::").last
+        name.nil? || name == "Object" ? "custom" : name
       end
     end
 
