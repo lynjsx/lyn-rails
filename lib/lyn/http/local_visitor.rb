@@ -100,9 +100,10 @@ module Lyn
         !name.empty? && !local_host?(name) && host_name(name) != host_name(host)
       end
 
-      # The for= values of a Forwarded header (RFC 7239)
+      # The for= values of a Forwarded header (RFC 7239), each up to the next separator: what follows an address
+      # (`for=127.0.0.1 203.0.113.9`, `for="127.0.0.1"x`) belongs to it and makes it unreadable
       def forwarded_for(value)
-        value.scan(/(?:\A|[;,])\s*for\s*=\s*("[^"]*"|[^;,\s]*)/i).flatten
+        value.scan(/(?:\A|[;,])\s*for\s*=\s*((?:"[^"]*")?[^;,]*)/i).flatten
       end
 
       private_class_method :local_hop?, :other_host?, :forwarded_for

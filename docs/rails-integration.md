@@ -435,9 +435,9 @@ updates made in background jobs, or several servers. See
 Use an SSH tunnel (`ssh -L 3000:127.0.0.1:3000 devbox`, then open `http://localhost:3000/_lyn/studio`). See
 [Studio](studio-lsp-testing.md#unified-lyn-studio-_lynstudio).
 
-**Which server may others reach in development?** Puma 6 or newer. Puma 5 reports `127.0.0.1` for a connection that was
-reset, and WEBrick lets a visitor's `X_Forwarded_For` replace the `X-Forwarded-For` that a tunnel adds. Lyn sees only
-what the server tells it, so with these it can take a visitor for you.
+**Which server may others reach in development?** Puma 6.4.3 or newer. Puma up to 6.4.2 and WEBrick let a visitor's
+`X_Forwarded_For` replace the `X-Forwarded-For` that a tunnel adds, and Puma 5 reports `127.0.0.1` for a connection that
+was reset. Lyn sees only what the server tells it, so with these it can take a visitor for you.
 
 ## Next steps
 

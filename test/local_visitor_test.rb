@@ -30,6 +30,9 @@ class LocalVisitorTest < Minitest::Test
     "a quote left open before it" => { "host" => "localhost", "forwarded" => 'by="x, for=203.0.113.9' },
     "more than an address" => { "host" => "localhost", "x-forwarded-for" => "127.0.0.1:80 203.0.113.9" },
     "an address it hides" => { "host" => "localhost", "x-forwarded-for" => "unknown" },
+    "more than an address in Forwarded" => { "host" => "localhost", "forwarded" => "for=127.0.0.1 for=203.0.113.9;proto=https" },
+    "an address after the quotes" => { "host" => "localhost", "forwarded" => 'for="127.0.0.1"203.0.113.9' },
+    "an address after empty quotes" => { "host" => "localhost", "forwarded" => 'proto=http;for="" 203.0.113.9' },
     "Forwarded that says For" => { "host" => "localhost", "forwarded" => "For=203.0.113.9;Proto=https" },
     "Forwarded that hides it" => { "host" => "localhost", "forwarded" => "for=_hidden" },
     "only the name" => { "host" => "localhost", "x-forwarded-host" => "abc.example-tunnel.dev" },
@@ -46,6 +49,7 @@ class LocalVisitorTest < Minitest::Test
     "[::1]" => { "host" => "[::1]:8080" },
     "a local proxy" => { "host" => "localhost:8080", "x-forwarded-for" => "127.0.0.1", "x-forwarded-host" => "localhost:8080", "x-forwarded-proto" => "http" },
     "a local proxy that sends Forwarded" => { "host" => "localhost", "forwarded" => 'for="[::1]:4711";proto=http', "x-real-ip" => "::1", "via" => "1.1 Caddy" },
+    "a local proxy that writes spaces" => { "host" => "localhost", "forwarded" => 'for = "127.0.0.1" ; proto=http , for=127.0.0.1 ;by="203.0.113.1"' },
     "a local proxy that says For" => { "host" => "localhost", "forwarded" => "For=127.0.0.1;Proto=http" },
     "a list with an empty place" => { "host" => "localhost", "x-forwarded-for" => "127.0.0.1, , ::1", "x-forwarded-host" => " , localhost" },
     "empty headers" => { "host" => "localhost", "x-forwarded-for" => "", "x-real-ip" => " " }
