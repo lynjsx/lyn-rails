@@ -122,12 +122,13 @@ class StudioStoresTest < Minitest::Test
   def test_expired_files_are_deleted
     store = Lyn::Cache::FileStore.new(File.join(@dir, "c"))
     files = -> { Dir[File.join(@dir, "c", "*.cache")].length }
-    store.put("a", 1, ttl: 0.05)
-    store.put("b", 1, ttl: 0.05)
+    store.put("a", 1, ttl: 1)
+    store.put("b", 1, ttl: 1)
     store.put("c", 1, ttl: 60)
     store.put("d", 1)
-    sleep 0.1
     assert_equal 4, files.call
+    sleep 1.1
+    assert_equal 4, files.call, "not while there is nothing to write"
     store.instance_variable_set(:@prune_at, 0) # (a look every minute: as if that had passed)
     store.put("e", 1)
     assert_equal 3, files.call
@@ -250,6 +251,21 @@ class StudioStoresTest < Minitest::Test
     error = assert_raises(Lyn::Db::Error) { Lyn::Db.connect(native: adapter).read_only_query("SELECT 1") }
     assert_includes error.message, "need an ActiveRecord connection"
     assert_empty adapter.log
+  end
+
+  # What the adapter knows of a table's columns
+  def test_the_columns_of_an_active_record_connection
+    column = Struct.new(:name, :sql_type, :null, :default)
+    adapter = Adapter.new("PostgreSQL", [{ "n" => 3 }])
+    adapter.define_singleton_method(:tables) { %w[users] }
+    adapter.define_singleton_method(:primary_keys) { |_table| "uid" }
+    adapter.define_singleton_method(:columns) { |_table| [column.new("uid", "uuid", false, nil), column.new("active", "boolean", true, true), column.new(:note, "text", nil, "")] }
+    app = make_app
+    Lyn::Db.connect(native: adapter)
+    status, data = studio(app, "db/tables")
+    assert_equal [200, "pgsql", "users", 3], [status, data["driver"], *data["tables"][0].values_at("name", "rows")]
+    assert_equal [["uid", "uuid", false, nil, true], ["active", "boolean", true, "true", false], ["note", "text", true, "", false]],
+                 data["tables"][0]["columns"].map { |c| c.values_at("name", "type", "nullable", "default", "pk") }
   end
 
   # A SQLite connection of another library: real statements, on Lyn's own driver underneath
