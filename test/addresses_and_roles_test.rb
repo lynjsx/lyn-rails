@@ -130,6 +130,22 @@ class AddressesAndRolesTest < Minitest::Test
     end
   end
 
+  # Two changes at the same time: the second one's checks wait for what the first one stores
+  def test_changes_one_after_the_other
+    each_store do |store, _app|
+      next if store == "sqlite" # (the database's transaction does it)
+      order = []
+      second = nil
+      Lyn::Permissions.together do
+        second = Thread.new { Lyn::Permissions.together { order << :second } }
+        second.join(0.2)
+        order << :first
+      end
+      second.join
+      assert_equal %i[first second], order, store
+    end
+  end
+
   # A change that fails halfway leaves everything as it was: the group keeps its roles
   def test_a_change_that_fails_halfway
     each_store do |store, app|

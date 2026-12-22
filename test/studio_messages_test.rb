@@ -74,6 +74,8 @@ class StudioMessagesTest < Minitest::Test
       assert_equal 422, status
       clean(answer, action)
     end
+    Lyn::Db.connection.singleton_class.send(:define_method, :column_details) { |*| raise SAYS }
+    assert_equal [{ "name" => "t", "rows" => nil, "columns" => [], "error" => SHOWN }], studio(app, "db/tables")[1]["tables"]
     Lyn::Db.connection.singleton_class.send(:define_method, :tables) { |*| raise SAYS }
     assert_equal [500, { "error" => SHOWN }], studio(app, "db/tables")
   end

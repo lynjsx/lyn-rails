@@ -337,6 +337,38 @@ class RemoteDemoTest < Minitest::Test
     assert_empty Lyn::RemoteDemo.instance_variable_get(:@locks), "and nothing is remembered about them"
   end
 
+  # A second wall: also without the sandbox or the filter its files stay empty, and it dies of too much computing
+  def test_the_limits_of_the_process
+    given = []
+    spawn = Process.method(:spawn)
+    silently { Process.define_singleton_method(:spawn) { |*args, **opts| given << opts and spawn.call(*args, **opts) } }
+    page(DEMO)
+    given = given.find { |opts| opts.key?(:rlimit_cpu) }
+    assert_equal [10, 0, 0, true, true, true], given.values_at(:rlimit_cpu, :rlimit_fsize, :rlimit_core, :unsetenv_others, :pgroup, :close_others)
+  ensure
+    silently { Process.define_singleton_method(:spawn, spawn) }
+  end
+
+  # On Linux the process shuts itself in: after all files are compiled, and before a line of them runs
+  def test_when_the_child_shuts_itself_in
+    write("demo/lyn.json", '{"sources":["components","pages"],"pages":"pages","navigation":"mpa","cache":".cache"}')
+    write("demo/components/Badge.lynr", "$demo_order << :component\n#{COMPONENT}")
+    write("demo/pages/demo.lynr", "$demo_order << :demo\n#{DEMO}")
+    $demo_order = []
+    answer = Lyn::RemoteDemoChild.answer(File.join(@dir, "demo")) do
+      $demo_order << :shut
+      FileUtils.rm_rf(File.join(@dir, "demo")) # (nothing is read any more)
+    end
+    assert_includes answer["html"].to_s, "Hello from the kit", answer["error"]
+    assert_equal :shut, $demo_order.first
+    assert_equal %i[component demo shut], $demo_order.sort
+    refused = Lyn::RemoteDemoChild.answer(@dir.then { |dir| write("again/pages/demo.lynr", "$demo_order << :again\n#{DEMO}") && write("again/lyn.json", '{"sources":["pages"],"pages":"pages"}') && File.join(dir, "again") }) { raise NotImplementedError, "no filter here" }
+    assert_match(/could not be shown: no filter here/, refused["error"])
+    refute_includes $demo_order, :again, "without the filter nothing of it runs"
+  ensure
+    $demo_order = nil
+  end
+
   # The process's own file, as Lyn::RemoteDemo starts it
   def test_the_child_process
     write("demo/lyn.json", '{"sources":["components","pages"],"pages":"pages","navigation":"mpa","cache":".cache"}')

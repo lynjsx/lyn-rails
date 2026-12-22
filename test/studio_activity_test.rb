@@ -364,6 +364,8 @@ class StudioActivityTest < Minitest::Test
 
   def test_a_task_longer_than_the_wait_goes_on
     with_tasks!
+    FileUtils.mkdir(File.join(@dir, "tmp"))
+    ENV["TMPDIR"] = File.join(@dir, "tmp") # (another test run on this computer has files in the usual one)
     runs = Lyn::Studio::TaskRuns.new(wait: 10, wait_alone: 0.7)
     slow = id_of("slow")
     capture_subprocess_io do
@@ -373,7 +375,8 @@ class StudioActivityTest < Minitest::Test
       assert_equal "ran", task(slow)["lastRun"]["status"]
       assert_equal "ran", runs.run(@app.project, "0:plain")["status"]
     end
-    assert_empty Dir.glob(File.join(Lyn::Studio::PrivateDir.temp("task-runs"), "*.json")).select { |f| File.read(f).include?("0:plain") }
+    assert_operator Lyn::Studio::PrivateDir.temp("task-runs"), :start_with?, @dir
+    assert_empty Dir.glob(File.join(Lyn::Studio::PrivateDir.temp("task-runs"), "*.json"))
   end
 
   # A server that says it has one thread waits less
@@ -436,6 +439,35 @@ class StudioActivityTest < Minitest::Test
     end
     Lyn::Schedule.run_due!
     assert_equal "ran", task("0:a")["lastRun"]["status"]
+  end
+
+  # A task that may overlap: the run that started last is the last one, whichever ends last
+  def test_runs_that_overlap
+    keeping!
+    Lyn::Schedule.every_minute("a") { }
+    key, = keys = Store.task_keys(Lyn::Schedule.tasks)
+    first = store.run_started(key)
+    sleep 0.002
+    second = store.run_started(key)
+    store.run_ended(second, "failed", 2, RuntimeError.new("second"), keys)
+    assert task("0:a")["running"], "the first one goes on"
+    store.run_ended(first, "ran", 5, nil, keys)
+    assert_equal [false, "failed", "second"], [task("0:a")["running"], *task("0:a")["lastRun"].values_at("status", "error")]
+  end
+
+  # Between making its file and locking it, a run is neither one that goes on nor one that died
+  def test_a_run_that_is_about_to_start
+    keeping!
+    Lyn::Schedule.every_minute("a") { }
+    ended = store.run_started(key = Store.task_keys(Lyn::Schedule.tasks)[0])
+    store.run_ended(ended, "ran", 1, nil, [key])
+    newer = -> { kept("runs/#{format('%016d', (Time.now.to_r * 1_000_000).to_i)}-00000000-#{key}.run") }
+    File.write(file = newer.call, "")
+    assert_equal [false, "ran"], [task("0:a")["running"], task("0:a")["lastRun"]["status"]]
+    Lyn::Schedule.run_due!
+    assert_path_exists file, "it isn't taken away from it"
+    File.write(newer.call, "1")
+    assert_equal ["failed", Store::DIED], task("0:a")["lastRun"].values_at("status", "error"), "a process that died with the lock"
   end
 
   def test_a_lock_that_is_held_does_not_hold_a_task_up
@@ -615,6 +647,13 @@ class StudioActivityTest < Minitest::Test
         Lyn::Mail.use(Lyn::Mail::LogDriver.new(io: StringIO.new)) if env == "production"
         assert_equal 1, send_one.call, "#{key}=#{env}"
         Lyn::Mail.reset!
+        if env == "production"
+          said = File.read(kept("on.json"))
+          File.write(kept("on.json"), "{}")
+          store.renew
+          assert_equal "{}", File.read(kept("on.json")), "#{key}: production never says that Studio is in use"
+          File.write(kept("on.json"), said)
+        end
         ENV.delete(key)
       end
     end
