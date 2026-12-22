@@ -22,5 +22,5 @@ tmp/
 *.p12
 *.db
 storage/
-coverage/
+/coverage/
 .lyn-test-*/
