@@ -43,6 +43,7 @@ module ParityApp
     Lyn::Queue.reset!
     Lyn::Cache.reset!
     Lyn::Auth.reset!
+    Lyn::Auth.secret = nil # (one that another test set, or the environment's of then)
     Lyn::UiRemote.reset!
     Lyn::Env.reset_loaded!
     Lyn::AdminPanel.reset_rate_limits!

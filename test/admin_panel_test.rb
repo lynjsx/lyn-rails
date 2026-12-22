@@ -26,6 +26,7 @@ class AdminPanelTest < Minitest::Test
   def teardown
     @saved_env.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
     Lyn.reset!
+    Lyn::Auth.secret = nil
     Lyn::AdminPanel.reset_rate_limits!
   end
 

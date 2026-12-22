@@ -12,6 +12,7 @@ class FullstackBatteriesTest < Minitest::Test
 
   def teardown
     Lyn.reset!
+    Lyn::Auth.secret = nil
   end
 
   def test_env_loader_and_typed_helpers

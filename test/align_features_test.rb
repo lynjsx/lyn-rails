@@ -467,7 +467,8 @@ class AlignFeaturesTest < Minitest::Test
   def test_oauth_custom_oidc_provider_over_real_http_to_a_local_fake
     require "socket"
     Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
-    server = TCPServer.new("127.0.0.1", 4760)
+    server = TCPServer.new("127.0.0.1", 0)
+    port = server.addr[1]
     seen = []
     thread = Thread.new do
       2.times do
@@ -488,8 +489,8 @@ class AlignFeaturesTest < Minitest::Test
     oauth = Lyn::Auth::OAuth
     oauth.reset!
     oauth.provider(:acme, client_id: "c", client_secret: "s", redirect_uri: "http://localhost/cb", scope: "openid email",
-                          authorize_url: "http://127.0.0.1:4760/authorize", token_url: "http://127.0.0.1:4760/token",
-                          user_url: "http://127.0.0.1:4760/userinfo")
+                          authorize_url: "http://127.0.0.1:#{port}/authorize", token_url: "http://127.0.0.1:#{port}/token",
+                          user_url: "http://127.0.0.1:#{port}/userinfo")
     res = oauth.redirect(:acme, req: nil)
     state = URI.decode_www_form(URI(res.headers["location"]).query).to_h["state"]
     cookie = res.headers["set-cookie"][/\Alyn_oauth=[^;]+/]

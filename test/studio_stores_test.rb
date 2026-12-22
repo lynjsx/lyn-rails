@@ -153,16 +153,17 @@ class StudioStoresTest < Minitest::Test
     # A wrong password, then no server at all: Studio says so instead of failing
     Lyn::Cache.use(Lyn::Cache::RedisStore.new(port: redis.port, password: "no", prefix: "x:"))
     assert_equal [[], "Redis error: WRONGPASS invalid password"], cache_view(app).values_at("entries", "error")
-    redis.stop
-    Lyn::Cache.use(store)
+    # (port 1: nobody listens there. The port of a server that has stopped can be another program's by now. Ruby 3.3 on
+    # macOS notices only when it writes: "Broken pipe")
+    Lyn::Cache.use(Lyn::Cache::RedisStore.new(port: 1))
     view = cache_view(app)
     assert_empty view["entries"]
-    assert_match(/refused/i, view["error"])
+    assert_match(/refused|broken pipe/i, view["error"])
     status, answer = studio(app, "cache/flush", {})
     assert_equal 500, status
-    assert_match(/refused/i, answer["error"])
+    assert_match(/refused|broken pipe/i, answer["error"])
   ensure
-    redis&.stop rescue nil
+    redis&.stop
   end
 
   def test_a_store_that_cannot_list_its_keys

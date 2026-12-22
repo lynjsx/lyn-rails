@@ -133,17 +133,18 @@ class AlignBuildStudioTest < Minitest::Test
     cli("build", @dir)
     exe = File.expand_path("../exe/lynr", __dir__)
     log = File.join(@dir, "log")
-    pid = Process.spawn({ "LYN_APP_SECRET" => "s" * 40 }, RbConfig.ruby, exe, "serve", "--prod", @dir, "--port=4778", out: log, err: log)
+    port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
+    pid = Process.spawn({ "LYN_APP_SECRET" => "s" * 40 }, RbConfig.ruby, exe, "serve", "--prod", @dir, "--port=#{port}", out: log, err: log)
     deadline = Time.now + 20
     res = begin
-      Net::HTTP.get_response(URI("http://127.0.0.1:4778/"))
+      Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/"))
     rescue SystemCallError
       raise File.read(log) if Time.now > deadline
       sleep 0.05
       retry
     end
     assert_includes res.body, "served"
-    assert_equal "404", Net::HTTP.get_response(URI("http://127.0.0.1:4778/_lyn/studio")).code
+    assert_equal "404", Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/_lyn/studio")).code
     assert_match(/production: 1 of 1 files from lynr build/, File.read(log))
   ensure
     if pid

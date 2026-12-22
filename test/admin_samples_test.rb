@@ -55,7 +55,16 @@ class AdminSamplesTest < Minitest::Test
     make_app(files, { "bootstrap" => "app/boot.rb", "name" => "Acme" }, **options)
   end
 
+  # The CSV sample saves to a TaskBoardStore, and examples/taskboard, which other tests run, has the real one: it is put
+  # aside meanwhile (its bootstrap runs once in a process, so nothing would make it again)
+  def setup
+    super
+    @example_store = Object.send(:remove_const, :TaskBoardStore) if Object.const_defined?(:TaskBoardStore)
+  end
+
   def teardown
+    Object.send(:remove_const, :TaskBoardStore) if Object.const_defined?(:TaskBoardStore)
+    Object.const_set(:TaskBoardStore, @example_store) if @example_store
     @dir = @root if @root
     super
   end
@@ -175,8 +184,6 @@ class AdminSamplesTest < Minitest::Test
     assert_equal [["Fix, \"the\" café 😀", "high"], ["Ship it", "medium"]], TaskBoardStore.all
     assert_equal [3, 5], real["errors"].map { |e| e["row"] }
     assert_equal 422, call(app, "POST", "/api/admin/tasks/import", {}).status
-  ensure
-    TaskBoardStore.all.clear if defined?(TaskBoardStore)
   end
 
   def test_the_permission_samples_render_what_is_allowed
