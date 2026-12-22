@@ -123,9 +123,25 @@ class LspHostChecksTest < Minitest::Test
     text = PAGE.sub('  TaskBoardStore.create(clean["title"])', "  total = 1 +\nend\n\ndef other\n  TaskBoardStore.create(clean[\"title\"])")
     diags = lsp_diagnostics(text)
     refute_empty diags
-    # (at the + or at the end that can't continue it: Ruby 3.3's Prism says the first)
-    assert_includes [3, 4], diags[0]["range"]["start"]["line"] + 1
+    # (at the +, also where Prism names the `end` that can't continue it)
+    assert_equal [3, 12], [diags[0]["range"]["start"]["line"] + 1, diags[0]["range"]["start"]["character"]]
     assert_equal 1, diags[0]["severity"]
+    # (blank lines and comments between them, a comment after the +, a + inside a string)
+    [
+      ["  total = 1 +\n\n  # more to come\n\nend\n", 1, 12],
+      ["  total = 1 + # more to come\nend\n", 1, 12],
+      ["  total = \"a # b\" +\nend\n", 1, 18]
+    ].each do |body, line, col|
+      err = assert_raises(Lyn::CompileError) { Lyn::Compiler::FileCompiler.compile_source("def helper\n#{body}", file: "t.lynr") }
+      assert_equal [line + 1, col + 1], [err.line, err.col], body
+    end
+    # (other errors stay where Prism puts them)
+    err = assert_raises(Lyn::CompileError) { Lyn::Compiler::FileCompiler.compile_source("def helper\n  x = (1\nend\n", file: "t.lynr") }
+    refute_includes err.raw_message, "after the operator"
+    at = ->(src, line, col) { Lyn::Compiler::Analyzer.allocate.send(:dangling_operator_at, src, "expected an expression after the operator", line, col) }
+    assert_equal [1, 0], at.call("end\n", 1, 0) # (nothing before it)
+    assert_equal [1, 4], at.call("x = 1 + )\n", 1, 4) # (not at the end of its line)
+    assert_equal [1, 6], at.call("x = 1 +\n", 1, 7) # (Prism before 1.0: just after the operator)
   end
 
   def test_what_only_rubys_compiler_rejects
