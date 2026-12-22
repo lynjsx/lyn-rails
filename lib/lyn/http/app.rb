@@ -151,7 +151,7 @@ module Lyn
       # Lyn::Auth.login stayed on the thread, and the next visitor it served was that user.
       def self.isolate_auth
         saved = AUTH_STATE.map { |k| Thread.current[k] }
-        # A login or grant made before any request (in bootstrap.rb, for trying things out) stays on that thread. On a
+        # A login or grant made before any request (in the bootstrap, for trying things out) stays on that thread. On a
         # server that answers requests on it, every visitor was that user: not in production.
         if !Thread.current[:lyn_in_request] && Lyn::Config.production?
           Thread.current[:lyn_granted_permissions] = nil

@@ -175,7 +175,7 @@ server function and set it back with `ContextStore.set` when the next page rende
 ### Keeping a context value on the server
 
 A context value an island reads is sent to the browser with the island's state. To keep one on the server, or
-send it only to some users, define a policy in `bootstrap.rb`:
+send it only to some users, define a policy in `app/boot.rb`:
 
 ```ruby
 Lyn::Runtime::ContextStore.define(:billing, server_only: true)              # never sent to the browser

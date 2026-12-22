@@ -69,12 +69,12 @@ LYN_SERVICE_SECRET=$SECRET lynr serve --host 10.0.0.7 --port 8091 --split=billin
 ```
 
 ```ruby
-# bootstrap.rb, on every machine
+# app/boot.rb, on every machine
 Lyn::Service.register("billing", "http://10.0.0.7:8091, http://10.0.0.8:8091")       # secret: LYN_SERVICE_SECRET
 ```
 
 A node started with `--split=billing` refuses every server function call without that signature, and runs the billing
-functions itself. `serve --split` doesn't start a service that has an address in `bootstrap.rb`.
+functions itself. `serve --split` doesn't start a service that has an address in `app/boot.rb`.
 
 Good to know:
 
@@ -87,10 +87,10 @@ Good to know:
 
 ### Example: a UI node that calls a billing node
 
-Both nodes load the same `bootstrap.rb`:
+Both nodes load the same `app/boot.rb`:
 
 ```ruby
-# bootstrap.rb (loaded by every node: the UI node and the billing node run the same code)
+# app/boot.rb (loaded by every node: the UI node and the billing node run the same code)
 
 # Where the billing node listens, and the shared secret both nodes sign and check calls with.
 Lyn::Service.register(
@@ -111,7 +111,7 @@ Lyn::Queue.define("send_receipt") do |payload, job|
 end
 ```
 
-(`bootstrap.rb` must be listed in `lyn.json` as `"bootstrap": "bootstrap.rb"`.)
+(`app/boot.rb` must be listed in `lyn.json` as `"bootstrap": "app/boot.rb"`.)
 
 The function the billing node offers:
 
@@ -251,7 +251,7 @@ set also refuses **unsigned** RPC; elsewhere, set `config.require_service_signat
 `500 {"ok":false,"error":"Service secret not configured"}`.
 
 The receiving side reads `LYN_SERVICE_SECRET` when it checks a call, so a secret loaded from `.env` in
-`bootstrap.rb` counts. In production (`LYN_ENV`/`RACK_ENV`/`RAILS_ENV`/`APP_ENV` = `production`),
+`app/boot.rb` counts. In production (`LYN_ENV`/`RACK_ENV`/`RAILS_ENV`/`APP_ENV` = `production`),
 `lynr serve --split=<role>` refuses to start a service node without a secret.
 
 A signature proves who sent a request; it does not hide it. Use `https://` URLs between machines.
@@ -301,7 +301,7 @@ Domain events keep the code that *does* something (charge an invoice) separate f
 is a listener you can add or remove without touching the payment code.
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Events.on("order.paid") do |payload|
   Lyn::Live.notify("orders", payload)
   Lyn::Queue.dispatch("send_receipt", payload)
@@ -330,7 +330,7 @@ Things to know:
   Keep listeners small and quick, and hand slow or unreliable work (email, HTTP calls) to a background job, as
   above.
 - `once` listeners run for the next emit only. `Lyn::Events.clear!` removes all listeners (tests).
-- In `bootstrap.rb` and listeners, use the full names `Lyn::Live.notify` and `Lyn::Queue.dispatch`; the short
+- In `app/boot.rb` and listeners, use the full names `Lyn::Live.notify` and `Lyn::Queue.dispatch`; the short
   helpers (`live_notify`, `dispatch_job`, `emit_event`) exist only inside `.lynr` files.
 
 ## 3. Ruby on Rails Integration
@@ -347,8 +347,8 @@ Everything about it is in the dedicated [Rails Integration Guide](rails-integrat
 ## Common mistakes and troubleshooting
 
 **`KeyError: Required environment variable LYN_SERVICE_SECRET is missing` at startup.** That is
-`Lyn::Env.require!` in `bootstrap.rb` doing its job. Export the variable before starting the node. Note that
-`lynr check`, `lynr list` and your tests load `bootstrap.rb` too, so they need it as well (any value works for
+`Lyn::Env.require!` in `app/boot.rb` doing its job. Export the variable before starting the node. Note that
+`lynr check`, `lynr list` and your tests load `app/boot.rb` too, so they need it as well (any value works for
 them).
 
 **`Payment failed: Invalid service signature`.** The nodes don't share the same secret, the caller has no secret
@@ -356,7 +356,7 @@ them).
 
 **The service node accepts unsigned calls.** It didn't see the secret at startup: the "RPC requires a valid
 X-Lyn-Service-Sig" line is missing from its output. Export `LYN_SERVICE_SECRET` in its environment rather than
-loading it from `.env` in `bootstrap.rb`.
+loading it from `.env` in `app/boot.rb`.
 
 **`Unknown server function 'charge_invoice'`.** The function isn't marked `service "billing"`, or the call isn't
 signed. Check `lynr split:plan`.

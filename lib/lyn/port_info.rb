@@ -95,9 +95,10 @@ module Lyn
           "middlewareEmpty" => "No global middleware: add it with <code>app.use { |req, next_fn| ... }</code> or " \
                                "lyn.json <code>\"middleware\"</code> and <code>Lyn::Middleware.define</code>.",
           "accountsEmpty" => "No accounts discovered. Connect a database with a <code>users</code> table, or configure " \
-                             "<code>Lyn::Auth.configure(users_provider: ...)</code>.",
+                             "<code>Lyn::Auth.configure(users_provider: -&gt;(limit) { [...] })</code>.",
           "dbNotConnected" => "No database connected. Set <code>\"database\"</code> in lyn.json, or call " \
-                              "<code>Lyn::Db.connect(\"database/app.sqlite\")</code> in <code>app/boot.rb</code>.",
+                              "<code>Lyn::Db.connect(File.expand_path(\"../database/app.sqlite\", __dir__))</code> in " \
+                              "<code>app/boot.rb</code>.",
           "queueEmpty" => "No active or delayed jobs in queue. Dispatch jobs with " \
                           "<code>Lyn::Queue.dispatch(\"job_name\", { ... })</code>.",
           "queueProgressEmpty" => "No tracked progress yet. Call <code>job.progress(pct, msg)</code> inside a " \
@@ -139,7 +140,7 @@ module Lyn
           # {name} raw; {nameJson}, {iconJson}, {descriptionJson} as JSON strings; {order}, {nextOrder} numbers;
           # {slug} the group's slug and {slugIdent} the slug with non-alphanumerics as _
           "groupSnippet" => <<~'RUBY'.chomp,
-            # bootstrap.rb — Tab configuration for "{name}"
+            # app/boot.rb — Tab configuration for "{name}"
             Lyn::Admin.group({nameJson}, icon: {iconJson}, order: {order}, description: {descriptionJson})
 
             # Add another endpoint or admin-only RPC to this tab:
@@ -152,7 +153,7 @@ module Lyn
           "permissionAttr" => "permission(...)",
           "rbacDbWarn" => "<strong>Database not connected:</strong> Discovered Permission Objects from <code>.lynr</code> " \
                           "files are shown read-only. Connect a database via <code>Lyn::Db.connect</code> in " \
-                          "<code>bootstrap.rb</code> to create Roles and User Groups.",
+                          "<code>app/boot.rb</code> to create Roles and User Groups.",
           "rbacNoPermissions" => "No permission objects match. Add <code>&lt;div permission=\"key\"&gt;</code> or " \
                                  "<code>is_allowed(\"key\")</code> in a <code>.lynr</code> component, or define a custom " \
                                  "permission object in the Permission Objects tab."

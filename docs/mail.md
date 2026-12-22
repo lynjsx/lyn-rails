@@ -48,11 +48,11 @@ Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(provider: :mailgun, api_key: ENV["MAI
 > **If you configure nothing,** `Mail.deliver` raises `Lyn::Mail::DeliveryError` in production; elsewhere it keeps
 > the email (`Lyn::Mail.sent`) and prints "not sent (no mail driver configured)" to stderr.
 
-Pick the driver and the default sender in `bootstrap.rb` (the file `lyn.json` names as `"bootstrap"`, run once at
+Pick the driver and the default sender in `app/boot.rb` (the file `lyn.json` names as `"bootstrap"`, run once at
 startup):
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Mail.default_from = Lyn::Env.get("MAIL_FROM", "My App <hello@myapp.test>")
 
 # Development: one line per email in the terminal
@@ -87,7 +87,7 @@ A driver is any object with a `deliver(msg)` method. `msg` is a `Lyn::Mail::Mess
 This one saves every email as an HTML file you can open in a browser, which is handy in development:
 
 ```ruby
-# lib/file_mail_driver.rb — development mail driver: saves each email as an .html file you can open
+# app/file_mail_driver.rb — development mail driver: saves each email as an .html file you can open
 require "fileutils"
 
 class FileMailDriver
@@ -113,8 +113,8 @@ end
 Choose a driver by environment, so production can never write files and development can never send real mail:
 
 ```ruby
-# bootstrap.rb
-require_relative "lib/file_mail_driver"
+# app/boot.rb
+require_relative "file_mail_driver"
 
 Lyn::Mail.default_from = Lyn::Env.get("MAIL_FROM", "My App <hello@myapp.test>")
 
@@ -127,7 +127,7 @@ if Lyn::Auth.production?
   ))
 else
   # Development: write every email to tmp/mail/*.html instead of sending it
-  Lyn::Mail.use(FileMailDriver.new(File.join(__dir__, "tmp/mail")))
+  Lyn::Mail.use(FileMailDriver.new(File.expand_path("../tmp/mail", __dir__)))
 end
 ```
 
@@ -225,7 +225,7 @@ What `ReceiptEmail(name: "Ada <b>", total: "$12.00").to_s` returns (note the esc
 # scripts/send_receipt.rb — run with: ruby scripts/send_receipt.rb
 require "lyn_ruby"
 
-project = Lyn::Project.from_config(File.expand_path("..", __dir__)) # also runs bootstrap.rb
+project = Lyn::Project.from_config(File.expand_path("..", __dir__)) # also runs app/boot.rb
 html = project.render_component("ReceiptEmail", name: "Ada", total: "$12.00").to_s
 Lyn::Mail.deliver(to: "ada@example.com", subject: "Your receipt", html: html)
 ```
@@ -508,12 +508,12 @@ A job queue sends the email in a separate worker process, so the request answers
 mail server doesn't break it. The queue retries failed jobs. (More in
 [queue & schedule](queue-and-schedule.md).)
 
-Define the job in `bootstrap.rb`. The queue needs a directory, so the web server and the worker (two processes)
+Define the job in `app/boot.rb`. The queue needs a directory, so the web server and the worker (two processes)
 see the same jobs:
 
 ```ruby
-# bootstrap.rb
-Lyn::Queue.use_directory(File.join(__dir__, "storage/queue"))
+# app/boot.rb
+Lyn::Queue.use_directory(File.expand_path("../storage/queue", __dir__))
 
 Lyn::Queue.define("send_email", max_attempts: 5) do |payload, _job|
   Lyn::Mail.deliver(to: payload["to"], subject: payload["subject"], html: payload["html"], text: payload["text"])
@@ -592,10 +592,10 @@ email and shows them in a web inbox, including how they look in HTML and plain t
 $ docker run -d --name mailpit -p 1025:1025 -p 8025:8025 axllent/mailpit
 ```
 
-then point Lyn at it in `bootstrap.rb` and open `http://127.0.0.1:8025`:
+then point Lyn at it in `app/boot.rb` and open `http://127.0.0.1:8025`:
 
 ```ruby
-# bootstrap.rb (development)
+# app/boot.rb (development)
 Lyn::Mail.use(Lyn::Mail::SmtpDriver.new(host: "127.0.0.1", port: 1025, domain: "myapp.test"))
 ```
 
@@ -657,7 +657,7 @@ checks off (a local test server only).
 Hosted email services also offer HTTPS APIs. To use one, write a small driver that calls it:
 
 ```ruby
-# lib/http_api_mail_driver.rb — sends through an email provider's HTTPS API
+# app/http_api_mail_driver.rb — sends through an email provider's HTTPS API
 require "net/http"
 require "json"
 
@@ -687,8 +687,8 @@ end
 ```
 
 ```ruby
-# bootstrap.rb (production)
-require_relative "lib/http_api_mail_driver"
+# app/boot.rb (production)
+require_relative "http_api_mail_driver"
 Lyn::Mail.use(HttpApiMailDriver.new(url: Lyn::Env.require!("MAIL_API_URL"), token: Lyn::Env.require!("MAIL_API_TOKEN")))
 ```
 
@@ -701,7 +701,7 @@ it makes the job retry.
 start a new line after each closing block tag:
 
 ```ruby
-# lib/line_safe_smtp_driver.rb — SmtpDriver that keeps HTML lines short
+# app/line_safe_smtp_driver.rb — SmtpDriver that keeps HTML lines short
 class LineSafeSmtpDriver < Lyn::Mail::SmtpDriver
   BLOCK_END = %r{(</(?:p|div|h[1-6]|ul|ol|li|table|tr|td|section)>)}i
 
@@ -722,7 +722,7 @@ Use it exactly like `SmtpDriver` (`Lyn::Mail.use(LineSafeSmtpDriver.new(host: ..
 
 ```ruby
 def setup
-  @app = Lyn::Testing::AppTester.from_config(File.expand_path("..", __dir__)) # runs bootstrap.rb
+  @app = Lyn::Testing::AppTester.from_config(File.expand_path("..", __dir__)) # runs app/boot.rb
   Lyn::Mail.fake!                                    # after bootstrap: nothing leaves this process
 end
 
@@ -746,7 +746,7 @@ the unconfigured driver.
 ## Common mistakes
 
 - **Configuring no driver.** Production raises `DeliveryError`; development only prints a line. Pick a driver in
-  `bootstrap.rb`.
+  `app/boot.rb`.
 - **Expecting `LogDriver` to show the email.** It prints only to / from / subject. Use the `FileMailDriver`, a
   preview URL or Mailpit to see the content.
 - **Pointing `SmtpDriver` at a hosted provider** (port 587 or 465, with a username and password). It can't log in

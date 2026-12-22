@@ -25,10 +25,10 @@ All of it is built in: `Lyn::Queue` and `Lyn::Schedule` need no Redis, no Sideki
 
 ## Defining & Dispatching Durable Jobs
 
-### Step 1: turn on `bootstrap.rb`
+### Step 1: check that `app/boot.rb` is loaded
 
-Jobs are defined in `bootstrap.rb`, which Lyn loads when the app starts (and when the worker starts). Make sure
-`lyn.json` lists it; `lynr new` does not add this line for you:
+Jobs are defined in `app/boot.rb`, which Lyn loads when the app starts (and when the worker starts). `lynr new`
+creates it and names it in `lyn.json`; an app without the `"bootstrap"` line adds it:
 
 ```json
 {
@@ -36,7 +36,7 @@ Jobs are defined in `bootstrap.rb`, which Lyn loads when the app starts (and whe
   "pages": "ui/pages",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.rb",
+  "bootstrap": "app/boot.rb",
   "public": "public"
 }
 ```
@@ -47,11 +47,11 @@ Example: send a welcome email after someone signs up. Sending mail can take seco
 is down, so it is a good first job.
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 
 # Keep jobs on disk so they survive a restart. Call this BEFORE Lyn::Queue.define:
 # use_directory starts a fresh queue and forgets the jobs defined before it.
-Lyn::Queue.use_directory(ENV.fetch("LYN_QUEUE_DIR", File.expand_path("storage/queue", __dir__)))
+Lyn::Queue.use_directory(ENV.fetch("LYN_QUEUE_DIR", File.expand_path("../storage/queue", __dir__)))
 
 # Print emails to the terminal while developing (see mail.md for SMTP).
 Lyn::Mail.default_from = "hello@example.com"
@@ -249,7 +249,7 @@ end
 ```
 
 ```ruby
-# bootstrap.rb: only admins may follow the "jobs" channel
+# app/boot.rb: only admins may follow the "jobs" channel
 Lyn::Live.channel("jobs") { |user| Lyn::Auth.allowed?(user, "admin") }
 ```
 
@@ -267,10 +267,10 @@ fills up while the job runs.
 
 ### Example: import contacts from a CSV file, with a progress bar
 
-The job, in `bootstrap.rb`:
+The job, in `app/boot.rb`:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Queue.define("import_contacts", max_attempts: 3) do |payload, job|
   rows = payload["csv"].to_s.lines.map(&:strip).reject(&:empty?).drop(1) # drop the header row
   rows.each_with_index do |line, i|
@@ -378,8 +378,8 @@ job:job_578e2bee7575  status "completed" 100% "Imported 3 of 3 contacts"   resul
 ### Progress from a separate worker
 
 ```ruby
-# bootstrap.rb: the web server and `lynr queue:work` both load it
-Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+# app/boot.rb: the web server and `lynr queue:work` both load it
+Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__), wal: true)
 Lyn::Queue.use_database   # jobs in the _lyn_jobs table
 Lyn::Live.use_database    # live events in _lyn_live_events
 ```
@@ -402,10 +402,10 @@ of either kind, can share a queue folder on one machine: each job is taken by on
 
 ### Option A: inside the web server process
 
-Add a small thread to `bootstrap.rb`. It takes the next job every half second:
+Add a small thread to `app/boot.rb`. It takes the next job every half second:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 # Run jobs inside this process, so job.progress reaches the browsers connected to it.
 # Start the server with LYN_INLINE_WORKER=1 to turn it on.
 if ENV["LYN_INLINE_WORKER"] == "1"
@@ -426,7 +426,7 @@ LYN_INLINE_WORKER=1 lynr serve . --port 8080
 ```
 
 The environment variable keeps the thread out of `lynr check`, `lynr queue:work`, tests and other commands that
-also load `bootstrap.rb`. This setup suits small and medium apps: one process serves pages, runs jobs and pushes
+also load `app/boot.rb`. This setup suits small and medium apps: one process serves pages, runs jobs and pushes
 their progress. Slow jobs share the CPU with your pages, so keep them reasonable.
 
 When this process starts, it also loads the job files left on disk, so jobs that were still queued when the
@@ -448,7 +448,7 @@ Run it every minute from the system's crontab (`crontab -e` on Linux or macOS):
 ```
 
 The worker and the web server are separate processes, so the only thing they share is the queue folder. Without
-`Lyn::Queue.use_directory(...)` in `bootstrap.rb` the queue lives only in the memory of the process that
+`Lyn::Queue.use_directory(...)` in `app/boot.rb` the queue lives only in the memory of the process that
 dispatched the job, and a separate worker never sees it (`Processed 0 job(s).`).
 
 This keeps slow jobs away from the web process, which is good for email and other fire-and-forget work. Its
@@ -478,13 +478,13 @@ curl -s http://127.0.0.1:8741/_lyn/studio/api/queue
 ## Cron Task Scheduler (`Lyn::Schedule`)
 
 The scheduler runs Ruby blocks on a timetable: clean up old files every night, send a weekly report, refresh a
-cache every five minutes. You register tasks in `bootstrap.rb`, and the system's cron runs
+cache every five minutes. You register tasks in `app/boot.rb`, and the system's cron runs
 `lynr schedule:run .` once a minute. Each run executes the tasks whose timetable matches the current minute.
 
 ### Example: a nightly cleanup
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 # ---- Scheduled tasks (run by `lynr schedule:run`, once a minute from cron) ----
 Lyn::Schedule.every_minute("heartbeat") do |now|
   puts "heartbeat at #{now.strftime('%H:%M')}"
@@ -495,7 +495,7 @@ Lyn::Schedule.daily_at("nightly_cleanup", "03:15") do
 end
 
 Lyn::Queue.define("cleanup_old_uploads") do |payload, job|
-  dir = File.expand_path("storage/uploads", __dir__)
+  dir = File.expand_path("../storage/uploads", __dir__)
   cutoff = Time.now - payload["older_than_days"] * 86_400
   old = Dir.glob(File.join(dir, "*")).select { |f| File.file?(f) && File.mtime(f) < cutoff }
   old.each { |f| File.delete(f) }
@@ -529,7 +529,7 @@ written to the queue folder, where the web process finds it.
 ### Helpers and cron syntax
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Schedule.every_minute("heartbeat")             { |now| Lyn::Cache.put("heartbeat", now.to_i) }
 Lyn::Schedule.every_five_minutes("refresh_rates")   { Lyn::Queue.dispatch("refresh_rates") }
 Lyn::Schedule.hourly("prune_cache", minute: 15)     { Lyn::Cache.flush }
@@ -539,7 +539,7 @@ Lyn::Schedule.cron("weekday_report", "0 9 * * 1-5") { Lyn::Queue.dispatch("send_
 Lyn::Schedule.cron("every_10m", "*/10 * * * *")     { Lyn::Events.emit("metrics.flush") }
 ```
 
-These are plain Ruby blocks in `bootstrap.rb`, so use the full names (`Lyn::Queue.dispatch`,
+These are plain Ruby blocks in `app/boot.rb`, so use the full names (`Lyn::Queue.dispatch`,
 `Lyn::Live.notify`). The `.lynr` helpers `dispatch_job` and `live_notify` don't exist here.
 
 The five fields of a cron expression are `minute hour day-of-month month day-of-week`:
@@ -586,7 +586,7 @@ skipped one.
 
 ```ruby
 require "lyn_ruby"
-Lyn::Project.from_config(".")   # loads bootstrap.rb
+Lyn::Project.from_config(".")   # loads app/boot.rb
 p Lyn::Schedule.run_due!(Time.new(2026, 12, 17, 3, 15))
 # heartbeat at 03:15
 # ["heartbeat", "nightly_cleanup"]
@@ -605,7 +605,7 @@ require "tmpdir"
 require "lyn_ruby"
 
 # Use an empty job folder, so jobs left over from development don't run in tests.
-# (Set it before the first AppTester loads bootstrap.rb.)
+# (Set it before the first AppTester loads app/boot.rb.)
 ENV["LYN_QUEUE_DIR"] = Dir.mktmpdir("queue-test")
 
 class AppTest < Minitest::Test
@@ -655,18 +655,18 @@ run it: `Lyn::Queue.work_all(now: Time.now.to_f + 60)`. More on `AppTester` in
 ## Common mistakes and troubleshooting
 
 **Jobs stay "queued" forever.** No worker is running for them. Run `lynr queue:work . --once` and look at its
-output. If it says `Processed 0 job(s).`, check that `bootstrap.rb` calls `Lyn::Queue.use_directory(...)` (without
+output. If it says `Processed 0 job(s).`, check that `app/boot.rb` calls `Lyn::Queue.use_directory(...)` (without
 it, jobs exist only in the memory of the process that dispatched them) and that the worker uses the same project
 folder and queue directory as the web server. Remember that a looping `lynr queue:work .` started earlier does not see new jobs (see
 [Option B](#option-b-a-separate-worker-started-by-cron)).
 
 **`No job handler defined for 'send_welcome_email'`.** The process that ran the job didn't define it. Check the
-spelling, that `bootstrap.rb` is listed in `lyn.json`, and that `Lyn::Queue.use_directory` comes **before** the
+spelling, that `app/boot.rb` is listed in `lyn.json`, and that `Lyn::Queue.use_directory` comes **before** the
 `define` calls (it replaces the queue, definitions included). A job without a handler is retried like any
 failure and ends as a dead letter.
 
-**`NameError: undefined local variable or method 'dispatch_job'` in `bootstrap.rb`.** The short helpers exist only
-in `.lynr` files. Use `Lyn::Queue.dispatch` and `Lyn::Live.notify` in `bootstrap.rb`, job blocks and scheduled
+**`NameError: undefined local variable or method 'dispatch_job'` in `app/boot.rb`.** The short helpers exist only
+in `.lynr` files. Use `Lyn::Queue.dispatch` and `Lyn::Live.notify` in `app/boot.rb`, job blocks and scheduled
 tasks.
 
 **`payload[:email]` is `nil` in the worker.** Payloads are saved as JSON, so a worker that loads them from disk sees
@@ -683,7 +683,7 @@ line (see [Time zones](#time-zones)).
 
 **The cron line works in my terminal but not from cron.** Cron starts with an almost empty environment: no
 `PATH` from your shell, no exported variables. Use the full path to `bundle` (find it with `which bundle`), and set
-needed variables in the crontab line or load them in `bootstrap.rb` with `Lyn::Env.load`.
+needed variables in the crontab line or load them in `app/boot.rb` with `Lyn::Env.load`.
 
 **A scheduled task ran twice in one minute.** `lynr schedule:run` was started twice in that minute (two crontab
 lines, two servers with the same crontab). Run it from one place only.

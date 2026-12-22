@@ -40,7 +40,7 @@ example `# ui/pages/todos.lynr`. Put the file there, run `lynr serve`, and open 
   - Called inside an event handler (`onClick={-> { save_note(text) }}`) → registered as a CSRF-protected server RPC
     (`POST /_lyn/rpc`) and awaited automatically — **no `async` or `await`**.
   - Helpers are private to their file: a component in another `.lynr` file cannot call them (share Ruby code through
-    `bootstrap.rb`, see [Pages & Routing](pages.md#sharing-ruby-code-between-pages)).
+    `app/boot.rb`, see [Pages & Routing](pages.md#sharing-ruby-code-between-pages)).
 - **Only props the browser reads are shipped.** An interactive component's props go into the page only when its
   browser code (event handlers, reactive text, attributes or blocks) reads them. A prop used only while rendering
   on the server — say a user record with a password hash — never leaves the server. When browser code does read a

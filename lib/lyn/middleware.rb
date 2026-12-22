@@ -3,7 +3,7 @@
 module Lyn
   # Named middleware for pages, layouts, endpoints and server functions, and for the whole app from lyn.json.
   #
-  #   # bootstrap.rb
+  #   # app/boot.rb
   #   Lyn::Middleware.define(:verified) do |req, next_fn|
   #     req.user && req.user["verified"] ? next_fn.call(req) : Lyn::Http::Response.redirect("/verify")
   #   end

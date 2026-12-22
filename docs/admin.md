@@ -119,7 +119,7 @@ end
 | **HTTP Endpoints** | `endpoint:METHOD:/path` | Direct HTTP `GET`/`POST`/`PUT`/`PATCH`/`DELETE` or `multipart/form-data` | Add `admin(...)` alongside `route "/api/..."` in a `.lynr` file | At its `route` URL |
 | **Public RPC Functions** | `rpc:fn_name` | `POST /_lyn/rpc` | Add `admin(...)` to a server function called from a browser event handler | Via `/_lyn/rpc` |
 | **Admin-Only `.lynr` Functions** | `admin_rpc:fn_name` | `POST /_lyn/admin/api/invoke` | Add `admin(...)` to a plain `.lynr` function with no `route` and no UI callers | **Admin only** (never on `/_lyn/rpc`) |
-| **Programmatic Callables** | `registered:id` | `POST /_lyn/admin/api/invoke` | Call `Lyn::Admin.register("id", ...) { ... }` in `bootstrap.rb` | **Admin only** |
+| **Programmatic Callables** | `registered:id` | `POST /_lyn/admin/api/invoke` | Call `Lyn::Admin.register("id", ...) { ... }` in `app/boot.rb` | **Admin only** |
 
 ### Automatic Convention Discovery (`auto_discover: true`)
 
@@ -176,7 +176,7 @@ When properties are omitted on convention-discovered items:
 
 ### `Lyn::Admin.group(...)` & `Lyn::Admin.register(...)`
 
-Configure group tab metadata and register plain Ruby callables/blocks outside `.lynr` files in `bootstrap.rb`:
+Configure group tab metadata and register plain Ruby callables/blocks outside `.lynr` files in `app/boot.rb`:
 
 ```ruby
 Lyn::Admin.group("Overview", icon: "dashboard", order: 1, description: "Live KPIs and charts")
@@ -205,7 +205,7 @@ end
 | `guard:` | `#call(req) -> bool` | `nil` | Explicit access predicate (must return `true`) |
 | `ability:` | `String, Symbol, nil` | `nil` | `Lyn::Auth.can?(ability)` gate required to access `/_lyn/admin` |
 | `authenticate:` | `#call(login, password, req)` | `nil` | Custom login verifier returning user Hash, `true`, or `nil`/`false` |
-| `title:` | `String` | `"Lyn Admin"` | Console brand title |
+| `title:` | `String` | `"<name> Admin"` | Console brand title; `<name>` is `name` in lyn.json (without one: `"Lyn Admin"`) |
 | `built_in_login:` | `Boolean` | `true` | Serve built-in login page (`false` redirects guests via `Lyn::Auth.login_redirect`) |
 | `require_login:` | `Boolean, nil` | `nil` | Force login in dev (`true`) or allow loopback without login (`false`); `nil` auto-enables login when auth is configured |
 | `auto_discover:` | `Boolean` | `true` | Enable convention discovery |

@@ -1341,7 +1341,7 @@ module Lyn
     end
 
     def verify_provider_user(identity, password)
-      rows = Array(Lyn::Auth.users_provider.call(200))
+      rows = Lyn::Auth.provided_users(200)
       row = rows.find do |r|
         next unless r.is_a?(Hash)
         email = (r["email"] || r[:email]).to_s.downcase
@@ -1444,7 +1444,7 @@ module Lyn
       if has_db_users_table?
         Lyn::Db.table(Lyn::Auth.table_name).where(Lyn::Auth.id_column, id).first
       elsif Lyn::Auth.users_provider
-        Array(Lyn::Auth.users_provider.call(1000)).find do |r|
+        Lyn::Auth.provided_users(1000).find do |r|
           r.is_a?(Hash) && (r["id"] || r[:id]).to_s == id.to_s
         end
       end

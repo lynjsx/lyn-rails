@@ -27,7 +27,7 @@ If words like "island" or "server function" are new to you, read [concepts](conc
 
 ## How it works, in four steps
 
-1. You open a channel in `bootstrap.rb`: `Lyn::Live.channel("chat")`. Every channel starts closed, so this step
+1. You open a channel in `app/boot.rb`: `Lyn::Live.channel("chat")`. Every channel starts closed, so this step
    is required.
 2. A component reads its data with `messages = live("chat", list_messages())`. On the server, Lyn calls
    `list_messages()` and renders the page with the result, like any other state.
@@ -39,10 +39,10 @@ Everyone who has the page open sees the change within a few seconds, including t
 
 ## Subscribing in `.lynr` Components
 
-### Before you start: turn on `bootstrap.rb`
+### Before you start: `app/boot.rb`
 
-Channels are opened in `bootstrap.rb`, a plain Ruby file that Lyn loads once when the app starts. `lynr new` does
-not create it and does not list it in `lyn.json`, so add the `"bootstrap"` line yourself:
+Channels are opened in `app/boot.rb`, a plain Ruby file that Lyn loads once when the app starts. `lynr new`
+creates it and names it in `lyn.json`; an app without the `"bootstrap"` line adds it:
 
 ```json
 {
@@ -50,13 +50,13 @@ not create it and does not list it in `lyn.json`, so add the `"bootstrap"` line 
   "pages": "ui/pages",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.rb",
+  "bootstrap": "app/boot.rb",
   "public": "public"
 }
 ```
 
-Lyn loads `bootstrap.rb` with `require`, so it runs once per process. Hot reload picks up changes to `.lynr`
-files, but **restart `lynr serve` after you edit `bootstrap.rb`**.
+Lyn loads `app/boot.rb` with `require`, so it runs once per process. Hot reload picks up changes to `.lynr`
+files, but **restart `lynr serve` after you edit `app/boot.rb`**.
 
 ### Example 1: a live team chat
 
@@ -64,7 +64,7 @@ First the data and the channel. This store keeps messages in memory to keep the 
 use a database table (see [database](database.md)).
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 # Runs once when the app starts (lynr serve, lynr queue:work, lynr schedule:run, AppTester).
 
 # A tiny in-memory chat store. A real app would use a database table.
@@ -193,7 +193,7 @@ when an event arrives.
 lowercase function **defined in the same `.lynr` file**, such as `list_messages()` or `project_tasks(project_id)`.
 Lyn remembers the function's name and its arguments, and turns the function into an RPC so the browser can call
 it again. A call with a receiver (`Note.all`, `OrderStore.all`) or a helper defined somewhere else (in
-`bootstrap.rb`, or a Lyn helper like `job_progress`) cannot be called again from the browser. Wrap it in a small
+`app/boot.rb`, or a Lyn helper like `job_progress`) cannot be called again from the browser. Wrap it in a small
 function in the same file instead:
 
 ```ruby
@@ -226,7 +226,7 @@ end
 ```
 
 ```ruby
-# bootstrap.rb: open the channel
+# app/boot.rb: open the channel
 Lyn::Live.channel("ticker")
 
 # anywhere on the server (a job, a webhook handler, a console):
@@ -254,7 +254,7 @@ def ActivityFeed
 end
 ```
 
-The rendered island subscribes to `["activity"]` (`ActivityLog` here is an array defined in `bootstrap.rb`, and
+The rendered island subscribes to `["activity"]` (`ActivityLog` here is an array defined in `app/boot.rb`, and
 `Lyn::Live.channel("activity")` opens the channel). If the function records nothing, the island subscribes to a
 channel named `"default"`, which you would also have to open and notify. When in doubt, use form 1 and name the
 channel yourself.
@@ -294,7 +294,7 @@ Open all project channels with one wildcard rule; see [Channel Authorization](#c
 ## Publishing Updates from the Server
 
 Inside a `.lynr` file, call `live_notify(channel, payload = nil)` from any server function or endpoint. Everywhere
-else (`bootstrap.rb`, job handlers, models, Rails code, a console) call `Lyn::Live.notify(channel, payload = nil)`,
+else (`app/boot.rb`, job handlers, models, Rails code, a console) call `Lyn::Live.notify(channel, payload = nil)`,
 which does the same thing. (`live_notify`, `dispatch_job`, `job_progress` and `emit_event` are helpers that exist
 only inside `.lynr` files.)
 
@@ -313,7 +313,7 @@ Orders arrive through a JSON endpoint (from a checkout page, a mobile app, a web
 `OrdersBadge` component from above and updates without a reload.
 
 ```ruby
-# bootstrap.rb (add to the file from Example 1)
+# app/boot.rb (add to the file from Example 1)
 module OrderStore
   @mutex = Mutex.new
   @orders = []
@@ -399,12 +399,12 @@ through your server function anyway, and that function can check who is asking.
 ## Channel Authorization
 
 Every channel is **closed by default**: a browser that asks for a channel nobody opened gets no events, even if
-events were published. You open channels in `bootstrap.rb` (or `config/initializers/lyn.rb` in Rails) with
+events were published. You open channels in `app/boot.rb` (or `config/initializers/lyn.rb` in Rails) with
 `Lyn::Live.channel(pattern) { |user, channel| ... }`. The block is a **guard**: it returns true to let a visitor
 follow the channel.
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Live.channel("chat")                              # no block: everyone may follow
 Lyn::Live.channel("orders") { |user| !user.nil? }      # signed-in users only
 Lyn::Live.channel("jobs") { |user| Lyn::Auth.allowed?(user, "admin") }
@@ -515,13 +515,13 @@ data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
 - **Several processes: use the database transport.**
 
   ```ruby
-  # bootstrap.rb, after Lyn::Db.connect
+  # app/boot.rb, after Lyn::Db.connect
   Lyn::Live.use_database   # events in _lyn_live_events, kept an hour
   ```
 
   Without it, events live in one process's memory (the last 1000), and a notification from another process (a
   `lynr queue:work` worker, a second server, a console) never reaches this one's browsers. With it, polls and SSE
-  streams read the table, so every process that loads `bootstrap.rb` shares them.
+  streams read the table, so every process that loads `app/boot.rb` shares them.
 - Restarting the server clears the events and restarts the cursor at 0. Open pages keep their higher cursor and
   may miss events until the counter passes it, so reload open pages after a restart.
 
@@ -546,7 +546,7 @@ data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
 
 1. Is the channel open? Without `Lyn::Live.channel("name")` the poll returns `"events":[]` even after
    `live_notify`. Try `curl "http://127.0.0.1:8080/_lyn/live?channels=name&since=0"`.
-2. Is `bootstrap.rb` loaded at all? `lyn.json` needs `"bootstrap": "bootstrap.rb"`. After editing `bootstrap.rb`,
+2. Is `app/boot.rb` loaded at all? `lyn.json` needs `"bootstrap": "app/boot.rb"`. After editing `app/boot.rb`,
    restart the server.
 3. Do the names match exactly? `live("order", ...)` and `live_notify("orders")` are different channels.
 4. Was the notification made in another process without `Lyn::Live.use_database`? See [Limits to know](#limits-to-know).

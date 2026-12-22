@@ -589,10 +589,10 @@ module Lyn
       split&.stop
     end
 
-    # A process for each service of the app that bootstrap.rb gives no address
+    # A process for each service of the app that the bootstrap gives no address
     def start_services(project, target, opts, hot)
       known, missing = project.server_registry.services.keys.sort.partition { |name| Service.registry.key?(name) }
-      known.each { |name| puts "Service #{name.ljust(12)} -> #{Service.registry[name][:urls].join(', ')} (from bootstrap.rb, not started)" }
+      known.each { |name| puts "Service #{name.ljust(12)} -> #{Service.registry[name][:urls].join(', ')} (from #{project.config.bootstrap || 'the environment'}, not started)" }
       if missing.empty?
         puts "--split: no function says service \"name\", so there is nothing to start" if known.empty?
         return nil
@@ -603,7 +603,7 @@ module Lyn
       split
     end
 
-    # Compiles every file for a production start, without running bootstrap.rb: a build machine has no secrets
+    # Compiles every file for a production start, without running the bootstrap: a build machine has no secrets
     def cmd_build
       pos, = parse_opts(@argv)
       project = Project.new(Config.load_file(pos.first || Dir.pwd), load: false)

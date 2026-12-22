@@ -88,7 +88,7 @@ function.
 | A lowercase method called from an event handler | Server, through an [RPC](#calling-the-server-from-a-button) | Each time the handler calls it |
 | A lowercase method called only while building the page | Server only | When the page is built |
 | A [JSON endpoint](endpoints.md) (`route "/api/..."` above a lowercase method) | Server | When something sends an HTTP request to that URL |
-| `bootstrap.rb` | Server | Once, when the app starts |
+| `app/boot.rb` | Server | Once, when the app starts |
 
 A useful rule of thumb: **event handlers run in the browser**. Anything that needs the server (the database,
 files, `ENV`, secret keys, sending mail) goes in a lowercase method, and the handler calls that method.
@@ -142,7 +142,7 @@ Two scoping rules that surprise people:
   page. Because of that, every component needs a **unique name**. If two files define `Counter`, one silently
   replaces the other.
 - **Lowercase methods belong to their file.** A page can only call lowercase methods defined in the same `.lynr`
-  file. To share Ruby code between files, put it in a plain Ruby module (for example in `bootstrap.rb` or a file it
+  file. To share Ruby code between files, put it in a plain Ruby module (for example in `app/boot.rb` or a file it
   `require`s) and call that module from each file.
 
 ## Static parts and interactive islands
@@ -310,9 +310,9 @@ is shown for unknown URLs. Run `lynr list` to see every route. Details: [Pages, 
   it reads changes. (A Ruby `do ... end` or `{ |x| ... }` block is still a Ruby block; this meaning is specific to
   markup.)
 
-**Bootstrap (`bootstrap.rb`)**
+**Bootstrap (`app/boot.rb`)**
 : A Ruby file that runs once when the app starts. Use it to load `.env`, register jobs and schedules, open
-  `live()` channels, and set up the database. It only runs if `lyn.json` names it: `"bootstrap": "bootstrap.rb"`.
+  `live()` channels, and set up the database. It only runs if `lyn.json` names it: `"bootstrap": "app/boot.rb"`.
 
 **`call()`**
 : A helper for talking to HTTP URLs (or running slow work) from a component without writing `async`/`await`. It
@@ -368,7 +368,7 @@ is shown for unknown URLs. Run `lynr list` to see every route. Details: [Pages, 
 **Live channel**
 : A named stream of change notices, such as `"orders"` or `"job:42"`. A component subscribes with
   `orders = live("orders", list_orders)`; server code announces changes with `live_notify("orders")`, and every open
-  page subscribed to that channel refreshes the value. Channels are closed until you open them in `bootstrap.rb`
+  page subscribed to that channel refreshes the value. Channels are closed until you open them in `app/boot.rb`
   with `Lyn::Live.channel("orders")`. See [Live](live.md).
 
 **Prop**

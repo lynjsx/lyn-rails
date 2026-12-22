@@ -24,7 +24,7 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
 | `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.10.0 (Ruby 4.0.7)` |
 
-`lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `bootstrap.rb`, so environment variables
+`lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `app/boot.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.
 
 ---

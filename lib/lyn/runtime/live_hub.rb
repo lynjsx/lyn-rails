@@ -17,7 +17,7 @@ module Lyn
 
       # Events in a table (_lyn_live_events) on a Lyn::Db connection, so every process that connects to it shares
       # them: a job run by `lynr queue:work`, a console, a second web process all reach the browsers of this one.
-      #   Lyn::Live.use_database               # in bootstrap.rb, after Lyn::Db.connect
+      #   Lyn::Live.use_database               # in app/boot.rb, after Lyn::Db.connect
       class DatabaseTransport
         TABLE = "_lyn_live_events"
 

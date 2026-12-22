@@ -355,7 +355,7 @@ my_app/
   file, so component names must be unique across the whole app.
 - Only files under `"pages"` become URLs (plus any component with a `route` line).
 - Lowercase methods can only be called from the same file. Shared Ruby code (a store, an API client) belongs in a
-  plain Ruby file loaded from `bootstrap.rb`.
+  plain Ruby file loaded from `app/boot.rb`.
 - Files in `public/` are served as they are, at the same path: `public/style.css` is `/style.css`. Files and
   folders whose name starts with a dot (such as `.env`) are never served.
 
@@ -366,6 +366,7 @@ This is the file `lynr new` writes (the same keys in every Lyn port):
 ```json
 {
   "name": "My App",
+  "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
   "public": "public",
@@ -411,7 +412,7 @@ Lyn::Env.load(File.expand_path("../.env", __dir__))
 PORT      = Lyn::Env.int("PORT", 8080)
 DEBUG     = Lyn::Env.bool("LYN_DEBUG", false)
 SECRET    = Lyn::Env.require!("LYN_APP_SECRET")
-DB_PATH   = Lyn::Env.get("DB_PATH", "storage/app.sqlite3")
+DB_PATH   = Lyn::Env.get("DB_PATH", "database/app.sqlite")
 ```
 
 | Method | Returns |
@@ -430,7 +431,7 @@ Example `.env`:
 APP_ENV=development
 PORT=8080
 LYN_APP_SECRET=replace-with-64-char-random-hex
-DB_PATH=storage/app.sqlite3
+DB_PATH=database/app.sqlite
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 S3_BUCKET=my-assets
@@ -440,7 +441,7 @@ S3_ACCESS_KEY=your-access-key
 S3_SECRET_KEY=your-secret-key
 ```
 
-Lyn does not read these `S3_*` names by itself: your `bootstrap.rb` passes them to `Lyn::Storage::S3Disk.new(...)`.
+Lyn does not read these `S3_*` names by itself: your `app/boot.rb` passes them to `Lyn::Storage::S3Disk.new(...)`.
 The example is for Cloudflare R2, where the endpoint must **end with the bucket name**. For Amazon S3, leave
 `S3_ENDPOINT` out and set a real region such as `S3_REGION=eu-west-1` (the default `auto` only works for R2). See
 [Uploads & Storage](uploads-and-storage.md) for the full setup.
@@ -484,17 +485,17 @@ server instead of shipping a `.env` file.
 
 **`undefined method` for a method defined in another file**
 : Lowercase methods are private to their `.lynr` file. Move the method into the file that calls it, or into a
-  plain Ruby module loaded from `bootstrap.rb`.
+  plain Ruby module loaded from `app/boot.rb`.
 
-**`bootstrap.rb` never runs, or `.env` values are missing**
-: Add `"bootstrap": "bootstrap.rb"` to `lyn.json`. Remember that `Lyn::Env.load` does not overwrite variables
+**`app/boot.rb` never runs, or `.env` values are missing**
+: `lyn.json` must name it: `"bootstrap": "app/boot.rb"`. Remember that `Lyn::Env.load` does not overwrite variables
   that are already set in your shell.
 
 **`lynr check` crashes in CI with `KeyError`**
-: `lynr check`, `lynr list` and the other commands load `bootstrap.rb` too. If it calls `Lyn::Env.require!`, set
+: `lynr check`, `lynr list` and the other commands load `app/boot.rb` too. If it calls `Lyn::Env.require!`, set
   that variable in CI as well.
 
-**`Address already in use - bind(2)`**
+**`Port 8080 on 127.0.0.1 is in use by another program`**
 : Another program (maybe another `lynr serve`) uses that port. Stop it, or pick another port:
   `lynr serve --port 3001`.
 
@@ -502,7 +503,7 @@ server instead of shipping a `.env` file.
 : The page updates by itself within a second of saving. If it doesn't, check that the server was started without
   `--no-hot`, and look for a compile error (a red box on the page, or in the terminal); refreshing the browser does
   no harm.
-  `bootstrap.rb` and other plain Ruby files are only read at startup, so restart the server after changing them.
+  `app/boot.rb` and other plain Ruby files are only read at startup, so restart the server after changing them.
 
 ## Next steps
 

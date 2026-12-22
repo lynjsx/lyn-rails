@@ -36,6 +36,7 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
 ```json
 {
   "name": "My App",
+  "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
   "public": "public",
@@ -65,9 +66,15 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `migrations` | The migrations folder: `lynr migrate`, `lynr make:migration`, Studio's Migrations tab | `database/migrations` |
 | `port` | The port `lynr serve` listens on unless `--port` is given | `8080` |
 
+A value of the wrong type (`"port": "80a"`) is named in one line when the app starts, and the default is used for
+that key; the other keys count as written. `lynr check`, `lynr cache` and `lynr build` fail on it, and Studio's
+Diagnostics tab lists it. The app doesn't start at all when lyn.json isn't valid JSON, when `sources`, `bootstrap` or
+`middleware` has the wrong type, or when the bootstrap file it names doesn't exist: without those it would run
+without its pages, its sign-in or its guards. A key Lyn doesn't know is ignored.
+
 lyn-ruby: any `navigation` value other than `"spa"` (such as `"mpa"` or `"ssr"`) means `"mpa"`. A
-`Lyn::Db.connect` in `app/boot.rb` can open another database (or `Lyn::Db.use_active_record` in a Rails app);
-`database` is the SQLite fallback.
+`Lyn::Db.connect` in `app/boot.rb` can open another database (in a Rails app:
+`Lyn::Db.connect(native: ActiveRecord::Base.connection)`); `database` is the SQLite fallback.
 
 ## Folder names and case
 

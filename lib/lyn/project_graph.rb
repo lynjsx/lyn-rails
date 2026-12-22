@@ -113,7 +113,7 @@ module Lyn
         end
       end
 
-      # What bootstrap.rb sets for every request (ContextStore.define / set)
+      # What the bootstrap sets for every request (ContextStore.define / set)
       bp = @config.bootstrap_path
       if bp && File.file?(bp)
         result = Prism.parse(File.read(bp, encoding: "UTF-8"))

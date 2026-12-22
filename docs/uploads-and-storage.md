@@ -102,7 +102,7 @@ def handle_upload(req)
 end
 ```
 
-It needs a `:local` disk registered in `bootstrap.rb` (see [Local Disk Storage](#local-disk-storage-lynstoragelocaldisk) below).
+It needs a `:local` disk registered in `app/boot.rb` (see [Local Disk Storage](#local-disk-storage-lynstoragelocaldisk) below).
 Real answers from this endpoint:
 
 ```text
@@ -196,16 +196,16 @@ Separately, the whole request body is limited by the `max_body_bytes` setting (1
 
 ## Local Disk Storage (`Lyn::Storage::LocalDisk`)
 
-A **disk** is a named place to keep files. Register disks once in `bootstrap.rb` and get them anywhere
+A **disk** is a named place to keep files. Register disks once in `app/boot.rb` and get them anywhere
 with `Lyn::Storage.disk(name)` (`Storage.disk(name)` inside `.lynr` files). Code that saves files then
 doesn't care whether the disk is local or S3.
 
 Path-traversal protected local disk driver:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Storage.register(:local, Lyn::Storage::LocalDisk.new(
-  root:          File.expand_path("public/uploads", __dir__),
+  root:          File.expand_path("../public/uploads", __dir__),
   public_prefix: "/uploads"
 ))
 ```
@@ -220,7 +220,7 @@ Lyn::Storage.register(:local, Lyn::Storage::LocalDisk.new(
 ```ruby
 # script/try_storage.rb
 require "lyn_ruby"
-require_relative "../bootstrap"
+require_relative "../app/boot"
 
 disk = Lyn::Storage.disk(:local)
 
@@ -235,7 +235,7 @@ p disk.exists?("reports/q1.csv")
 p disk.get("reports/q1.csv")
 
 begin
-  disk.get("../../bootstrap.rb")
+  disk.get("../../app/boot.rb")
 rescue ArgumentError => e
   p e.message
 end
@@ -272,8 +272,8 @@ can't read or overwrite your app's own files. `Lyn::Storage.disk(:missing)` rais
 ### Private files: signed links
 
 ```ruby
-# bootstrap.rb: a root outside public/, so nothing is served without a signature
-Lyn::Storage.register(:local, Lyn::Storage::LocalDisk.new(root: File.expand_path("storage/files", __dir__)))
+# app/boot.rb: a root outside public/, so nothing is served without a signature
+Lyn::Storage.register(:local, Lyn::Storage::LocalDisk.new(root: File.expand_path("../storage/files", __dir__)))
 
 key = Lyn::Storage.store(file, dir: "invoices")         # "invoices/3f9c...e1.pdf" (extension from the bytes)
 url = Lyn::Storage.temporary_url(key, expires: 300)     # "/_lyn/files/local/invoices/3f9c...e1.pdf?expires=...&sig=..."
@@ -285,7 +285,7 @@ inline, anything else downloads, sandboxed. On an `S3Disk`, `temporary_url` is a
 ## Use case: avatar upload with type and size checks
 
 The `users` table from the [database guide](database.md#schema-migrations) has an
-`avatar_key` column (migration `003_create_users`), and `bootstrap.rb` loads the `User` model and
+`avatar_key` column (migration `003_create_users`), and `app/boot.rb` loads the `User` model and
 registers the `:local` disk.
 
 The endpoint:
@@ -452,7 +452,7 @@ one place that every server can reach, with backups and lots of space.
 (`OpenSSL::HMAC` + `Digest::SHA256` + `Net::HTTP`, no `aws-sdk` gems).
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Storage.register(:s3, Lyn::Storage::S3Disk.new(
   bucket:     Lyn::Env.require!("S3_BUCKET"),
   region:     Lyn::Env.get("S3_REGION", "auto"),
@@ -463,7 +463,7 @@ Lyn::Storage.register(:s3, Lyn::Storage::S3Disk.new(
 ```
 
 `Lyn::Env.require!` raises `KeyError` when a variable is missing, so a forgotten secret stops the app
-at startup instead of failing on the first upload. Remember that `lynr check` loads `bootstrap.rb` too.
+at startup instead of failing on the first upload. Remember that `lynr check` loads `app/boot.rb` too.
 
 What to put in `.env` for each provider (the endpoint rules matter):
 
@@ -636,7 +636,7 @@ class AvatarTest < Minitest::Test
 
   def setup
     @app = Lyn::Testing::AppTester.from_config(APP_DIR)
-    @app.get("/")                                    # first request loads bootstrap.rb
+    @app.get("/")                                    # first request loads app/boot.rb
     @user_id = Lyn::Db.table("users").insert(name: "Test user")
   end
 
@@ -677,7 +677,7 @@ Finished in 0.084914s, 23.5532 runs/s, 47.1065 assertions/s.
 ```
 
 This test uses the app's real database and `public/uploads` folder, and cleans up after itself. For a
-bigger suite, point `bootstrap.rb` at a separate test database through an environment variable.
+bigger suite, point `app/boot.rb` at a separate test database through an environment variable.
 
 ## Common mistakes
 

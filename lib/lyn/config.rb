@@ -113,7 +113,7 @@ module Lyn
       warn "[lyn-ruby] lyn.json: #{message}" unless ENV["LYN_QUIET_NOTICES"] == "1"
     end
 
-    # config.service_secret, else LYN_SERVICE_SECRET as it is now: read when used, so a secret that bootstrap.rb
+    # config.service_secret, else LYN_SERVICE_SECRET as it is now: read when used, so a secret that the bootstrap
     # loads from .env still counts
     def service_secret
       @service_secret.to_s.empty? ? ENV["LYN_SERVICE_SECRET"] : @service_secret

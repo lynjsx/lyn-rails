@@ -323,10 +323,16 @@ module Lyn
         Thread.current[:lyn_impersonator_id] = info && info[:by]
       end
 
+      # What the app's users_provider lists: ->(limit) { [{ "id" => 1, ... }] }, or a lambda without the limit
+      def provided_users(limit)
+        everyone = @users_provider.respond_to?(:arity) && @users_provider.arity.zero?
+        Array(everyone ? @users_provider.call : @users_provider.call(limit))
+      end
+
       # Lists accounts from DB users table or configured users_provider (excluding password hashes).
       def impersonatable_accounts(limit = 50)
         rows = if @users_provider
-                 Array(@users_provider.call(limit))
+                 provided_users(limit)
                elsif defined?(Lyn::Db) && Lyn::Db.connected? && Lyn::Db.table_exists?(table_name)
                  Lyn::Db.table(table_name).order_by(id_column, :asc).limit(limit).get
                else

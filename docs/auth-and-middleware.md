@@ -93,7 +93,7 @@ $ ruby -rsecurerandom -e 'puts SecureRandom.hex(32)'
 5d0f0c8e...(64 hex characters)
 ```
 
-Put it in a `.env` file (and add `.env` to `.gitignore`), and load that file in `bootstrap.rb`:
+Put it in a `.env` file (and add `.env` to `.gitignore`), and load that file in `app/boot.rb`:
 
 ```bash
 # .env — never commit this file
@@ -101,8 +101,8 @@ LYN_APP_SECRET=paste-the-64-hex-characters-here
 ```
 
 ```ruby
-# bootstrap.rb
-Lyn::Env.load(File.join(__dir__, ".env"))
+# app/boot.rb
+Lyn::Env.load(File.expand_path("../.env", __dir__))
 ```
 
 In production, set `LYN_APP_SECRET` in your host's environment settings instead. Changing the secret signs
@@ -132,7 +132,7 @@ leaks with it. Store a **hash** instead:
 
 ```ruby
 hash = Lyn::Auth.hash_password("s3cr3t-pass!")
-# => "pbkdf2$100000$8aa8adeee80f2f71a4986d2024006779$1bf0fca6a96e8f09...5d7e86155"
+# => "pbkdf2$600000$8aa8adeee80f2f71a4986d2024006779$1bf0fca6a96e8f09...5d7e86155"
 
 Lyn::Auth.verify_password("s3cr3t-pass!", hash)  # => true
 Lyn::Auth.verify_password("wrong", hash)         # => false
@@ -226,11 +226,11 @@ returns the signed-in user, with the built-in session of [step 2](#step-2-sessio
 ### The users table
 
 ```ruby
-# bootstrap.rb — runs once when the app starts
-Lyn::Env.load(File.join(__dir__, ".env"))
+# app/boot.rb — runs once when the app starts
+Lyn::Env.load(File.expand_path("../.env", __dir__))
 
 Lyn::Db.register do
-  Lyn::Db.connect(File.join(__dir__, "storage/app.sqlite3"))
+  Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__))
 end
 
 Lyn::Db::Migrator.new.run([
@@ -245,7 +245,8 @@ Lyn::Db::Migrator.new.run([
 ])
 ```
 
-Remember to add `"bootstrap": "bootstrap.rb"` to `lyn.json` (see [the database guide](database.md)).
+`lyn.json` must name the file: `"bootstrap": "app/boot.rb"`, as `lynr new` writes it (see
+[the database guide](database.md)).
 
 ### No helper needed
 
@@ -950,7 +951,7 @@ as below.
 ### Use case: "Sign in with GitHub"
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Auth::OAuth.provider(:github, client_id: ENV["GITHUB_CLIENT_ID"], client_secret: ENV["GITHUB_CLIENT_SECRET"],
                                    redirect_uri: "#{ENV['APP_URL']}/auth/github/callback")
 # also :google, :discord, :microsoft, or any OpenID Connect provider:
@@ -1037,7 +1038,8 @@ inside Rails.
 | `security_headers` | `nosniff`, `SAMEORIGIN`, `strict-origin-when-cross-origin` | Added to responses that don't set them |
 | `error_logger` | prints message + `.lynr`-mapped frames to stderr | Receives 500 errors (backtraces already mapped to `.lynr` lines); clients see only "Internal Server Error" outside hot reload |
 | `hot_reload` | `false` (`lynr serve` turns it on unless `--no-hot`) | Reloads changed files and shows error details to clients. Keep it off in production |
-| `auth_resolver` | `nil` | `->(req) { user }`; its answer is used by `auth` when not `nil`, else `req.user` |
+| `auth_resolver` | `nil` | `->(req) { user }`: who is signed in. Its answer is final: `nil` means signed out, also when `req.user` is set. Without it: `req.user`, else the Admin Console's session, else `Lyn::Auth`'s |
+| `impersonation_resolver` | `nil` | `->(account) { user }`: the user object of the account that Lyn Studio signs in as ([below](#studios-sign-in-as-and-your-own-auth_resolver)) |
 | `csrf_verifier` | `nil` | `->(req) { true/false }`; replaces the `X-Lyn-Rpc` check on RPC; `false` gives 419 |
 | `rpc_guard` | `nil` | `->(fn_name, args, req, user) { true/false }`; runs before every server function, also when the Admin Console calls it; `false` gives 403. Read on every call |
 | `studio_hosts` | `[]` | Extra `Host` names Lyn Studio answers to (it only ever answers loopback clients) |
@@ -1045,6 +1047,23 @@ inside Rails.
 | `admin_path` | `"/_lyn/admin"` | Mount prefix for the built-in Application Admin Console (see [admin.md](admin.md)) |
 | `service_secret` | `LYN_SERVICE_SECRET` | Checks `X-Lyn-Service-Sig` on RPC (see [microservices](microservices.md)) |
 | `require_service_signature` | `false` | Refuses RPC without a valid service signature |
+
+### Studio's "Sign in as" and your own `auth_resolver`
+
+In development, Lyn Studio's **Auth & Middleware** tab signs you in as an account of the `users` table. That account
+then takes the place of what `auth_resolver` returns, until you press **Stop**. Your code gets the same kind of
+object as always:
+
+- `auth_resolver` returns a Hash (or nobody is signed in): the account's row as a Hash, without its password.
+- It returns a record of a class with `find_by` (ActiveRecord): the record of that class with the account's id.
+- Anything else: say how to make one.
+
+```ruby
+config.auth_resolver = ->(req) { Member.from_cookie(req.cookies["sid"]) }
+config.impersonation_resolver = ->(account) { Member.find(account["id"]) }
+```
+
+It works only where Studio is on, so never in production, and the Admin Console keeps its own session.
 
 The default `trusted_proxies` are `127.0.0.0/8`, `::1/128`, `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` and
 `fc00::/7`. The `security_headers` are sent as `x-content-type-options: nosniff`, `x-frame-options: SAMEORIGIN`

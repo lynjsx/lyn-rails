@@ -41,7 +41,7 @@ module Lyn
       def deliver(msg)
         if Lyn::Config.production?
           raise DeliveryError, "No mail driver configured: call Lyn::Mail.use(Lyn::Mail::SmtpDriver.new(...)) or " \
-                               "Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(...)) in bootstrap.rb"
+                               "Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(...)) in app/boot.rb"
         end
         warn "[Lyn::Mail] not sent (no mail driver configured): To: #{Config.log_safe(Array(msg.to).join(', '))} | " \
              "Subject: #{Config.log_safe(msg.subject)}"

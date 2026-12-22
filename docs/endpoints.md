@@ -233,8 +233,8 @@ Good to know:
 ## Use case: a JSON API for todos
 
 A complete API that lists, shows, creates, updates and deletes todos, stored in SQLite with
-[Lyn's database layer](database.md). First point `lyn.json` at a bootstrap file, which runs once when the app
-starts:
+[Lyn's database layer](database.md). `lyn.json` names the bootstrap file, which runs once when the app starts
+(`lynr new` writes both):
 
 ```json
 {
@@ -243,14 +243,14 @@ starts:
   "cache": ".lyn-cache",
   "navigation": "spa",
   "public": "public",
-  "bootstrap": "bootstrap.rb"
+  "bootstrap": "app/boot.rb"
 }
 ```
 
 ```ruby
-# bootstrap.rb — runs once when the app starts
+# app/boot.rb — runs once when the app starts
 Lyn::Db.register do
-  Lyn::Db.connect(File.join(__dir__, "storage/app.sqlite3"))
+  Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__))
 end
 
 Lyn::Db::Migrator.new.run([
@@ -586,7 +586,7 @@ automatically: see [Cross-Site Request Protection](auth-and-middleware.md#cross-
 ## Named middleware
 
 ```ruby
-# bootstrap.rb ("bootstrap": "bootstrap.rb" in lyn.json)
+# app/boot.rb ("bootstrap": "app/boot.rb" in lyn.json)
 Lyn::Middleware.define(:verified) do |req, next_fn|
   next Lyn::Http::Response.redirect("/verify") unless req.user && req.user["verified"]
   next_fn.call(req)
@@ -610,7 +610,7 @@ end
 ```
 
 ```json
-{ "sources": ["ui"], "pages": "ui/pages", "bootstrap": "bootstrap.rb", "middleware": ["request_log"] }
+{ "sources": ["ui"], "pages": "ui/pages", "bootstrap": "app/boot.rb", "middleware": ["request_log"] }
 ```
 
 The names in `lyn.json` run around every request, the layouts' next (outermost first), then the page's own, left to
@@ -716,7 +716,7 @@ GET /api/todos -> 200 (3.5 ms)
 How it works:
 
 - `Lyn::Config.load_file(__dir__)` reads `lyn.json`, as `lynr serve` does. Change settings on `config`
-  **before** `Lyn::Project.new(config)`: that is when the project is built and `bootstrap.rb` runs.
+  **before** `Lyn::Project.new(config)`: that is when the project is built and `app/boot.rb` runs.
 - `app.use` takes a block, or any object with a `call(req, next_fn)` method (a lambda, for example).
 - Middleware runs in the order you add it. The logger was added first, so it sees the request first and the
   response last, and its timing includes the other middleware.
@@ -773,7 +773,7 @@ end
 ```
 
 (`assert_status` and the other `assert_*` helpers of the response raise on failure, but Minitest doesn't count
-them as assertions.) These tests use the same database as `bootstrap.rb` sets up. More helpers, such as
+them as assertions.) These tests use the same database as `app/boot.rb` sets up. More helpers, such as
 `acting_as(user)` and `post_multipart`, are covered in [testing](cli-lsp-testing.md).
 
 ---

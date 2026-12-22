@@ -42,7 +42,7 @@ HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn 
      `{"code":"...","css":"...","version":"..."}` with `cache-control: no-store`, and `hmr.js` automatically falls
      back to polling twice a second.
 3. **Stat-only fingerprints (`Project#hmr_fingerprint`)**:
-   - `code` hashes `(relpath, mtime, size)` for all `.lynr` files in `sources`, `lyn.json`, `bootstrap.rb`, and
+   - `code` hashes `(relpath, mtime, size)` for all `.lynr` files in `sources`, `lyn.json`, `app/boot.rb`, and
      `.rb` files under `ui/`, `app/`, and `lib/` — without compiling anything.
    - `css` hashes `(relpath, mtime, size)` for all `.css` files under `public/`.
 4. **State-preserving live updates**:
@@ -284,14 +284,14 @@ require "tmpdir"
 require "lyn_ruby"
 
 # Use an empty job folder, so jobs left over from development don't run in tests.
-# (Set it before the first AppTester loads bootstrap.rb.)
+# (Set it before the first AppTester loads app/boot.rb.)
 ENV["LYN_QUEUE_DIR"] = Dir.mktmpdir("queue-test")
 
 class AppTest < Minitest::Test
   APP_DIR = File.expand_path("..", __dir__)
 
   def setup
-    # A fresh tester for each test. bootstrap.rb is loaded only once per process.
+    # A fresh tester for each test. app/boot.rb is loaded only once per process.
     @t = Lyn::Testing::AppTester.from_config(APP_DIR)
   end
 
@@ -407,7 +407,7 @@ Body: {"ok":false,"error":"Validation failed","data":{"errors":{"text":["is requ
 
 | Call | What it does |
 | --- | --- |
-| `Lyn::Testing::AppTester.from_config(dir)` | Loads the app in `dir` (its `lyn.json` and `bootstrap.rb`), without hot reload and Studio |
+| `Lyn::Testing::AppTester.from_config(dir)` | Loads the app in `dir` (its `lyn.json` and `app/boot.rb`), without hot reload and Studio |
 | `Lyn::Testing::AppTester.new(app)` | Wraps an app you built, e.g. `Lyn::Http::App.from_config(dir, hot: true)` (Studio on, debug errors) or `Lyn.app` in Rails |
 | `get(path, headers: {})` | A GET request; put query strings in `path` |
 | `post_json(path, data = {}, headers: {})` | A POST with a JSON body |
@@ -495,11 +495,11 @@ second test builds the app with `hot: true`. With `hot: true`, a 500 response al
 
 ### Things to know when testing
 
-- `bootstrap.rb` is loaded **once per test process**, the first time an app is built. Data your stores keep in
+- `app/boot.rb` is loaded **once per test process**, the first time an app is built. Data your stores keep in
   memory, opened live channels and defined jobs carry over from one test to the next. Write tests that don't
   depend on order, or reset your own stores in `setup`.
-- Don't call `Lyn.reset!`, `Lyn::Live.reset!` or `Lyn::Queue.reset!` in tests that need what `bootstrap.rb` set
-  up: they forget the channels and job definitions, and `bootstrap.rb` won't run again to restore them.
+- Don't call `Lyn.reset!`, `Lyn::Live.reset!` or `Lyn::Queue.reset!` in tests that need what `app/boot.rb` set
+  up: they forget the channels and job definitions, and `app/boot.rb` won't run again to restore them.
 - `acting_as` lasts for the rest of that tester's requests. Use a new tester for a signed-out check.
 - Payloads you dispatch keep their Ruby keys inside one process; a separate worker sees JSON string keys. Use
   string keys in tests too.

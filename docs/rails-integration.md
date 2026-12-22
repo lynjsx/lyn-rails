@@ -34,8 +34,8 @@ gem "lyn-ruby"
 Run `bundle install` and restart the server. When Rails boots, `Lyn::Rails::Railtie` automatically:
 
 1. Sets Lyn's root to `Rails.root` and finds your `.lynr` files. If a `lyn.json` file exists in `Rails.root`, it
-   reads `sources`, `pages`, `cache`, `navigation` and `bootstrap` from it. Otherwise it uses `app/views/lyn` and
-   `app/components` as sources, `app/views/lyn/pages` as the pages folder and `tmp/cache/lyn` as the cache.
+   reads the keys in it (see [Project structure](project-structure.md#lynjson)). Otherwise it uses `app/views/lyn`
+   and `app/components` as sources, `app/views/lyn/pages` as the pages folder and `tmp/cache/lyn` as the cache.
 2. Turns on hot reloading and **Lyn Studio (`/_lyn/studio`)** when `Rails.env.development?` (Studio answers only
    requests from this machine, even with `rails s -b 0.0.0.0`).
 3. Inserts `Lyn::Rails::Middleware`, which handles `/_lyn/rpc`, `/_lyn/live`, `/_lyn/assets/*`, `/_lyn/hmr` and

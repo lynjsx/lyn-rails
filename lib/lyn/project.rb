@@ -34,7 +34,7 @@ module Lyn
       new(Config.load_file(path))
     end
 
-    # load: false leaves bootstrap.rb and the compiled code unread (lynr build)
+    # load: false leaves the bootstrap and the compiled code unread (lynr build)
     def initialize(config = Config.new, load: true)
       @config = config.is_a?(Config) ? config : Config.load_file(config)
       @compiled_files = {}

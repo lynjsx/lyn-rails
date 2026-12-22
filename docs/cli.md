@@ -24,7 +24,7 @@ cd my_app && lynr check
 lynr check my_app
 ```
 
-**`bootstrap.rb` is loaded by most commands.** `serve`, `check`, `list`, `cache`, `clear`, `queue:work` and
+**`app/boot.rb` is loaded by most commands.** `serve`, `check`, `list`, `cache`, `clear`, `queue:work` and
 `schedule:run` all load the app, which runs the `bootstrap` file named in `lyn.json`. Anything that file needs (for
 example environment variables read with `Lyn::Env.require!`) must be available when you run those commands too,
 including in CI.
@@ -102,7 +102,7 @@ The page lists, searches, sorts, creates, edits and deletes rows, with the form 
 from then on. Made from an existing table, it leaves out passwords, tokens and roles, and prints which.
 
 Field types: `string` `text` `integer` `float` `boolean` `email` `date` `datetime` `enum(a|b)`, each with `:nullable`
-when it may stay empty. It needs a database connected in `bootstrap.rb`.
+when it may stay empty. It needs a database connected in `app/boot.rb`.
 
 ```bash
 lynr ui:list                # DataTable, Pagination, VirtualList
@@ -152,7 +152,7 @@ refresh needed:
   Puma, or Rails in development, `GET /_lyn/hmr` answers with JSON (`{"code":"...","css":"...","version":"..."}`,
   `cache-control: no-store`) and `hmr.js` falls back to polling automatically.
 - **Dev-only & loopback-only**: `/_lyn/hmr` enforces the same loopback and `Host` checks as Lyn Studio (`403` to
-  other hosts/machines). `bootstrap.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
+  other hosts/machines). `app/boot.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
   when changing startup configuration.
 
 What changes with `--no-hot` (or in production when `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`):
@@ -347,7 +347,7 @@ lynr serve --prod --host 0.0.0.0        # reads it: no compiling at the start
 # [lyn-ruby] production: 8 of 8 files from lynr build
 ```
 
-It prints every compile error and exits with 1, so a broken file fails the deploy; `bootstrap.rb` doesn't run, so the
+It prints every compile error and exits with 1, so a broken file fails the deploy; `app/boot.rb` doesn't run, so the
 build machine needs no secrets. A file that changed after the build is compiled at the start, and so is everything after
 a change of Ruby, Lyn or the app's folder: build in the folder the app runs in.
 
@@ -365,7 +365,7 @@ No server reads `compiled/`. Add `.lyn-cache/` to `.gitignore`.
 ## `lynr queue:work`
 
 Runs background jobs that were queued with `dispatch_job(...)` / `Lyn::Queue.dispatch(...)`. Jobs are defined in
-`bootstrap.rb` with `Lyn::Queue.define`. See [Queue & Schedule](queue-and-schedule.md).
+`app/boot.rb` with `Lyn::Queue.define`. See [Queue & Schedule](queue-and-schedule.md).
 
 ```bash
 lynr queue:work --once
@@ -388,8 +388,8 @@ Lyn Ruby queue worker started (Ctrl+C to stop)...
 
 Things to know, because the worker is a **separate process** from the web server:
 
-- The worker only sees jobs stored on disk. Call `Lyn::Queue.use_directory(...)` in `bootstrap.rb` (and make sure
-  `lyn.json` names `bootstrap.rb`). Without it, jobs live only in the memory of the process that queued them, and
+- The worker only sees jobs stored on disk. Call `Lyn::Queue.use_directory(...)` in `app/boot.rb` (and make sure
+  `lyn.json` names `app/boot.rb`). Without it, jobs live only in the memory of the process that queued them, and
   the worker reports `Processed 0 job(s).`
 - The worker reads that folder **when it starts**. A long-running `lynr queue:work` does not see jobs queued after
   it started. Running `lynr queue:work . --once` regularly (for example every minute from cron) picks up new jobs
@@ -400,10 +400,10 @@ Things to know, because the worker is a **separate process** from the web server
 
 ## `lynr schedule:run`
 
-Runs the scheduled tasks that are due **this minute**, then exits. Tasks are registered in `bootstrap.rb`:
+Runs the scheduled tasks that are due **this minute**, then exits. Tasks are registered in `app/boot.rb`:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Schedule.every_minute("heartbeat") { |time| puts "heartbeat at #{time.strftime('%H:%M')}" }
 Lyn::Schedule.daily_at("nightly_report", "02:30") { puts "building report" }
 ```
@@ -457,7 +457,7 @@ Add a fast static check step with native GitHub annotations:
 ```
 
 On an error, GitHub Actions shows the message on the job summary; the step fails because `lynr check` exits with
-status 1. Remember that the check loads `bootstrap.rb`: give the step the environment variables it needs.
+status 1. Remember that the check loads `app/boot.rb`: give the step the environment variables it needs.
 
 ## Production
 
@@ -504,8 +504,8 @@ Scripts can rely on these, for example `lynr check || exit 1`.
 : Only lowercase methods called from an event handler, a `call()` callback or a `live()` value **in the same file**
   are listed. A method used only while building the page is intentionally not callable from the browser.
 
-**A command crashes with `KeyError` or another error from `bootstrap.rb`**
-: The command loaded `bootstrap.rb`, and it failed. Provide the environment variables it needs (or a `.env` file),
+**A command crashes with `KeyError` or another error from `app/boot.rb`**
+: The command loaded `app/boot.rb`, and it failed. Provide the environment variables it needs (or a `.env` file),
   or fix the error it prints.
 
 **Studio answers 404**
@@ -513,7 +513,7 @@ Scripts can rely on these, for example `lynr check || exit 1`.
   `127.0.0.1`.
 
 **`lynr queue:work` never runs my job**
-: See the notes under [`lynr queue:work`](#lynr-queuework): set `Lyn::Queue.use_directory` in `bootstrap.rb`, and
+: See the notes under [`lynr queue:work`](#lynr-queuework): set `Lyn::Queue.use_directory` in `app/boot.rb`, and
   restart the worker (or use `--once`) after jobs are queued.
 
 ## Next Steps
