@@ -436,4 +436,7 @@ Lyn::Permissions.allowed_all?(%w[tasks.create analytics.view], user)
 Lyn::Permissions.inspect_user(2)                       # => { groups:, roles:, effective_permissions: }
 ```
 
+The tables are made by the first change, not by reading. Each change is one transaction. An id of a role or user group that
+doesn't exist is refused with `ArgumentError` ("Role #9 not found."), and nothing is changed.
+
 `Lyn::Auth.can?` automatically checks explicit `Lyn::Auth.define_gate` callbacks first and falls back to `Lyn::Permissions.allowed?` when no explicit gate is registered, clearing permission caches automatically on login, logout, and `Lyn::Auth.reset!`.

@@ -14,7 +14,7 @@ module Lyn
     # name => its number on x86_64 and on aarch64 (nil: not there)
     ALLOWED = {
       # Files and pipes that are open already
-      read: [0, 63], write: [1, 64], readv: [19, 65], writev: [20, 66], close: [3, 57], fstat: [5, 80], lseek: [8, 62], fcntl: [72, 25],
+      read: [0, 63], write: [1, 64], readv: [19, 65], writev: [20, 66], close: [3, 57], fstat: [5, 80], lseek: [8, 62],
       # Memory
       mmap: [9, 222], mprotect: [10, 226], munmap: [11, 215], mremap: [25, 216], brk: [12, 214], madvise: [28, 233],
       # Threads of this process, and waiting
@@ -35,6 +35,10 @@ module Lyn
     TGKILL = [234, 131].freeze # to this process
     PRLIMIT = [302, 261].freeze # of this process
     IOCTL = [16, 29].freeze # what IO#tty? and IO#nread ask
+    # A file's flags, and a copy of its number. Not F_SETOWN and F_SETSIG: with them the kernel sends a signal, KILL too,
+    # to any process of the same user
+    FCNTL = [72, 25].freeze
+    FCNTL_COMMANDS = [0, 1, 2, 3, 4, 1030].freeze # F_DUPFD, F_GETFD, F_SETFD, F_GETFL, F_SETFL, F_DUPFD_CLOEXEC
 
     MACHINES = { "x86_64" => [0, 0xC000003E, 317, 157], "aarch64" => [1, 0xC00000B7, 277, 167], "arm64" => [1, 0xC00000B7, 277, 167] }.freeze
 
@@ -66,6 +70,7 @@ module Lyn
       only.call(TGKILL, 0, EQUAL, [pid])
       only.call(PRLIMIT, 0, EQUAL, [0])
       only.call(IOCTL, 1, EQUAL, [0x5401, 0x541B])
+      only.call(FCNTL, 1, EQUAL, FCNTL_COMMANDS)
       ops.push([EQUAL, 0, 1, CLONE3[which]], [RETURN, 0, 0, FAIL | ENOSYS], [RETURN, 0, 0, FAIL | EPERM])
       ops
     end

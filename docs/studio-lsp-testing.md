@@ -136,10 +136,10 @@ when it starts:
 - **Schedules** lists the tasks of `Lyn::Schedule` with their next and last run. An expression the scheduler can't read is
   shown as an error: that task never runs. **Run now** starts the task once in a process of its own
   (`lynr schedule:run` with that task), so a task that crashes, calls `exit` or takes long doesn't take the server
-  with it. Nobody is signed in there. Studio waits up to 30 seconds and then says that it is still running. The task's
-  output goes to the server's log. It needs a `lyn.json` whose `"bootstrap"` file registers the task.
-- **Mail** shows each message given to the mail driver, what became of it, its text and headers, and its HTML in a frame
-  that runs no scripts and loads nothing.
+  with it. Nobody is signed in there. Studio waits up to 30 seconds and then says that it is still running; the task
+  goes on. Its output goes to the server's log. It needs a `lyn.json` whose `"bootstrap"` file registers the task.
+- **Mail** shows each message given to the mail driver, who got it (Cc and Bcc too, also when they are given as headers), what became
+  of it, its text and headers, and its HTML in a frame that runs no scripts and loads nothing.
 
 **Mail and last runs are kept in files**, so that you also see what `lynr queue:work`, `lynr schedule:work`,
 `lynr schedule:run` and Puma's workers (each from its first request on) did. They are in the cache folder's `studio/` (`.lyn-cache/studio/`; Rails:

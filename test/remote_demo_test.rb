@@ -162,6 +162,15 @@ class RemoteDemoTest < Minitest::Test
     File.delete(socket) if socket && File.exist?(socket)
   end
 
+  # With F_SETOWN and F_SETSIG the kernel itself sends a signal, KILL too, to any process of the same user
+  def test_a_file_that_would_signal_another_process
+    skip "Linux's" unless RUBY_PLATFORM.include?("linux")
+    got = tries(owner: "IO.pipe[0].fcntl(8, #{Process.pid})", signal: "IO.pipe[0].fcntl(10, 9)", flags: "IO.pipe[0].fcntl(3).class")
+    assert_match(/\AErrno::EPERM/, got["owner"])
+    assert_match(/\AErrno::EPERM/, got["signal"])
+    assert_equal "Integer", got["flags"]
+  end
+
   # Native code isn't held by what Ruby allows, but by the operating system all the same
   def test_native_code_is_kept_in_too
     made = File.join(@dir, "native")
@@ -254,6 +263,8 @@ class RemoteDemoTest < Minitest::Test
       assert_equal [allow, refused], [run.call(filter::TGKILL[which], 4711), run.call(filter::TGKILL[which], 1)]
       assert_equal [allow, refused], [run.call(filter::PRLIMIT[which], 0), run.call(filter::PRLIMIT[which], 4711)]
       assert_equal [allow, refused], [run.call(filter::IOCTL[which], 1, 0x5401), run.call(filter::IOCTL[which], 1, 0x5412)]
+      assert_equal [allow, allow], [run.call(filter::FCNTL[which], 5, 1030), run.call(filter::FCNTL[which], 5, 4, 2048)]
+      [8, 10, 15].each { |setting| assert_equal refused, run.call(filter::FCNTL[which], 5, setting, 4711), "who gets a file's signals, and which" }
       assert_equal filter::FAIL | filter::ENOSYS, run.call(filter::CLONE3[which])
       assert_equal filter::KILL, run.call(0, arch: 0x40000003), "another processor's numbers"
       assert_equal refused, run.call(0x40000000) if machine == "x86_64"

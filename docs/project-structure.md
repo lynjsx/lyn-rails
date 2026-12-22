@@ -120,7 +120,8 @@ The app's name comes from its folder: `lynr new my-shop` names it "My Shop" in `
 
 ## Upgrading an existing project
 
-Nothing has to change. To use the standard layout:
+The files can stay where they are ([what changes all the same](#what-changes-for-an-app-made-with-0111)). To use the
+standard layout:
 
 1. Move `bootstrap.rb` to `app/boot.rb` and set `"bootstrap": "app/boot.rb"`. Paths in it that use `__dir__`
    now start one folder lower: `File.expand_path(".env", __dir__)` becomes
@@ -131,15 +132,21 @@ Nothing has to change. To use the standard layout:
 
 ### After 0.11.1: Studio's Activity tab and what goes with it
 
-- **Scheduled tasks are read more strictly.** An expression with a part Lyn can't read (`MON`, `61`, an empty item) never
-  runs, and a warning says so. Before, the part counted as a number. `7` is Sunday now, and `1-30/5` every fifth
-  minute. Look for `will not run` in the output of `lynr schedule:run` once after the update.
+- **Scheduled tasks are read more strictly.** An expression with a part Lyn can't read (`MON`, `61`, an empty item, `5/15`,
+  a range that ends outside the field such as `0-24` for the hour) never runs, and a warning says so. Before, the part
+  counted as a number, and such a range as its part inside the field. `7` is Sunday now, and `1-30/5` every fifth minute. Look for `will not run` in the output of `lynr schedule:run` once after the update.
 - **A mail driver of your own whose `deliver` returns `false`** still raises nothing, but Studio shows the mail as failed.
 - **Admin items of type `form`, `action`, `import` and `custom` no longer load by themselves**, also with
   `auto_load: true`.
 - **`Lyn::Http::Response.redirect` and `Page.redirect` refuse an address with a NUL or another control character that
   would lead to another site** (`/`, NUL, `/other.example`). They raise `ArgumentError`, as for every other address
   that isn't on this site.
+- **Roles and user groups** (`Lyn::Permissions`, the Admin Console's Access Control): an id of a role or group that doesn't
+  exist is refused with `ArgumentError` ("Role #9 not found."), also by `set_user_roles`, `set_group_roles` and
+  `set_group_members`; before, it was stored. What such rows gave before counts no more: a role that was deleted
+  gives no permission. Reading Access Control makes no tables; the first change makes them.
+- **`Lyn::Schedule.run_due!` goes on when the cache is down**: a task with `without_overlapping: true` is then reported as
+  failed, and the others run. Before, the cache's error ended the run.
 - **Studio's API**: `live/notify` is `live/send` (its `payload` is JSON in a text), `database` and `database/table` are
   `db/tables` and `db/rows` with `?connection=`, and `diagnostics/files` is `checked` in `diagnostics`. The old names
   answer 404.
@@ -148,3 +155,19 @@ Nothing has to change. To use the standard layout:
 - Development keeps mails and last runs in `.lyn-cache/studio/`
   ([what and how long](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail)). Keep `.lyn-cache/` in
   `.gitignore`, where `lynr new` puts it.
+
+### What changes for an app made with 0.11.1
+
+- **`name`, `database` and `port` in lyn.json count now.** If yours has them: `lynr serve` listens on that port, the Admin
+  Console is called "<name> Admin" (without `name`: "Lyn Admin", as before), and an app whose bootstrap connects no
+  database gets that SQLite file.
+- **A lyn.json that isn't valid, or names a bootstrap file that doesn't exist, stops the app** ([lyn.json](#lynjson)).
+  Before, a missing bootstrap was skipped, and the app ran without its database and sign-in rules.
+- **`APP_KEY` signs sessions when `LYN_APP_SECRET` isn't set.** An app that has both in its environment sees no difference.
+  One that has only `APP_KEY` signs with it from now on; in production it must have 32 bytes or more.
+- **`APP_ENV=production` in the `.env` file that your bootstrap loads turns Studio and hot reload off** under `lynr serve`,
+  as it does in the environment.
+- **`database/migrations` wins over `db/migrations`** when an app has both; a line at the start says so when migrations are
+  left in the old one.
+- **`lynr make:*` ends with status 1 when the file exists already** (it is kept, as before), and writes a page's folders in
+  lowercase: `make:page Admin/Users` is `ui/pages/admin/users.lynr`.

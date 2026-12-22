@@ -78,7 +78,8 @@ More shared terms are in [concepts](concepts.md).
 Session cookies are signed with a secret key. Whoever knows it can sign a cookie saying
 `{"id": 1, "role": "admin"}`, so it must be long, random and private.
 
-Lyn uses `Lyn::Auth.secret` when you set it, else the `LYN_APP_SECRET` environment variable:
+Lyn uses `Lyn::Auth.secret` when you set it, else the `LYN_APP_SECRET` environment variable, else `APP_KEY` (the random
+key that `lynr new` writes to `.env`):
 
 - **In production** (when `APP_ENV`, `RACK_ENV`, `RAILS_ENV` or `LYN_ENV` is `production`), a missing secret is
   an error. Signing a session raises

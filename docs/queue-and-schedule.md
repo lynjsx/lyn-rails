@@ -589,7 +589,9 @@ its time. A task with `without_overlapping: true` isn't started twice, also acro
 (`Lyn::Cache::FileStore` or `RedisStore`). See
 [Activity](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail).
 
-A task that raises an error doesn't stop the others. `lynr schedule:run` prints it and goes on.
+A task that raises an error doesn't stop the others. `lynr schedule:run` prints it and goes on. The same when the cache that
+holds the lock of a `without_overlapping: true` task is down: that task doesn't run, and the others do. When a task's
+process crashes under **Run now**, Studio gives its lock back.
 
 ### Testing a schedule without waiting
 
