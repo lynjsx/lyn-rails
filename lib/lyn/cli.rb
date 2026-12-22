@@ -225,7 +225,8 @@ module Lyn
         File.write(File.join(folder, ".gitkeep"), "") if Dir.empty?(folder)
       end
       puts "Created lyn-ruby app in #{target} (preset: #{preset})"
-      puts "Run: #{preset == 'saas' ? "lynr migrate #{dir} && " : ''}lynr serve #{dir}"
+      shown = dir.match?(%r{\A[\w./~-]+\z}) ? dir : "'#{dir.gsub("'", %q('\\\\''))}'" # (a name with a space, as a shell takes it)
+      puts "Run: #{preset == 'saas' ? "lynr migrate #{shown} && " : ''}lynr serve #{shown}"
       0
     rescue Errno::EACCES, Errno::EPERM, Errno::EROFS, Errno::ENOSPC, Errno::ENOTDIR, Errno::EEXIST => e
       warn "Can't write the app in #{target}: #{e.message}"
@@ -540,6 +541,7 @@ module Lyn
       all_services = at && (@argv[at + 1].nil? || @argv[at + 1].start_with?("--") || File.directory?(@argv[at + 1]))
       @argv.delete_at(at) if all_services
       pos, opts = parse_opts(@argv)
+      $stdout.sync = true # (in a log file or a journal too, the address is there when the server is)
       ENV["LYN_ENV"] = "production" if opts["prod"]
       target = pos.first || Dir.pwd
       host = opts["host"] || "127.0.0.1"
@@ -550,11 +552,12 @@ module Lyn
       end
       # Hot reload (and with it Studio and error details) is a development feature: off in production unless
       # --hot asks for it, and even then Studio and error details stay off (Config#debug?, #studio_enabled?)
-      hot = opts["hot"] ? true : (!opts["no-hot"] && !Config.production?)
+      hot = opts["hot"] ? true : (!opts["no-hot"] && :development)
       split_role = opts["split"] || opts["only"]
 
       ENV["LYN_SPLIT_ROLE"] = split_role.to_s if split_role
       app = Http::App.from_config(target, hot: hot)
+      hot = app.project.config.hot_reload
       if split_role
         Split.follow_parent
         puts "Lyn split service role: #{split_role}"

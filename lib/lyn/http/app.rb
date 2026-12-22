@@ -35,10 +35,14 @@ module Lyn
 
       attr_reader :project
 
+      # hot: true, false, or :development (`lynr serve`): on, unless this is production. The bootstrap may be what says
+      # so (it loads .env), so that is looked at again after it ran, before the Admin Console is mounted.
       def self.from_config(path = Dir.pwd, hot: false)
         cfg = Config.load_file(path)
-        cfg.hot_reload = hot
-        new(Project.new(cfg))
+        cfg.hot_reload = hot == :development ? !Config.production? : hot
+        project = Project.new(cfg)
+        cfg.hot_reload = false if hot == :development && Config.production?
+        new(project)
       end
 
       def initialize(project)

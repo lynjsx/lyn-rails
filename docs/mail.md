@@ -230,9 +230,8 @@ html = project.render_component("ReceiptEmail", name: "Ada", total: "$12.00").to
 Lyn::Mail.deliver(to: "ada@example.com", subject: "Your receipt", html: html)
 ```
 
-> **Correction:** earlier versions of this guide showed `Lyn::Mail.deliver_component(project:, component:, ...)`.
-> That method currently raises `NoMethodError` (it calls a project method that doesn't exist). Render the
-> component yourself and pass the HTML to `Mail.deliver`, as shown above.
+`Lyn::Mail.deliver_component(project: project, component: "ReceiptEmail", props: { name: "Ada" }, to: "ada@example.com",
+subject: "Your receipt")` does both steps in one.
 
 ---
 
@@ -749,12 +748,10 @@ the unconfigured driver.
   `app/boot.rb`.
 - **Expecting `LogDriver` to show the email.** It prints only to / from / subject. Use the `FileMailDriver`, a
   preview URL or Mailpit to see the content.
-- **Pointing `SmtpDriver` at a hosted provider** (port 587 or 465, with a username and password). It can't log in
-  or use TLS. Use the provider's HTTPS API with a custom driver.
+- **Pointing `SmtpDriver` at a hosted provider without `tls:`.** A username and password need `tls: :starttls` (port
+  587) or `tls: :ssl` (port 465).
 - **Putting the email component in another `.lynr` file** than the code that sends it. Keep them together, or
   render it from plain Ruby with `project.render_component`.
-- **Using `Lyn::Mail.deliver_component`.** It currently raises `NoMethodError`; render the component and call
-  `deliver`.
 - **Building links from the request's host.** Use an `APP_URL` setting.
 - **Telling people whether an email has an account** ("No user with that email"). Answer the same either way.
 - **Making reset tokens with `encode_session`.** They would also work as login cookies. Use a separate HMAC key, as

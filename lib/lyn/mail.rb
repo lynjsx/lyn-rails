@@ -3,6 +3,7 @@
 require "socket"
 require "openssl"
 require "net/http"
+require "timeout"
 require "uri"
 require "json"
 require_relative "errors"
@@ -200,7 +201,7 @@ module Lyn
         ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
         ssl.hostname = @host
         ssl.sync_close = true
-        ssl.connect
+        Timeout.timeout(@timeout, SmtpError, "SMTP timeout") { ssl.connect }
         ssl.post_connection_check(@host) if @verify
         ssl
       end
@@ -214,17 +215,22 @@ module Lyn
       MAX_REPLY_LINE = 4096
       MAX_REPLY_LINES = 100
 
+      # A TLS socket keeps what it has read in a buffer of its own: waiting for the connection would then wait for lines
+      # that are here already (the whole reply comes at once), so the time is limited around the read
+      def read_line(sock)
+        return Timeout.timeout(@timeout) { sock.gets("\n", MAX_REPLY_LINE) } if sock.is_a?(OpenSSL::SSL::SSLSocket)
+        raise SmtpError, "SMTP timeout" if sock.respond_to?(:wait_readable) && !sock.wait_readable(@timeout)
+        sock.gets("\n", MAX_REPLY_LINE)
+      rescue IO::TimeoutError, Timeout::Error
+        raise SmtpError, "SMTP timeout"
+      end
+
       # Reads a (multi-line) reply; returns its lines
       def expect_code(sock, expected)
         lines = []
         loop do
           raise SmtpError, "SMTP reply too long" if lines.length >= MAX_REPLY_LINES
-          raise SmtpError, "SMTP timeout" if sock.respond_to?(:wait_readable) && !sock.wait_readable(@timeout)
-          line = begin
-            sock.gets("\n", MAX_REPLY_LINE)
-          rescue IO::TimeoutError
-            raise SmtpError, "SMTP timeout"
-          end
+          line = read_line(sock)
           raise SmtpError, "SMTP connection closed" unless line
           raise SmtpError, "SMTP reply too long" if line.bytesize >= MAX_REPLY_LINE
           raise SmtpError, "SMTP error: #{line.strip}" unless line.start_with?(expected)

@@ -13,7 +13,9 @@ module Lyn
         return {} unless path && File.file?(path)
 
         loaded = {}
-        File.readlines(path, encoding: "UTF-8").each do |raw|
+        # Read as bytes: one value in another encoding must not keep the app from starting, and Windows editors put a
+        # byte order mark before the first name
+        File.binread(path).delete_prefix("\xEF\xBB\xBF".b).each_line do |raw|
           line = raw.strip
           next if line.empty? || line.start_with?("#")
           line = line.sub(/\Aexport\s+/, "")
@@ -32,6 +34,8 @@ module Lyn
             val = val.sub(/\s+#.*\z/, "").strip
           end
 
+          key = key.force_encoding(Encoding::UTF_8)
+          val = val.force_encoding(Encoding::UTF_8)
           loaded[key] = val
           @loaded[key] = val
           ENV[key] = val if overwrite || !ENV.key?(key)
@@ -59,8 +63,7 @@ module Lyn
       # 8 characters it is hidden whole, 8-15 keep 2 at each end, 16 or more keep 4. By character, so a multibyte
       # character is never cut in half.
       def mask_middle(value)
-        s = value.to_s.dup.force_encoding(Encoding::UTF_8)
-        s = value.to_s.b unless s.valid_encoding?
+        s = value.to_s.dup.force_encoding(Encoding::UTF_8).scrub
         return MASK.dup if s.length < 8
         keep = s.length >= 16 ? 4 : 2
         "#{s[0, keep]}#{MASK}#{s[-keep..]}"

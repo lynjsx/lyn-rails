@@ -273,7 +273,7 @@ module Lyn
       end
       Lyn::Env.loaded_keys.each { |k| rows[k] = Lyn::Env.loaded(k).to_s }
       rows.keys.sort.map do |k|
-        val = rows[k]
+        val = rows[k].dup.force_encoding(Encoding::UTF_8).scrub
         if SECRET_ENV_RE.match?(k)
           shown = val.empty? ? "•••••••• (redacted)" : Lyn::Env.mask_middle(val)
           masked = true
