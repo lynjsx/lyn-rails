@@ -198,6 +198,25 @@ class ProjectFilesTest < Minitest::Test
     taken&.close
   end
 
+  def test_serve_with_a_file_that_does_not_compile
+    make_app
+    write("ui/pages/index.lynr", "def Index\n  <p>\nend\n")
+    _, err, status = run_lynr("serve", @dir, "--port=0")
+    assert_equal [1, 1], [status.exitstatus, err.lines.length], err
+    assert_includes err, "ui/pages/index.lynr:2:3: Unclosed JSX tag <p>"
+  end
+
+  # The bootstrap that fails is run again, never left out: it holds the app's sign-in rules
+  def test_a_bootstrap_that_fails_once
+    write("lyn.json", '{"bootstrap":"app/boot.rb"}')
+    write("ui/pages/index.lynr", INDEX)
+    write("app/boot.rb", "$parity_boots = $parity_boots.to_i + 1\nraise 'no database yet' if $parity_boots == 1\n")
+    project = Lyn::Project.new(Lyn::Config.load_file(@dir), load: false)
+    assert_raises(RuntimeError) { project.refresh! }
+    project.refresh!
+    assert_equal 2, $parity_boots
+  end
+
   # --- Generators ---------------------------------------------------------------------------------------------------------
 
   def test_make_writes_lowercase_folders_and_right_names

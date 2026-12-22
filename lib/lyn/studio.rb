@@ -216,11 +216,19 @@ module Lyn
       file.to_s.start_with?(root) ? file.to_s.delete_prefix(root) : file.to_s
     end
 
+    # The files as they are now. While one doesn't compile, Studio shows the app as it last was, and Diagnostics what
+    # is wrong
+    def refresh
+      @project.refresh!
+    rescue CompileError
+      nil
+    end
+
     # --- Overview ---------------------------------------------------------------------------------------------------
 
     def overview
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-      @project.refresh!
+      refresh
       refresh_ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
       comps = @project.components.values
       interactive = comps.count { |c| c[:def].is_interactive }
@@ -356,7 +364,7 @@ module Lyn
     end
 
     def routes_payload
-      @project.refresh!
+      refresh
       {
         "pages" => @project.page_routes.map do |r|
           { "method" => "GET", "path" => r.pattern, "component" => r.comp_def.name,
@@ -411,7 +419,7 @@ module Lyn
     ].freeze
 
     def middlewares_payload
-      @project.refresh!
+      refresh
       rows = @project.page_routes.map do |r|
         attrs = describe(r.comp_def)
         { "kind" => "page", "method" => "GET", "target" => r.pattern, "symbol" => r.comp_def.name, "middlewares" => attrs,
@@ -692,8 +700,28 @@ module Lyn
       File.exist?(File.join(components_dir, "#{name}.lynr")) || @project.components.key?(name.to_s)
     end
 
+    # Installs what the block writes. When the app's files no longer compile together with it (a server function of a
+    # name another file has), the components folder and the lock file are put back as they were.
+    def unless_it_breaks_the_app
+      snapshot = lambda do
+        kept = Dir.glob("*.lynr", base: components_dir).map { |f| File.join(components_dir, f) } + [File.join(@project.config.root, UiRemote::LOCK_FILE)]
+        kept.select { |f| File.file?(f) }.to_h { |f| [f, File.binread(f)] }
+      end
+      before = snapshot.call
+      wrong = @project.check!.map(&:message)
+      installed = yield
+      news = @project.check!.map(&:message) - wrong
+      if news.any?
+        snapshot.call.each_key { |f| FileUtils.rm_f(f) unless before.key?(f) }
+        before.each { |f, was| File.binwrite(f, was) if !File.file?(f) || File.binread(f) != was }
+        raise UiKit::Error, "The app doesn't compile with it, so it was not kept: #{news.first}"
+      end
+      refresh
+      installed
+    end
+
     def ui_catalog
-      @project.refresh!
+      refresh
       {
         "catalog" => UiKit.catalog.map { |c| c.reject { |k, _| k == "file" }.merge("installed" => installed?(c["name"])) },
         "componentsDir" => rel_path(components_dir),
@@ -754,9 +782,10 @@ module Lyn
       # Install the commit the user looked at, not whatever the branch points to by now
       commit = data.text("commit")
       return error_json("\"commit\" must be a full commit SHA", 422) unless commit.empty? || UiRemote.commit_sha?(commit)
-      res = UiRemote.install_pinned(file, components_dir, repo: repo, branch: branch, overwrite: data.flag("force"),
-                                                          commit: commit.empty? ? nil : commit)
-      @project.refresh!
+      res = unless_it_breaks_the_app do
+        UiRemote.install_pinned(file, components_dir, repo: repo, branch: branch, overwrite: data.flag("force"),
+                                                      commit: commit.empty? ? nil : commit)
+      end
       json({ "ok" => true, "path" => rel_path(res["path"]), "namespace" => nil, "commit" => res["commit"], "sha256" => res["sha256"] })
     rescue UiRemote::Error, UiKit::Error => e
       error_json(e.message, 422)
@@ -766,8 +795,7 @@ module Lyn
       data = body(req)
       name = data.text("name")
       return error_json("Component name is required", 400) if name.empty?
-      path = UiKit.add(name, components_dir, overwrite: data.flag("force"))
-      @project.refresh!
+      path = unless_it_breaks_the_app { UiKit.add(name, components_dir, overwrite: data.flag("force")) }
       json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
     rescue UiKit::Error => e
       error_json(e.message, 422)
@@ -780,7 +808,7 @@ module Lyn
       res = Scaffold.generate(@project, model, fields: data.text("fields"), guard: data.flag("auth") ? "auth" : "",
                                                force: data.flag("force"), virtual: data.flag("virtual"),
                                                table_names: true)
-      @project.refresh!(force: true)
+      refresh
       json({ "ok" => true, "path" => rel_path(res[:path]), "component" => res[:component], "table" => res[:table],
              "route" => res[:route], "mode" => res[:mode], "leftOut" => res[:left_out] })
     rescue Scaffold::Error => e
@@ -794,7 +822,7 @@ module Lyn
       root = File.realpath(@project.config.root)
       abs = begin
         File.realpath(File.join(root, rel))
-      rescue SystemCallError
+      rescue SystemCallError, ArgumentError # (a NUL in the name)
         nil
       end
       known = @project.compiled_files.keys.map { |f| File.exist?(f) ? File.realpath(f) : f }
@@ -811,8 +839,7 @@ module Lyn
       data = body(req)
       raw = data.text("bundle")
       return error_json("Paste a .lyn-ui.json bundle to install", 400) if raw.empty?
-      path = UiKit.install(raw, components_dir, overwrite: data.flag("force"))
-      @project.refresh!
+      path = unless_it_breaks_the_app { UiKit.install(raw, components_dir, overwrite: data.flag("force")) }
       json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
     rescue UiKit::Error => e
       error_json(e.message, 422)

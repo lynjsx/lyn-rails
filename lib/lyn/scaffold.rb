@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "fileutils"
+require_relative "ui_registry"
 
 module Lyn
   # `lynr make:crud Task`: writes a page that lists, searches, sorts, pages, creates, edits and deletes the rows of a
@@ -12,13 +13,14 @@ module Lyn
     TYPES = %w[string text integer float boolean email date datetime enum].freeze
     ALIASES = { "int" => "integer", "bool" => "boolean", "number" => "float", "decimal" => "float" }.freeze
     NAME = /\A[a-z_][a-z0-9_]*\z/
+    COLUMN = /\A[A-Za-z_][A-Za-z0-9_]*\z/ # a column of a table that is there: fullName too
     AUTOMATIC = %w[id created_at updated_at deleted_at].freeze
     # Left out of a page made from a table: secrets, and what decides who may do what. --fields can name them.
     SENSITIVE = /password|passwd|secret|token|api_?key|salt|otp|\Aroles?\z|\Ais_(?:admin|staff|superuser)\z|\Aadmin\z|permissions?\z/
 
     Field = Struct.new(:name, :type, :required, :options, keyword_init: true) do
       def label
-        name.split("_").reject(&:empty?).map(&:capitalize).join(" ")
+        name.gsub(/([a-z\d])([A-Z])/, '\1_\2').split("_").reject(&:empty?).map(&:capitalize).join(" ")
       end
     end
 
@@ -54,80 +56,23 @@ module Lyn
 
       # [fields, names left out] of a table's columns
       def read_fields(conn, table)
-        infos = column_infos(conn, table).reject { |c| AUTOMATIC.include?(c[:name]) || !c[:name].match?(NAME) }
-        kept, left = infos.partition { |c| !c[:name].match?(SENSITIVE) }
+        infos = column_infos(conn, table).reject { |c| AUTOMATIC.include?(c[:name]) }
+        kept, left = infos.partition { |c| c[:name].match?(COLUMN) && !c[:name].downcase.match?(SENSITIVE) && !c[:sql].match?(/blob|binary|bytea/i) }
         [kept.map { |c| Field.new(name: c[:name], type: type_of(c[:sql], c[:name]), required: c[:required]) }, left.map { |c| c[:name] }]
       end
 
-      # A model (Task, BlogPost) or a table name (blog_posts) as the model's name
-      def model_name(text)
-        raw = text.to_s.strip
-        return raw if raw.match?(/\A[A-Z][A-Za-z0-9]*\z/)
-        raise Error, "Model name '#{raw}' must be CamelCase (BlogPost) or a table name (blog_posts)" unless raw.match?(/\A[a-z][a-z0-9_]*\z/)
-        parts = raw.split("_").reject(&:empty?)
-        parts[-1] = Db.singular(parts[-1])
-        parts.map(&:capitalize).join
+      # Writes the page (and, for a new table, its migration, run now): what lynr make:crud and Studio's CRUD generator
+      # do. model: a model's name (Task, BlogPost), or the name of a table that is there, which is used as it is.
+      # table_names: a lowercase name is a table's also when there is none yet (Studio's form). fields: the --fields
+      # text or nil (then the table's columns). guard: "auth", auth "ability" or "". virtual: a page that shows every
+      # row in a VirtualList (10,000+ rows) and adds new ones, instead of pages of 15 with edit and delete. Nothing is
+      # left behind when a step fails. Returns {path:, component:, table:, route:, mode:, migration:, left_out:}.
+      def generate(project, model, **options)
+        LOCK.synchronize { write_crud(project, model.to_s.strip, **options) } # (of two at once, one says that the page exists)
       end
 
-      # Writes the page (and, for a new table, its migration, run now): what lynr make:crud and Studio's CRUD
-      # generator do. fields: the --fields text or nil (then the table's columns). guard: "auth", auth "ability" or "".
-      # virtual: a page that shows every row in a VirtualList (10,000+ rows) and adds new ones, instead of pages of
-      # 15 with edit and delete. Returns {path:, component:, table:, route:, mode:, migration:, left_out:}.
-      # table_names: model may be a table's name too (Studio's form offers the tables)
-      def generate(project, model, fields: nil, guard: "auth", force: false, virtual: false, table_names: false)
-        crud = names(table_names ? model_name(model) : model.to_s)
-        fields = fields.to_s.strip.empty? ? nil : parse_fields(fields)
-        raise Error, "Connect a database first (\"database\" in lyn.json, or Lyn::Db.connect in the bootstrap)" unless Db.connected?
-        pages = project.config.pages_path
-        raise Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
-        path = File.join(pages, crud.file)
-        raise Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !force
-        raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
-        taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions)
-                       .select(&:called_from_handlers).map(&:name)
-        clash = [crud.list_fn, crud.save_fn, crud.delete_fn] & taken
-        raise Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
-
-        left_out = []
-        new_table = !Db.table_exists?(crud.table)
-        if new_table
-          raise Error, "There is no table #{crud.table}: say what it holds with --fields (Studio: Fields), e.g. title:string,done:boolean" unless fields
-        elsif fields
-          missing = fields.map(&:name) - Db.columns(crud.table)
-          raise Error, "The table #{crud.table} has no column #{missing.first}" if missing.any?
-        else
-          fields, left_out = read_fields(Db.connection, crud.table)
-        end
-        raise Error, "#{crud.table} has no columns to show: name them with --fields" if fields.empty?
-        crud.fields = fields
-
-        code = virtual ? virtual_page(crud, guard: guard) : page(crud, guard: guard)
-        Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
-        if virtual
-          kit = File.join(project.config.components_path, "virtual_list.lynr")
-          unless File.exist?(kit) || project.components.key?("VirtualList")
-            FileUtils.mkdir_p(File.dirname(kit))
-            FileUtils.cp(File.expand_path("ui_kit/VirtualList.lynr", __dir__), kit)
-          end
-        end
-
-        migration = nil
-        if new_table
-          dir = project.config.migrations_path
-          FileUtils.mkdir_p(dir)
-          migration = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_#{crud.table}.rb")
-          File.open(migration, File::WRONLY | File::CREAT | File::EXCL) do |f|
-            f.write(migration_code(crud.table, migration_columns(fields)))
-          end
-          name = File.basename(migration, ".rb")
-          _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }
-          Db::Migrator.new.run([[name, up]])
-        end
-        FileUtils.mkdir_p(pages)
-        File.write(path, code)
-        { path: path, component: crud.component, table: crud.table, route: crud.route,
-          mode: virtual ? "VirtualList" : "Paginated table", migration: migration, left_out: left_out }
-      end
+      LOCK = Mutex.new
+      private_constant :LOCK
 
       def migration_code(table, columns = [])
         lines = ["t.id", *columns, "t.timestamps"].map { |l| "      #{l}\n" }.join
@@ -152,14 +97,11 @@ module Lyn
         VIRTUAL_TEMPLATE.gsub(/__([A-Z_]+?)__/) { subs.fetch(Regexp.last_match(1)) }
       end
 
-      def names(model)
-        raise Error, "Model name '#{model}' must be CamelCase letters and digits, e.g. Task or BlogPost" unless model.match?(/\A[A-Z][A-Za-z0-9]*\z/)
-        snake = model.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
-        table = Db.plural(snake)
-        component = table.split("_").map(&:capitalize).join
-        Crud.new(model: model, table: table, component: component, title: table.tr("_", " ").capitalize, noun: snake.tr("_", " "),
-                 list_fn: "list_#{table}", save_fn: "save_#{snake}", delete_fn: "delete_#{snake}", file: "#{table}.lynr",
-                 route: "/#{table.tr('_', '-')}")
+      # What the page, its functions and its file are called. one, many: snake_case names of a row and of all of them
+      def names(one, many, table)
+        Crud.new(model: camel(one), table: table, component: camel(many), title: many.tr("_", " ").capitalize, noun: one.tr("_", " "),
+                 list_fn: "list_#{many}", save_fn: "save_#{one}", delete_fn: "delete_#{one}", file: "#{many}.lynr",
+                 route: "/#{many.tr('_', '-')}")
       end
 
       # Lines for a schema.create block
@@ -197,6 +139,135 @@ module Lyn
       end
 
       private
+
+      def write_crud(project, model, fields: nil, guard: "auth", force: false, virtual: false, table_names: false)
+        fields = fields.to_s.strip.empty? ? nil : parse_fields(fields)
+        connected = Db.connected?
+        crud = crud_of(model, connected ? Db.connection.tables.map(&:to_s) : [], table_names)
+        raise Error, "Connect a database first (\"database\" in lyn.json, or Lyn::Db.connect in the bootstrap)" unless connected
+        pages = project.config.pages_path
+        raise Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
+        crud = own_name(crud, project, pages)
+        path = File.join(pages, crud.file)
+        raise Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !force
+        raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
+        taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions)
+                       .select(&:called_from_handlers).map(&:name)
+        clash = [crud.list_fn, crud.save_fn, crud.delete_fn] & taken
+        raise Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
+
+        crud.fields, left_out = fields_of(crud.table, fields)
+        code = virtual ? virtual_page(crud, guard: guard) : page(crud, guard: guard)
+        Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
+        before = File.file?(path) ? File.binread(path) : nil
+        made = []
+        begin
+          UiKit.write_new(path, code, force)
+          made << path unless before
+          if virtual && (kit = virtual_list(project))
+            made << kit
+          end
+          made << (migration = create_table(project, crud.table, crud.fields)) unless Db.table_exists?(crud.table)
+        rescue StandardError, ScriptError => e
+          made.compact.each { |file| FileUtils.rm_f(file) }
+          File.binwrite(path, before) if before
+          raise e if e.is_a?(Error)
+          raise Error, e.message
+        end
+        { path: path, component: crud.component, table: crud.table, route: crud.route,
+          mode: virtual ? "VirtualList" : "Paginated table", migration: migration, left_out: left_out }
+      end
+
+      def crud_of(text, tables, table_names)
+        if tables.include?(text)
+          many = snake(text)
+          raise Error, "make:crud can't name a page after the table '#{text}'" unless many.match?(NAME)
+          # (Lyn::Db.table leaves other characters out of a name, and would read another table)
+          raise Error, "Lyn::Db.table can't name the table '#{text}': letters, digits and _ only" unless text.match?(/\A[A-Za-z0-9_]+\z/)
+          return names(Db.singular(many), many, text)
+        end
+        if text.match?(/\A[A-Z][A-Za-z0-9]*\z/)
+          one = snake(text)
+          many = Db.plural(one)
+          return names(one, many, model_table(text) || [many, one, text].find { |t| tables.include?(t) } || many)
+        end
+        unless table_names && text.match?(/\A[a-z][a-z0-9_]*\z/)
+          raise Error, "Model name '#{text}' must be CamelCase letters and digits, e.g. Task or BlogPost" \
+                       "#{', or the name of a table' if table_names || tables.any?}"
+        end
+        names(Db.singular(text), text, text)
+      end
+
+      # The table a model class of the app says it has
+      def model_table(name)
+        model = Object.const_get(name) if Object.const_defined?(name)
+        model.table_name.to_s if model.is_a?(Class) && model < Db::Model
+      end
+
+      # A page of its own when the usual name is a component of another file (or one with a meaning, such as Layout)
+      def own_name(crud, project, pages)
+        other = project.components[crud.component]
+        return crud unless RESERVED.include?(crud.component) || (other && other[:file] != File.join(pages, crud.file))
+        many = crud.file.delete_suffix(".lynr")
+        crud.component = "#{crud.component}Page"
+        crud.file = "#{many}_page.lynr"
+        crud.route = "/#{many.tr('_', '-')}-page"
+        crud
+      end
+
+      RESERVED = %w[Layout NotFound Index].freeze
+      private_constant :RESERVED
+
+      # [fields, columns left out]
+      def fields_of(table, fields)
+        unless Db.table_exists?(table)
+          raise Error, "There is no table #{table}: say what it holds with --fields (Studio: Fields), e.g. title:string,done:boolean" unless fields
+          return [fields, []]
+        end
+        id = column_infos(Db.connection, table).find { |c| c[:name] == "id" }
+        raise Error, "The table #{table} has no id column: the page shows, changes and deletes rows by it" unless id
+        raise Error, "The id of #{table} is not a whole number (#{id[:sql]}): the page needs one" unless id[:sql].match?(/int|serial/i)
+        left_out = []
+        if fields
+          missing = fields.map(&:name) - Db.columns(table)
+          raise Error, "The table #{table} has no column #{missing.first}" if missing.any?
+        else
+          fields, left_out = read_fields(Db.connection, table)
+        end
+        raise Error, "#{table} has no columns to show: name them with --fields" if fields.empty?
+        [fields, left_out]
+      end
+
+      # The kit's VirtualList, copied into the app unless it has one: the file written, or nil
+      def virtual_list(project)
+        kit = File.join(project.config.components_path, "virtual_list.lynr")
+        return nil if File.exist?(kit) || project.components.key?("VirtualList")
+        UiKit.write_new(kit, File.read(File.join(UiKit::DIR, "VirtualList.lynr"), encoding: "UTF-8"), false)
+        kit
+      end
+
+      # Writes the migration that creates the table and runs it: its path
+      def create_table(project, table, fields)
+        dir = project.config.migrations_path
+        FileUtils.mkdir_p(dir)
+        file = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_#{table}.rb")
+        File.open(file, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(migration_code(table, migration_columns(fields))) }
+        name = File.basename(file, ".rb")
+        _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }
+        Db::Migrator.new.run([[name, up]])
+        file
+      rescue StandardError, ScriptError
+        FileUtils.rm_f(file) if name
+        raise
+      end
+
+      def snake(text)
+        text.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
+      end
+
+      def camel(text)
+        text.split("_").map(&:capitalize).join
+      end
 
       # [{ name:, sql: type, required: }], for SQLite and ActiveRecord connections
       def column_infos(conn, table)
@@ -289,8 +360,8 @@ module Lyn
       # __TITLE__: every row of the __TABLE__ table in a VirtualList (only the rows in view are in the page), and a form
       # that adds one. Written by `lynr make:crud __MODEL__ --virtual`. It is your file now: change it as you like.
 
-      # Server function: the rows, newest first (up to 10,000)
-      __GUARD__def __LIST__
+      # The rows, newest first (up to 10,000). Only the page below reads them, so its guard is theirs
+      def __LIST__
         Db.table("__TABLE__").select(__COLUMNS__).order_by("id", :desc).limit(10_000).get
       end
 

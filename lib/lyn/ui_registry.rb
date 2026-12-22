@@ -93,9 +93,28 @@ module Lyn
     # Never through a symbolic link: that would change a file outside the folder the component goes to
     def write_new(path, contents, overwrite)
       raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
-      raise Error, "Component already exists: #{path} (pass force to overwrite)" if File.exist?(path) && !overwrite
-      FileUtils.mkdir_p(File.dirname(path))
-      File.write(path, contents)
+      begin
+        FileUtils.mkdir_p(File.dirname(path))
+      rescue Errno::EEXIST
+        raise Error, "Can't write #{path}: a file is where its folder would be"
+      end
+      return replace(path, contents) if overwrite
+      # EXCL creates the file or fails: of two installs at once, one writes it and the other says it exists
+      File.open(path, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(contents) }
+    rescue Errno::EEXIST
+      raise Error, "Component already exists: #{path} (pass force to overwrite)"
+    rescue SystemCallError => e
+      raise Error, "Can't write #{path}: #{e.message.sub(/ @ .*/, '')}"
+    end
+
+    # The whole file or none of it, for whoever reads it meanwhile
+    def replace(path, contents)
+      temp = "#{path}.#{Process.pid}.#{Thread.current.object_id}.tmp"
+      File.open(temp, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(contents) }
+      File.rename(temp, path)
+    rescue SystemCallError
+      FileUtils.rm_f(temp)
+      raise
     end
 
     def sanitize_name(name)
@@ -140,17 +159,23 @@ module Lyn
         cache_file = cache_dir && File.join(cache_dir, "remote-ui-#{Digest::SHA256.hexdigest("#{repo}@#{branch}")}.json")
         if !refresh && cache_file && File.file?(cache_file) && Time.now - File.mtime(cache_file) < CACHE_TTL
           cached = JSON.parse(File.read(cache_file)) rescue nil
-          return cached.merge("cached" => true) if cached.is_a?(Hash) && cached["items"]
+          return cached.merge("cached" => true) if cached.is_a?(Hash) && cached["items"].is_a?(Array) && cached["items"].all?(Hash)
         end
 
         commit = resolve_commit(repo, branch)
         result = commit ? list_at(repo, branch, commit) : finalize(repo, branch, "github", [], nil)
-        if cache_file
-          FileUtils.mkdir_p(File.dirname(cache_file))
-          File.write(cache_file, JSON.generate(result))
-        end
+        keep(cache_file, result) if cache_file
         result
       end
+
+      # (a project folder that can't be written to only means that the next listing asks GitHub again)
+      def keep(cache_file, result)
+        FileUtils.mkdir_p(File.dirname(cache_file))
+        UiKit.replace(cache_file, JSON.generate(result))
+      rescue SystemCallError, IOError
+        nil
+      end
+      private :keep
 
       # A file's text at the branch's commit (branch may be a commit SHA)
       def preview(file, repo = DEFAULT_REPO, branch = DEFAULT_BRANCH)
@@ -176,7 +201,14 @@ module Lyn
 
       # Installs a component file into dest_dir and records it in the lock file. commit: install that commit of
       # branch (the one a listing was read at). {path, repo, branch, commit, file, sourceSha256, sha256, lockFile}
-      def install_pinned(file, dest_dir, repo: DEFAULT_REPO, branch: DEFAULT_BRANCH, overwrite: false, commit: nil, lock_file: nil)
+      def install_pinned(file, dest_dir, **options)
+        INSTALLING.synchronize { install_one(file, dest_dir, **options) } # (each reads the lock file and writes it back)
+      end
+
+      INSTALLING = Mutex.new
+      private_constant :INSTALLING
+
+      def install_one(file, dest_dir, repo: DEFAULT_REPO, branch: DEFAULT_BRANCH, overwrite: false, commit: nil, lock_file: nil)
         file = file.to_s.delete_prefix("/")
         raise Error, "Only #{EXT} or .lyn-ui.json component files can be installed: '#{file}'" unless component_file?(file)
         raise Error, "Not a commit SHA: '#{commit}'" if commit && !commit_sha?(commit)
@@ -206,9 +238,14 @@ module Lyn
         }
         lock["components"][lock_key(lock_file, path)] = installed
         lock["components"] = lock["components"].sort.to_h
-        File.write(lock_file, JSON.pretty_generate(lock) + "\n")
+        begin
+          UiKit.replace(lock_file, JSON.pretty_generate(lock) + "\n")
+        rescue SystemCallError => e
+          raise Error, "Installed #{path}, but could not write #{lock_file}: #{e.message.sub(/ @ .*/, '')}"
+        end
         { "path" => path }.merge(installed).merge("lockFile" => lock_file)
       end
+      private :install_one
 
       def resolve_commit(repo, branch)
         repo = validate_repo(repo)
@@ -247,7 +284,7 @@ module Lyn
         tree = fetch("https://api.github.com/repos/#{repo}/git/trees/#{commit}?recursive=1")
         return finalize(repo, branch, "github", [], commit) if [404, 409].include?(tree[:status])
         raise Error, "Could not query GitHub repository #{repo} (HTTP #{tree[:status]})" unless tree[:status] == 200
-        blobs = (JSON.parse(tree[:body].to_s)["tree"] rescue nil).to_a.filter_map do |n|
+        blobs = Array((JSON.parse(tree[:body].to_s)["tree"] rescue nil)).filter_map do |n|
           n["path"] if n.is_a?(Hash) && n["type"] == "blob" && n["path"].is_a?(String)
         end
         finalize(repo, branch, "github-tree", tree_items(blobs, repo, commit), commit)
@@ -364,7 +401,10 @@ module Lyn
 
       def validate_repo(repo)
         repo = repo.to_s.strip
-        raise Error, "Invalid GitHub repository format '#{repo}' (expected owner/repo)" unless repo.match?(%r{\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z})
+        # (. and .. would be read as folders of the address)
+        unless repo.match?(%r{\A[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\z}) && repo.split("/").none? { |part| part.match?(/\A\.+\z/) }
+          raise Error, "Invalid GitHub repository format '#{repo}' (expected owner/repo)"
+        end
         repo
       end
 
@@ -403,15 +443,23 @@ module Lyn
       end
 
       def fetch(url)
-        return @fetcher.call(url) if @fetcher
+        resp = @fetcher ? @fetcher.call(url) : download(url)
+        return resp unless [403, 429].include?(resp[:status])
+        raise Error, "GitHub refused the request (HTTP #{resp[:status]}): without an account it answers 60 an hour from one address. " \
+                     "Wait a while and refresh"
+      end
+
+      def download(url)
         uri = URI(url)
         raise Error, "Only HTTPS to GitHub" unless uri.scheme == "https" && %w[api.github.com raw.githubusercontent.com].include?(uri.host)
         last = { status: 503, body: "" }
         3.times do |attempt|
           begin
             last = get_once(uri)
+          rescue Error # (too large: asking again doesn't change that)
+            raise
           rescue StandardError => e
-            raise Error, "Failed to fetch #{url}: #{e.message}" if attempt == 2
+            raise Error, "Could not reach GitHub (#{uri.host}): #{e.message}" if attempt == 2
             sleep(0.15 * (attempt + 1))
             next
           end

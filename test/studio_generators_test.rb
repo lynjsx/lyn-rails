@@ -1,0 +1,396 @@
+# frozen_string_literal: true
+
+require_relative "support/parity_app"
+require_relative "../lib/lyn/cli"
+
+# Studio's CRUD generator and UI kit write into the developer's project: what they write must work there, whatever the
+# tables are called, and nothing may be left half done. (Also `lynr make:crud` and `lynr ui:add`, the same code.)
+class StudioGeneratorsTest < Minitest::Test
+  include ParityApp
+
+  SHA = "b" * 40
+
+  def app_with(*sql, config: {}, files: {})
+    app = make_app(files, { "database" => "data/app.sqlite" }.merge(config))
+    FileUtils.mkdir_p(File.join(@dir, "data"))
+    sql.each { |q| Lyn::Db.connection.execute(q) }
+    app
+  end
+
+  def crud(app, body)
+    studio(app, "ui/crud", body)
+  end
+
+  def tree
+    Dir.glob("**/*", base: @dir).select { |f| File.file?(File.join(@dir, f)) && !f.start_with?("data/") }.sort
+  end
+
+  def rpc(app, fn, *args)
+    res = app.handle(request("POST", "/_lyn/rpc", headers: { "Content-Type" => "application/json", "X-Lyn-Rpc" => "1" }, body: JSON.generate({ "fn" => fn, "args" => args })))
+    [res.status, JSON.parse(res.body_string)]
+  end
+
+  # --- CRUD ---------------------------------------------------------------------------------------------------------------
+
+  def test_a_table_that_is_there_is_used_as_it_is
+    names = { "data" => %w[data Data /data], "people" => %w[people People /people], "Users" => %w[users Users /users], "user_info" => %w[user_info UserInfo /user-info],
+              "news" => %w[news News /news], "orderLines" => %w[order_lines OrderLines /order-lines], "category" => %w[category Category /category] }
+    app = app_with(*names.keys.map { |t| "CREATE TABLE \"#{t}\" (id INTEGER PRIMARY KEY, title TEXT NOT NULL, fullName TEXT)" })
+    names.each do |table, (file, component, route)|
+      status, res = crud(app, { model: table })
+      assert_equal 200, status, "#{table}: #{res}"
+      assert_equal [true, "ui/pages/#{file}.lynr", component, table, route], res.values_at("ok", "path", "component", "table", "route")
+      Lyn::Db.table(table).insert("title" => "Row of #{table}", "fullName" => "Ada \u{1F600}")
+      page = app.handle(request("GET", route))
+      assert_equal 200, page.status, table
+      assert_includes page.body_string, "Row of #{table}"
+      assert_includes page.body_string, "Ada \u{1F600}"
+    end
+    assert_empty Dir.glob("**/*_create_*", base: @dir), "no second migration for a table that is there"
+    assert_equal names.keys.sort, Lyn::Db.connection.tables.reject { |t| t.start_with?("_lyn", "sqlite_") }.sort
+    assert_empty app.project.check!
+
+    status, saved = rpc(app, "save_user_info", 0, { "title" => "New", "fullName" => "Bo" })
+    assert_equal [200, 2], [status, saved["result"]]
+    assert_equal [200, true], rpc(app, "delete_user_info", 1).then { |s, r| [s, r["result"]] }
+    assert_equal ["New"], Lyn::Db.table("user_info").get.map { |r| r["title"] }
+  end
+
+  def test_every_form_of_the_page_compiles_and_keeps_its_guard
+    app = app_with("CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+    [[false, false], [true, false], [false, true], [true, true]].each do |auth, virtual|
+      status, res = crud(app, { model: "Task", auth: auth, virtual: virtual, force: true })
+      assert_equal 200, status, res.to_s
+      assert_equal auth ? 401 : 200, app.handle(request("GET", "/tasks")).status, res["mode"]
+      assert_equal auth ? 401 : 422, rpc(app, "save_task", *(virtual ? [{}] : [0, {}]))[0]
+      assert_empty app.project.check!
+    end
+  end
+
+  def test_a_model_finds_its_table
+    app = app_with("CREATE TABLE person (id INTEGER PRIMARY KEY, name TEXT)", "CREATE TABLE staff_members (id INTEGER PRIMARY KEY, name TEXT)",
+                   "CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT)")
+    Object.const_set(:ParityColleague, Class.new(Lyn::Db::Model) { table_name "staff_members" })
+    assert_equal ["person", "ui/pages/persons.lynr"], crud(app, { model: "Person" })[1].values_at("table", "path")
+    assert_equal "staff_members", crud(app, { model: "ParityColleague" })[1]["table"]
+    assert_equal "tasks", crud(app, { model: "Task" })[1]["table"]
+    assert_equal 1, Lyn::Db.connection.tables.count { |t| t.start_with?("person") }
+  ensure
+    Object.send(:remove_const, :ParityColleague) if Object.const_defined?(:ParityColleague)
+  end
+
+  def test_a_new_table_and_its_migration_go_where_lyn_json_says
+    app = app_with(config: { "sources" => ["web"], "pages" => "web/pages", "components" => "web/parts", "migrations" => "sql" },
+                   files: { "ui/pages/index.lynr" => nil, "web/pages/index.lynr" => INDEX })
+    status, res = crud(app, { model: "BlogPost", fields: "title:string,done:boolean", virtual: true })
+    assert_equal [200, "web/pages/blog_posts.lynr", "blog_posts", "VirtualList"], [status, *res.values_at("path", "table", "mode")]
+    assert_equal ["lyn.json", "web/pages/blog_posts.lynr", "web/pages/index.lynr", "web/parts/virtual_list.lynr"], tree.reject { |f| f.start_with?("sql/") }
+    assert_equal 1, Dir.glob("sql/*_create_blog_posts.rb", base: @dir).length
+    assert_equal 200, app.handle(request("GET", "/blog-posts")).status
+    _, res = crud(app, { model: "press_release", fields: "title:string" })
+    assert_equal "press_release", res["table"], "a table's name is not made plural"
+    assert_empty app.project.check!
+    fresh = Lyn::Http::App.from_config(@dir)
+    assert_equal 200, fresh.handle(request("GET", "/press-release")).status, "after a restart"
+    out, err, status = run_lynr("check", @dir)
+    assert status.success?, out + err
+    out, = run_lynr("migrate", @dir)
+    assert_includes out, "Nothing to migrate", "the generator ran its migrations"
+  end
+
+  def test_tables_that_a_page_cannot_be_made_for
+    app = app_with("CREATE TABLE no_id (code TEXT, name TEXT)", "CREATE TABLE text_id (id TEXT PRIMARY KEY, name TEXT)", 'CREATE TABLE "order items" (id INTEGER PRIMARY KEY, name TEXT)',
+                   'CREATE TABLE "日本" (id INTEGER PRIMARY KEY, name TEXT)', %(CREATE TABLE "x""; DROP TABLE tasks; --" (id INTEGER PRIMARY KEY, name TEXT)),
+                   "CREATE TABLE only_id (id INTEGER PRIMARY KEY)", "CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT)")
+    before = tree
+    { "no_id" => "no id column", "text_id" => "not a whole number (TEXT)", "order items" => "can't name", "日本" => "can't name", 'x"; DROP TABLE tasks; --' => "can't name",
+      "only_id" => "no columns to show", "missing_one" => "There is no table missing_one", "Missing" => "There is no table missings", "../x" => "CamelCase",
+      "Task\nputs 1" => "CamelCase", "sqlite master" => "CamelCase" }.each do |model, message|
+      status, res = crud(app, { model: model })
+      assert_equal 422, status, "#{model}: #{res}"
+      assert_includes res["error"], message, model
+    end
+    assert_equal before, tree
+    assert_includes Lyn::Db.connection.tables, "tasks"
+  end
+
+  def test_a_name_that_is_taken_or_means_something_gets_a_page_of_its_own
+    app = app_with("CREATE TABLE layout (id INTEGER PRIMARY KEY, name TEXT)", "CREATE TABLE \"index\" (id INTEGER PRIMARY KEY, name TEXT)", "CREATE TABLE badge (id INTEGER PRIMARY KEY, name TEXT)",
+                   files: { "ui/components/badge.lynr" => "def Badge\n  <b>badge</b>\nend\n" })
+    %w[layout index badge].each do |table|
+      status, res = crud(app, { model: table })
+      assert_equal [200, "ui/pages/#{table}_page.lynr", "#{table.capitalize}Page", "/#{table}-page"], [status, *res.values_at("path", "component", "route")], res.to_s
+      assert_equal 200, app.handle(request("GET", "/#{table}-page")).status
+    end
+    assert_includes app.handle(request("GET", "/")).body_string, "Home"
+    assert_empty app.project.check!
+  end
+
+  def test_nothing_is_left_when_a_step_fails
+    app = app_with("CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT)")
+    before = tree
+    broken = Lyn::Db::Migrator.instance_method(:run)
+    Lyn::Db::Migrator.define_method(:run) { |*| raise Lyn::Db::Error, "disk full" }
+    status, res = crud(app, { model: "Note", fields: "text:string", virtual: true })
+    assert_equal [422, "disk full"], [status, res["error"]]
+    assert_equal before, tree
+    refute Lyn::Db.table_exists?("notes")
+    Lyn::Db::Migrator.define_method(:run, broken)
+
+    write("ui/pages/tasks.lynr", "# mine\ndef Tasks\n  <p>mine</p>\nend\n")
+    assert_equal 422, crud(app, { model: "Task" })[0]
+    assert_includes read("ui/pages/tasks.lynr"), "mine"
+    assert_equal 200, crud(app, { model: "Task", force: true })[0]
+    refute_includes read("ui/pages/tasks.lynr"), "# mine"
+  ensure
+    Lyn::Db::Migrator.define_method(:run, broken) if broken
+  end
+
+  def test_the_same_page_twice_at_once
+    app = app_with
+    answers = 4.times.map { Thread.new { crud(app, { model: "Note", fields: "text:string" }) } }.map(&:value)
+    assert_equal [200, 422, 422, 422], answers.map(&:first).sort, answers.to_s
+    assert_equal 1, Dir.glob("database/migrations/*_create_notes.rb", base: @dir).length
+    assert_empty app.project.check!
+  end
+
+  def test_make_crud_uses_the_table_too
+    app_with("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT)")
+    code = nil
+    out, err = capture_io { code = Lyn::Cli.run(["make:crud", "people", "--virtual", @dir]) }
+    assert_equal 0, code, err
+    assert_includes out, "ui/pages/people.lynr: open /people"
+    capture_io { assert_equal 1, Lyn::Cli.run(["make:crud", "robots", @dir]) }
+  end
+
+  # --- UI kit and bundles -------------------------------------------------------------------------------------------------
+
+  def bundle(name, source)
+    { bundle: JSON.generate({ "schema" => "lyn-ui/v1", "name" => name, "source" => source }) }
+  end
+
+  def test_installing_twice_at_once_and_with_force
+    app = make_app
+    answers = 6.times.map { Thread.new { studio(app, "ui/add", { name: "Pagination" }) } }.map(&:value)
+    assert_equal [200, 422, 422, 422, 422, 422], answers.map(&:first).sort
+    File.write(File.join(@dir, "ui/components/Pagination.lynr"), "def Pagination\n  <i>mine</i>\nend\n")
+    status, res = studio(app, "ui/add", { name: "Pagination" })
+    assert_equal [422, true], [status, res["error"].include?("already exists")]
+    assert_includes read("ui/components/Pagination.lynr"), "mine"
+    assert_equal 200, studio(app, "ui/add", { name: "Pagination", force: true })[0]
+    refute_includes read("ui/components/Pagination.lynr"), "<i>mine</i>"
+    assert_equal ["Pagination.lynr"], Dir.children(File.join(@dir, "ui/components")), "no temporary files"
+  end
+
+  def test_installs_stay_in_the_components_folder
+    app = make_app
+    outside = write("outside.lynr", "secret")
+    FileUtils.mkdir_p(File.join(@dir, "ui/components"))
+    File.symlink(outside, File.join(@dir, "ui/components/Linked.lynr"))
+    File.symlink(File.join(@dir, "not_there.lynr"), File.join(@dir, "ui/components/Dangling.lynr"))
+    %w[Linked Dangling].each do |name|
+      [false, true].each do |force|
+        status, res = studio(app, "ui/install", bundle(name, "def #{name}\n  <b>x</b>\nend\n").merge(force: force))
+        assert_equal [422, true], [status, res["error"].include?("symbolic link")], res.to_s
+      end
+    end
+    assert_equal "secret", File.read(outside)
+    refute File.exist?(File.join(@dir, "not_there.lynr"))
+    ["../Evil", "..\\Evil", "a/b", "/etc/passwd", "", "123", "\u{1F600}", "."].each do |name|
+      assert_equal 422, studio(app, "ui/install", bundle(name, "def Evil\n  <b>x</b>\nend\n"))[0], name.inspect
+    end
+    assert_empty Dir.glob("**/*vil*", base: @dir)
+  end
+
+  def test_an_install_that_would_break_the_app_is_not_kept
+    counter = "def add_one(n)\n  n + 1\nend\n\ndef %s\n  n = state(0)\n  <button onClick={-> { n = add_one(n) }}>{n}</button>\nend\n"
+    app = make_app({ "ui/pages/index.lynr" => counter % "Index" })
+    before = tree
+    status, res = studio(app, "ui/install", bundle("Clicker", counter % "Clicker"))
+    assert_equal 422, status, res.to_s
+    assert_includes res["error"], "was not kept: "
+    assert_includes res["error"], "add_one() is also a server function"
+    assert_equal before, tree
+    write("ui/components/Clicker.lynr", "def Clicker\n  <b>mine</b>\nend\n")
+    assert_equal 422, studio(app, "ui/install", bundle("Clicker", counter % "Clicker").merge(force: true))[0]
+    assert_equal "def Clicker\n  <b>mine</b>\nend\n", read("ui/components/Clicker.lynr")
+    assert_equal 200, app.handle(request("GET", "/")).status
+
+    ["{", "[]", "null", '"x"', '{"schema":"lyn-ui/v1","name":"A"}', '{"schema":"lyn-ui/v1","name":"A","source":"def A"}', '{"schema":"lyn-ui/v2","name":"A","source":"x"}'].each do |raw|
+      assert_equal 422, studio(app, "ui/install", { bundle: raw })[0], raw
+    end
+    write("ui/pages/broken.lynr", "def Broken\n  <p>\nend\n")
+    assert_equal 200, studio(app, "ui/add", { name: "Pagination" })[0], "a mistake elsewhere doesn't stop an install"
+  end
+
+  def test_export_reads_only_the_apps_components
+    app = make_app({ "ui/components/card.lynr" => "def Card(children: nil)\n  <div>{children} \u{1F600} </div>\nend\n", ".env" => "APP_KEY=abc\n", "ui/notes.txt" => "x" })
+    outside = File.join(File.dirname(@dir), "#{File.basename(@dir)}-outside.lynr")
+    File.write(outside, "def Outside\n  <b>x</b>\nend\n")
+    File.symlink(outside, File.join(@dir, "ui/linked.lynr"))
+    status, res = studio(app, "ui/export", { file: "ui/components/card.lynr", author: "Ada", name: "Nice Card" })
+    assert_equal [200, "NiceCard", "Ada", ["Card"]], [status, *res["bundle"].values_at("name", "author", "components")]
+    assert_equal read("ui/components/card.lynr"), res["bundle"]["source"]
+    [".env", "ui/notes.txt", "/etc/passwd", "ui/../.env", "ui/linked.lynr", outside, "ui/components/none.lynr", "ui/components", "ui/components/card.lynr\0.txt"].each do |file|
+      status, res = studio(app, "ui/export", { file: file })
+      assert_includes [400, 404, 422], status, file
+      refute_match(/APP_KEY|Outside/, res.to_s)
+    end
+  ensure
+    FileUtils.rm_f(outside)
+  end
+
+  # --- The online explorer: GitHub as it is on a bad day -------------------------------------------------------------------
+
+  BADGE = "def Badge(text: \"\")\n  <span>{text}</span>\nend\n"
+
+  # url part => what is answered ({status:, body:}, or an exception)
+  def github(answers)
+    @asked = []
+    Lyn::UiRemote.fetcher = lambda do |url|
+      @asked << url
+      _, answer = answers.find { |part, _| url.include?(part) }
+      raise answer if answer.is_a?(Exception)
+      answer || { status: 404, body: "" }
+    end
+  end
+
+  def ok(body)
+    { status: 200, body: body.is_a?(String) ? body : JSON.generate(body) }
+  end
+
+  def works
+    { "/commits/main" => ok({ "sha" => SHA }), "registry.json" => { status: 404, body: "" },
+      "/git/trees/" => ok({ "tree" => [{ "path" => "components/Data/Badge/component/Badge.lynr", "type" => "blob" }] }), "Badge.lynr" => ok(BADGE) }
+  end
+
+  def explore(app, query = "")
+    res = app.handle(request("GET", "/_lyn/studio/api/ui/remote?refresh=1#{query}", headers: { "X-Lyn-Studio" => "1" }))
+    [res.status, JSON.parse(res.body_string)]
+  end
+
+  def test_github_that_does_not_answer_as_it_should
+    app = make_app
+    junk = { "not JSON" => ok("<html>"), "a list" => ok("[]"), "null" => ok("null"), "no sha" => ok({ "sha" => 7 }), "a short sha" => ok({ "sha" => "abc" }), "an error" => { status: 500, body: "" } }
+    junk.each do |what, answer|
+      github(works.merge("/commits/main" => answer))
+      status, res = explore(app)
+      assert_equal 422, status, what
+      assert_includes res["error"], "Could not resolve lynjsx/ruby-components@main", what
+    end
+    github(works.merge("/commits/main" => Lyn::UiRemote::Error.new("Could not reach GitHub (api.github.com): no network")))
+    assert_equal [422, "Could not reach GitHub (api.github.com): no network"], explore(app).then { |s, r| [s, r["error"]] }
+    [403, 429].each do |limited|
+      %w[/commits/main registry.json /git/trees/].each do |part|
+        github(works.merge(part => { status: limited, body: '{"message":"API rate limit exceeded"}' }))
+        Lyn::UiRemote.instance_variable_set(:@commits, {})
+        status, res = explore(app)
+        assert_equal [422, true], [status, res["error"].include?("60 an hour")], "#{part}: #{res}"
+      end
+    end
+    [404, 409].each do |none|
+      github("/commits/main" => { status: none, body: "" })
+      Lyn::UiRemote.instance_variable_set(:@commits, {})
+      status, res = explore(app)
+      assert_equal [200, true, []], [status, res["empty"], res["items"]], "no such repository, or an empty one"
+    end
+    trees = ["junk", "[]", "null", '{"tree":7}', '{"tree":"x"}', '{"tree":{"a":1}}', '{"tree":[1,null,{"path":5,"type":"blob"},{"path":"../x.lynr","type":"blob"}]}']
+    trees.each do |body|
+      github(works.merge("/git/trees/" => ok(body)))
+      assert_equal [200, []], explore(app).then { |s, r| [s, r["items"]] }, body
+    end
+  end
+
+  def test_a_registry_with_junk_in_it
+    app = make_app
+    entry = { "name" => "Badge </script> \u{1F600}", "file" => "components/Badge.lynr", "version" => 2, "tags" => ["a", 5, nil], "category" => nil }
+    entries = [nil, 7, "x", {}, { "file" => 9 }, { "file" => "../../etc/passwd.lynr" }, { "file" => "a.rb" },
+               entry.merge("website" => "javascript:alert(1)", "contributor" => "Ada", "image" => "../x.png"),
+               entry.merge("contributor" => { "name" => "Ada", "website" => "https://ada.example" }, "image" => "p/a b.png")]
+    github(works.merge("registry.json" => ok({ "components" => entries })))
+    status, res = explore(app)
+    assert_equal [200, 2], [status, res["items"].length]
+    first, second = res["items"]
+    assert_equal ["Badge </script> \u{1F600}", "2", nil, nil, "General", false], first.values_at("name", "version", "website", "imageUrl", "category", "installed")
+    assert_equal ["https://ada.example", "Ada", "https://raw.githubusercontent.com/lynjsx/ruby-components/#{SHA}/p/a%20b.png"], second.values_at("website", "author", "imageUrl")
+    ["{}", '{"components":7}', '"x"', "7"].each do |body|
+      github(works.merge("registry.json" => ok(body)))
+      assert_equal [200, []], explore(app).then { |s, r| [s, r["items"]] }, body
+    end
+  end
+
+  def test_what_is_asked_of_github
+    app = make_app
+    github(works)
+    ["../evil", "a/..", "./x", "a", "a/b/c", "a b/c", "a/b?x=1", "https://evil.example/a/b", "a/b\n"].each do |repo|
+      next assert_equal(200, explore(app, "&repo=#{URI.encode_www_form_component(repo)}")[0]) if repo == "a/b\n" # (the space around it goes)
+      status, = explore(app, "&repo=#{URI.encode_www_form_component(repo)}")
+      assert_equal 422, status, repo
+    end
+    %w[../../x a..b a?b].each { |branch| assert_equal 422, explore(app, "&branch=#{URI.encode_www_form_component(branch)}")[0], branch }
+    @asked.each { |url| assert_match(%r{\Ahttps://(api|raw)\.github(usercontent)?\.com/(repos/)?(a/b|lynjsx/ruby-components)/}, url) }
+    ["../../../etc/passwd", "a.rb", "..\\x.lynr", ".env"].each do |file|
+      status, = studio(app, "ui/remote/preview?file=#{URI.encode_www_form_component(file)}")
+      assert_equal 422, status, file
+      assert_equal 422, studio(app, "ui/remote/install", { file: file })[0], file
+    end
+  end
+
+  def test_remote_installs_are_recorded_and_twice_at_once_is_fine
+    app = make_app
+    github(works.merge("Other.lynr" => ok("def Other\n  <b>o</b>\nend\n")))
+    file = "components/Data/Badge/component/Badge.lynr"
+    calls = [file, file, file, "components/Other.lynr"]
+    answers = calls.map { |f| Thread.new { studio(app, "ui/remote/install", { file: f, commit: SHA }) } }.map(&:value)
+    assert_equal [200, 200, 422, 422], answers.map(&:first).sort, answers.to_s
+    lock = JSON.parse(read("lyn-ui.lock.json"))
+    assert_equal ["ui/components/Badge.lynr", "ui/components/Other.lynr"], lock["components"].keys
+    assert_equal Digest::SHA256.hexdigest(BADGE), lock["components"]["ui/components/Badge.lynr"]["sha256"]
+
+    github(works.merge("Badge.lynr" => ok(BADGE + "# changed\n")))
+    status, res = studio(app, "ui/remote/install", { file: file, commit: SHA, force: true })
+    assert_equal [422, true], [status, res["error"].include?("doesn't match the sha256")], "the same commit with other bytes"
+    assert_equal BADGE, read("ui/components/Badge.lynr")
+    write("lyn-ui.lock.json", "not json")
+    status, res = studio(app, "ui/remote/install", { file: file, commit: SHA, force: true })
+    assert_equal [422, "not json"], [status, read("lyn-ui.lock.json")], res.to_s
+  end
+
+  def test_a_listing_is_kept_for_a_while_and_junk_in_the_cache_is_not_believed
+    app = make_app
+    github(works)
+    list = -> { studio(app, "ui/remote") }
+    assert_equal [false, true], [list.call[1]["cached"], list.call[1]["cached"]]
+    kept = Dir.glob(".lyn-cache/remote-ui-*.json", base: @dir)
+    assert_equal 1, kept.length
+    ["{", "[]", '{"items":7}', '{"items":["x"]}', ""].each do |junk|
+      write(kept.first, junk)
+      status, res = list.call
+      assert_equal [200, false, 1], [status, res["cached"], res["items"].length], junk
+    end
+  end
+
+  # --- A project folder that can't be written to ---------------------------------------------------------------------------
+
+  def test_a_read_only_project
+    skip "root may write anywhere" if Process.uid.zero?
+    app = app_with("CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT)", files: { "ui/components/card.lynr" => "def Card\n  <b>c</b>\nend\n" })
+    assert_equal 200, app.handle(request("GET", "/")).status
+    github(works)
+    folders = [@dir, *Dir.glob("{ui,ui/*,.lyn-cache}", base: @dir).map { |f| File.join(@dir, f) }]
+    folders.each { |f| File.chmod(0o555, f) }
+    before = tree
+    status, res = explore(app)
+    assert_equal [200, 1], [status, res["items"].length], "the listing works, it is only not kept"
+    { "ui/add" => { name: "Pagination" }, "ui/install" => bundle("Pager", "def Pager\n  <b>p</b>\nend\n"), "ui/remote/install" => { file: "components/Data/Badge/component/Badge.lynr" },
+      "ui/crud" => { model: "tasks" } }.each do |action, body|
+      status, res = studio(app, action, body)
+      assert_equal 422, status, "#{action}: #{res}"
+      assert_match(/can't write|permission denied/i, res["error"], action)
+    end
+    %w[overview routes graph db/tables migrations queue cache ui/catalog diagnostics].each { |a| assert_equal 200, studio(app, a)[0], a }
+    assert_equal before, tree
+  ensure
+    folders&.each { |f| File.chmod(0o755, f) }
+  end
+end

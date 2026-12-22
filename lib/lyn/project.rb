@@ -346,11 +346,11 @@ module Lyn
 
     def load_bootstrap!
       return if @bootstrap_loaded
-      @bootstrap_loaded = true
       bp = @config.bootstrap_path
       # Without it the app would run without its sign-in and access rules
       raise ConfigError, "The bootstrap file #{bp} (lyn.json \"bootstrap\") does not exist" if bp && !File.file?(bp)
       require bp if bp
+      @bootstrap_loaded = true
       connect_default_database!
     end
 
@@ -368,7 +368,7 @@ module Lyn
         next unless Dir.exist?(dir)
         Dir.glob("**/*.lynr", base: dir).sort.each { |f| found << File.expand_path(File.join(dir, f)) }
       end
-      found.uniq
+      found.uniq.select { |f| File.file?(f) } # (not a link to a file that isn't there)
     end
 
     HMR_SKIP_SEGMENTS = %w[node_modules vendor .git .lyn-cache tmp].freeze

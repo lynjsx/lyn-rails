@@ -263,4 +263,19 @@ class StudioRequestsTest < Minitest::Test
   ensure
     %w[DB_PASS PLAIN PASSPHRASE HASH_SALT API_URL SIGNING_PEM EMPTY_SECRET].each { |k| ENV.delete(k) }
   end
+
+  # While a file doesn't compile the app shows the error: Studio must still open, with what is wrong
+  def test_studio_opens_while_a_file_does_not_compile
+    app = make_app({ "ui/components/card.lynr" => "def Card\n  <b>c</b>\nend\n" })
+    write("ui/pages/broken.lynr", "def Broken\n  <p>\nend\n")
+    assert_equal 500, app.handle(request("GET", "/")).status
+    assert_equal 200, app.handle(request("GET", "/_lyn/studio")).status
+    status, data = studio(app, "diagnostics")
+    assert_equal [200, [["ui/pages/broken.lynr", 2]]], [status, data["problems"].map { |p| p.values_at("file", "line") }]
+    assert_includes data["problems"].first["message"], "Unclosed JSX tag <p>"
+    %w[overview routes graph middlewares ui/catalog].each { |a| assert_equal 200, studio(app, a)[0], a }
+    assert_includes studio(app, "routes")[1]["pages"].map { |p| p["path"] }, "/", "the app as it last was"
+    File.delete(File.join(@dir, "ui/pages/broken.lynr"))
+    assert_equal [200, []], [app.handle(request("GET", "/")).status, studio(app, "diagnostics")[1]["problems"]]
+  end
 end

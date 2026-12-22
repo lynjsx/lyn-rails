@@ -449,12 +449,13 @@ module Lyn
           )
         end
 
-        @project.refresh! if cfg.hot_reload
-
-        # 2. Built-in Lyn Studio Developer UI (`/_lyn/studio`)
+        # 2. Built-in Lyn Studio Developer UI (`/_lyn/studio`): before `refresh!`, which raises while a file doesn't
+        # compile. Studio's Diagnostics is where to look then
         if cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/"))
           return @studio.handle(req)
         end
+
+        @project.refresh! if cfg.hot_reload
 
         # 2b. Built-in Application Admin Console (`/_lyn/admin`)
         if @admin_panel && @admin_panel.handles?(path)

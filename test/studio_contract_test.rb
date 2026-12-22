@@ -265,7 +265,7 @@ class StudioContractTest < Minitest::Test
 
     add = post("ui/add", { "name" => "pagination" })
     assert_equal [true, "ui/components/Pagination.lynr"], add.values_at("ok", "path")
-    assert_equal 500, call("POST", "ui/add", body: { "name" => "Pagination" }).status.then { |s| [422, 500].include?(s) ? 500 : s }
+    assert_equal 422, call("POST", "ui/add", body: { "name" => "Pagination" }).status
     assert get("ui/catalog")["catalog"].find { |c| c["name"] == "Pagination" }["installed"]
 
     crud = post("ui/crud", { "model" => "products", "fields" => "title:string,price:float", "auth" => true })

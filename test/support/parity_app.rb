@@ -31,7 +31,7 @@ module ParityApp
   def teardown
     reset_lyn!
     ENV.replace(@saved_env)
-    FileUtils.chmod_R("u+rwX", @dir) if File.exist?(@dir)
+    [@dir, *Dir.glob("**/", base: @dir).map { |d| File.join(@dir, d) }].each { |d| File.chmod(0o755, d) unless File.writable?(d) } if File.exist?(@dir)
     FileUtils.rm_rf(@dir)
     super
   end

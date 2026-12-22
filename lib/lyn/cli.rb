@@ -53,7 +53,7 @@ module Lyn
         print_help
         cmd == "help" || cmd == "-h" || cmd == "--help" ? 0 : 1
       end
-    rescue ConfigError => e
+    rescue ConfigError, CompileError => e
       warn "[lyn-ruby] #{e.message}"
       1
     end
@@ -505,21 +505,17 @@ module Lyn
     # Copies a component of the kit into the app, where it is the app's own file
     def cmd_ui_add
       pos, opts = parse_opts(@argv)
-      name, file = ui_kit.find { |n, _| n.casecmp?(pos[0].to_s) }
+      name = ui_kit.keys.find { |n| n.casecmp?(pos[0].to_s) }
       unless name
         warn "Usage: lynr ui:add <#{ui_kit.keys.join('|')}> [target] [--force]"
         return 1
       end
-      folder = Config.load_file(pos[1] || Dir.pwd).components_path
-      path = File.join(folder, "#{name}.lynr")
-      if File.exist?(path) && !opts["force"]
-        warn "#{path} exists already: pass --force to replace it"
-        return 1
-      end
-      FileUtils.mkdir_p(folder)
-      FileUtils.cp(file, path)
+      path = UiKit.add(name, Config.load_file(pos[1] || Dir.pwd).components_path, overwrite: !!opts["force"])
       puts "Created #{path}: use it as <#{name} ... /> on any page"
       0
+    rescue UiKit::Error => e
+      warn e.message.sub("(pass force to overwrite)", "(pass --force to replace it)")
+      1
     end
 
     # Writes a file of the new project, unless there is one already: `lynr new .` in an existing app must not replace
