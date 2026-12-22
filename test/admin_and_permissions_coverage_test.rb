@@ -308,10 +308,10 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
       # can_user_access_item? when item has ability and no user/guard/ability -> @allow_loopback_dev
       assert_equal true, panel.send(:can_user_access_item?, { "ability" => "admin.manage" }, nil)
 
-      # loopback_ip? via X-Forwarded-For (localhost, IPv4, invalid)
-      assert panel.send(:loopback_ip?, "localhost")
-      assert panel.send(:loopback_ip?, "127.0.0.1")
-      refute panel.send(:loopback_ip?, "not-a-valid-ip")
+      # Loopback addresses (localhost, IPv4, invalid)
+      assert Lyn::Http::LocalVisitor.loopback?("localhost")
+      assert Lyn::Http::LocalVisitor.loopback?("127.0.0.1")
+      refute Lyn::Http::LocalVisitor.loopback?("not-a-valid-ip")
 
       # Rate limit bucket pruning branch (>= MAX_LOGIN_BUCKETS)
       buckets = Lyn::AdminPanel.instance_variable_get(:@login_buckets)

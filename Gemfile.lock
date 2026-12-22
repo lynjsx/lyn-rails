@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    lyn-ruby (0.11.0)
+    lyn-ruby (0.11.1)
 
 GEM
   remote: https://rubygems.org/
@@ -15,7 +15,7 @@ DEPENDENCIES
   lyn-ruby!
 
 CHECKSUMS
-  lyn-ruby (0.11.0)
+  lyn-ruby (0.11.1)
 
 BUNDLED WITH
   4.0.20

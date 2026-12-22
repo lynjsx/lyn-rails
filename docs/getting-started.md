@@ -27,18 +27,25 @@ You do not need Node.js, npm, a JavaScript bundler or a database to follow this 
 
 ## Installation
 
-Install the gem directly:
-
-```bash
-gem install lyn-ruby
-lynr version
-# lyn-ruby 0.11.0 (Ruby 3.4.3)
-```
-
-Or add it to your `Gemfile` and run `bundle install`:
+The gem is released on GitHub, not on RubyGems. Add it to your `Gemfile` and run `bundle install`:
 
 ```ruby
-gem "lyn-ruby", "~> 0.9"
+gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.11.1"
+```
+
+```bash
+bundle exec lynr version
+# lyn-ruby 0.11.1 (Ruby 3.4.3)
+```
+
+To update, change `tag:` to the [latest release](https://github.com/lynjsx/lyn-ruby/releases), run `bundle install`
+again, and restart your servers.
+
+Or install it for the whole machine, without Bundler:
+
+```bash
+git clone --branch v0.11.1 https://github.com/lynjsx/lyn-ruby.git
+cd lyn-ruby && gem build && gem install ./lyn-ruby-0.11.1.gem
 ```
 
 > **Coming from `lyn-rails`?** That was this gem's name up to 0.8. Change it to `lyn-ruby` in your `Gemfile`.

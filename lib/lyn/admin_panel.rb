@@ -160,18 +160,13 @@ module Lyn
       sub = request.path.delete_prefix(@prefix)
       is_api = sub.start_with?("/api/")
 
-      # Always enforce Host allow-list (and loopback peer in unauthenticated dev mode)
+      # Always enforce Host allow-list (and, in unauthenticated dev mode, a visitor at this machine)
       if (host_err = host_error(request))
         return with_security_headers(host_err)
       end
 
-      if loopback_only_dev? && !loopback_request?(request)
-        return with_security_headers(
-          Http::Response.json(
-            { "ok" => false, "error" => "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" },
-            status: 403
-          )
-        )
+      if @allow_loopback_dev && !access_configured? && !request.local_visitor?
+        return with_security_headers(not_local(request))
       end
 
       # Built-in login page and auth endpoints (accessible before admin session exists)
@@ -718,7 +713,7 @@ module Lyn
     def rbac_superuser?(request, user)
       return true if console_admin?(user) || vouched_session?(request)
       return true if user.nil? && @guard # access_error has already had its yes
-      @allow_loopback_dev && @guard.nil? && @ability.nil? && !should_require_login? && loopback_request?(request)
+      @allow_loopback_dev && @guard.nil? && @ability.nil? && !should_require_login? && request.local_visitor?
     end
 
     # A session signed in with LYN_ADMIN_PASSWORD, or through authenticate: with no ability: to narrow it down
@@ -1200,7 +1195,7 @@ module Lyn
         return Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST" })
       end
       unless local_dev_quick_login_allowed?(request)
-        return Http::Response.json({ "ok" => false, "error" => "Quick admin picker is only available on localhost in development" }, status: 403)
+        return Http::Response.json({ "ok" => false, "error" => "Quick admin picker is only available on localhost in development, while no password, ability, guard or authenticator is configured" }, status: 403)
       end
 
       payload = request.json
@@ -1216,7 +1211,7 @@ module Lyn
       end
 
       user = normalize_user(picked)
-      cookie = build_session_cookie(user, request)
+      cookie = build_session_cookie(user.merge(QUICK_KEY => true), request)
       Http::Response.json({ "ok" => true, "user" => user }, headers: { "set-cookie" => cookie })
     end
 
@@ -1272,11 +1267,29 @@ module Lyn
       normalize_user(row)
     end
 
+    # Signing in without a password: only for the developer, on the machine the app runs on, and only while nothing
+    # else says who may come in. A name that is merely allowed (allowed_hosts:, LYN_ADMIN_HOSTS), such as a tunnel's,
+    # isn't this machine's.
     def local_dev_quick_login_allowed?(request)
-      return false unless @allow_loopback_dev
-      return false if Lyn::Auth.production?
+      quick_login_offered? && request.from_this_machine?
+    end
 
-      loopback_request?(request) && local_host_name?(request)
+    # The developer, but at a name such as myapp.test: the login page says that the quick sign-in works at localhost
+    def developer_at_another_name?(request)
+      quick_login_offered? && request.local_visitor? && !request.from_this_machine? && has_auth_backend?
+    end
+
+    def quick_login_offered?
+      @allow_loopback_dev && !Lyn::Auth.production? && !access_configured?
+    end
+
+    # The app chose who may come in: a guard, an ability, an authenticator, or LYN_ADMIN_PASSWORD(_HASH)
+    def access_configured?
+      own_access_rule? || self.class.env_credentials?
+    end
+
+    def own_access_rule?
+      !@guard.nil? || !@ability.nil? || !@authenticate.nil?
     end
 
     def dev_admin_accounts(request)
@@ -1291,11 +1304,13 @@ module Lyn
     ENV_ADMIN_ID = "env-admin"
     SESSION_PURPOSE = "lyn_admin_session"
     SESSION_TTL = 8 * 3600
+    # In every session token: whether it was given without a password. Such a one holds while that is still allowed
+    QUICK_KEY = "_quick"
 
     # A signed token made for the admin session only (an app session or reset token is not one), for 8 hours.
     # Secure on HTTPS and always in production (TLS may end at a proxy this app can't see).
     def build_session_cookie(user, request)
-      token = Lyn::Auth.sign_token(user.merge("_pwf" => password_fingerprint(user["id"])),
+      token = Lyn::Auth.sign_token({ QUICK_KEY => false }.merge(user, "_pwf" => password_fingerprint(user["id"])),
                                    purpose: SESSION_PURPOSE, ttl: SESSION_TTL)
       "#{COOKIE_NAME}=#{token}; Path=/; Max-Age=#{SESSION_TTL}; HttpOnly; SameSite=Lax#{secure_flag(request)}"
     end
@@ -1318,14 +1333,18 @@ module Lyn
       return nil unless data.is_a?(Hash)
 
       data.delete("_exp")
-      refresh_session_user(data)
+      refresh_session_user(data, here: quick_login_offered? && request.local_visitor?)
     end
     public :session_user
     alias admin_session_user session_user
 
     # A changed password ends the sessions made with the old one: someone who had it is signed out.
-    def refresh_session_user(data)
+    # One without a password ends when a password is needed, and doesn't count when its cookie comes from elsewhere.
+    # Tokens that don't say how they were made are from before 0.11.1, which gave them to a tunnel's visitors too.
+    def refresh_session_user(data, here:)
       made_with = data.delete("_pwf").to_s
+      quick = data.delete(QUICK_KEY)
+      return nil if quick.nil? || (quick && !here)
       return data if @authenticate && data["id"] != ENV_ADMIN_ID
       return nil unless Lyn::Auth.secure_compare(made_with, password_fingerprint(data["id"]))
       return data if data["id"] == ENV_ADMIN_ID
@@ -1441,13 +1460,7 @@ module Lyn
       end
 
       if @allow_loopback_dev
-        unless loopback_request?(request) && local_host_name?(request)
-          return Http::Response.json(
-            { "ok" => false, "error" => "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" },
-            status: 403
-          )
-        end
-        return nil
+        return request.local_visitor? && local_host_name?(request) ? nil : not_local(request)
       end
 
       Http::Response.json({ "ok" => false, "error" => "Forbidden" }, status: 403)
@@ -1481,13 +1494,14 @@ module Lyn
       false
     end
 
-    def loopback_only_dev?
-      @allow_loopback_dev && @guard.nil? && @ability.nil? && @authenticate.nil? && !self.class.env_credentials?
-    end
-
-    def loopback_request?(request)
-      forwarded = request.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
-      request.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
+    # The console is open without a password only at this computer (Http::LocalVisitor)
+    def not_local(request)
+      Http::Response.json(
+        { "ok" => false, "error" => "Lyn Admin is open without a password only to a browser on this machine" \
+                                    "#{Http::LocalVisitor.reason(request.headers)}. To use it from elsewhere, set LYN_ADMIN_PASSWORD " \
+                                    "or pass ability:, authenticate: or guard: to app.admin()" },
+        status: 403
+      )
     end
 
     # Whether Host is a name for this machine (or one the app lists). A page on a domain that resolves to 127.0.0.1
@@ -1496,13 +1510,6 @@ module Lyn
       return true if request.header("host").to_s.strip.empty?
       name = request.host_name
       name == "localhost" || name.end_with?(".localhost") || valid_ip?(name) || allowed_host_names.include?(name)
-    end
-
-    def loopback_ip?(ip)
-      return true if ip.to_s.strip.downcase == "localhost"
-      IPAddr.new(ip.to_s.delete_prefix("[").delete_suffix("]")).loopback?
-    rescue IPAddr::Error, ArgumentError
-      false
     end
 
     def expects_json?(request)
@@ -1525,24 +1532,29 @@ module Lyn
 
     def host_error(request)
       allowed = allowed_host_names
-      if (@guard || @ability || @authenticate || self.class.env_credentials?) && allowed.empty?
-        return nil
-      end
+      # With an access rule of its own, or a password on a server, the app may be reached by any name. While it is
+      # developed a password doesn't change what this check is for: another site's page reaching this machine
+      local = !own_access_rule? && (!self.class.env_credentials? || in_development?)
+      return nil if !local && allowed.empty?
+
       raw = request.header("host").to_s.strip
       return nil if raw.empty?
 
       name = request.host_name
       return nil if !name.empty? && allowed.include?(name)
 
-      if !name.empty? && @guard.nil? && @ability.nil? && @authenticate.nil? && !self.class.env_credentials?
-        return nil if name == "localhost" || name.end_with?(".localhost") || valid_ip?(name)
-      end
+      return nil if local && !name.empty? && (name == "localhost" || name.end_with?(".localhost") || valid_ip?(name))
 
       shown = name.empty? ? raw : name
       Http::Response.json(
         { "ok" => false, "error" => "Lyn Admin does not answer to Host '#{shown}'. Add #{HOSTS_ENV}=#{shown} or pass allowed_hosts: to app.admin()." },
         status: 403
       )
+    end
+
+    # `lynr serve` (hot reload), as against a server that merely isn't marked as production
+    def in_development?
+      @allow_loopback_dev && !Lyn::Auth.production? && @project.config.hot_reload
     end
 
     def allowed_host_names
@@ -2569,7 +2581,7 @@ end`)}
             <tr><td><code>authenticate:</code></td><td><code>Proc(email, pw, req)</code></td><td><code>nil</code></td><td>Custom login verifier returning a user hash, <code>true</code>, or <code>nil</code>/<code>false</code>.</td></tr>
             <tr><td><code>title:</code></td><td><code>String</code></td><td><code>"Lyn Admin"</code></td><td>Console title displayed in the topbar, page <code>&lt;title&gt;</code>, and login card.</td></tr>
             <tr><td><code>built_in_login:</code></td><td><code>Boolean</code></td><td><code>true</code></td><td>Render the built-in Studio-styled login page vs. HTTP 302 redirecting guests to <code>Lyn::Auth.login_redirect</code>.</td></tr>
-            <tr><td><code>require_login:</code></td><td><code>Boolean?</code></td><td><code>nil</code></td><td>Force login even in dev loopback mode (<code>true</code>) or let loopback dev browse directly (<code>false</code>).</td></tr>
+            <tr><td><code>require_login:</code></td><td><code>Boolean?</code></td><td><code>nil</code></td><td>Force login even in dev loopback mode (<code>true</code>) or let a visitor at this machine browse directly (<code>false</code>).</td></tr>
             <tr><td><code>auto_discover:</code></td><td><code>Boolean</code></td><td><code>true</code></td><td>Enable zero-config discovery for <code>/api/admin*</code>, <code>admin_*</code>, <code>/admin/</code>, and <code>auth "...admin..."</code>.</td></tr>
             <tr><td><code>include_all:</code></td><td><code>Boolean</code></td><td><code>false</code></td><td>Discover every endpoint and public RPC in the project (except those with <code>hidden: true</code>).</td></tr>
             <tr><td><code>allowed_hosts:</code></td><td><code>Array&lt;String&gt;</code></td><td><code>[]</code></td><td>Explicit Host header allow-list (merged with comma-separated <code>LYN_ADMIN_HOSTS</code> env var).</td></tr>
@@ -2953,7 +2965,7 @@ end`)}
             <tr><td><code>GET ${esc(schema.prefix)}</code></td><td>Admin Console SPA (or Login page when unauthenticated)</td><td>Host allow-list + Auth/Guard + <code>no-store</code> + <code>X-Frame-Options: DENY</code></td></tr>
             <tr><td><code>GET ${esc(schema.prefix)}/login</code></td><td>Standalone Studio-styled Sign-In screen (+ Localhost Admin Picker in dev)</td><td>Host allow-list + Loopback check</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/login</code></td><td>Email/username + password authentication</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Rate Limit (<code>10 / 60s</code> per IP) + Signed HttpOnly cookie</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> + loopback IP + admin-role verification</td></tr>
+            <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> and once a password, ability, guard or authenticator is configured; only a visitor at this machine, at <code>localhost</code></td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/logout</code></td><td>Clears signed Admin cookie &amp; <code>Lyn::Auth</code> session</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin</td></tr>
             <tr><td><code>GET ${esc(schema.prefix)}/api/schema</code></td><td>Returns groups, items, params, RBAC counts, and session metadata</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability filter</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/invoke</code></td><td>Invokes admin-only <code>.lynr</code> functions &amp; <code>Lyn::Admin.register</code> callables</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability + target <code>auth</code>/<code>permission</code>/<code>rate_limit</code></td></tr>
@@ -2973,7 +2985,7 @@ end`)}
           </ol>
 
           <div class="doc-callout warn">
-            <strong>Localhost Dev Quick Admin Sign-In:</strong> On <code>127.0.0.1</code> / <code>::1</code> when not in production, the login screen lists admin-role accounts (<code>admin</code>, <code>super</code>, <code>superadmin</code>, <code>super_admin</code>, <code>owner</code>) for one-click sign-in. Non-admin roles are excluded and rejected with 403, and the endpoint is completely disabled in production.
+            <strong>Localhost Dev Quick Admin Sign-In:</strong> At <code>localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code> on the machine the app runs on, when not in production and while no password, ability, guard or authenticator is configured, the login screen lists admin-role accounts (<code>admin</code>, <code>super</code>, <code>superadmin</code>, <code>super_admin</code>, <code>owner</code>) for one-click sign-in. Non-admin roles are excluded and rejected with 403. To show the console to someone through an HTTP tunnel, set <code>LYN_ADMIN_PASSWORD</code> and put the tunnel's name in <code>LYN_ADMIN_HOSTS</code>. Never use a raw TCP forward (<code>ssh -R</code>, <code>ngrok tcp</code>): its visitors can't be told from you.
           </div>
 
           <div class="doc-sub">${svgIcon('shield', 14)}<span>Production Configuration (4 Supported Patterns)</span></div>
@@ -3012,7 +3024,7 @@ app.admin(title: "Ops Console")`)}
             <tr><td><strong>Item visible in dev but missing in production</strong></td><td>Current signed-in user does not satisfy the item's <code>ability</code>, <code>auth</code>, or <code>permission</code> gate.</td><td>Ensure the user passes <code>Lyn::Auth.can?(ability)</code>; per-item gates hide restricted items from <code>/api/schema</code> and block <code>/api/invoke</code> with 403.</td></tr>
             <tr><td><strong>CSV Import button missing on Table toolbar</strong></td><td>No <code>Lyn::Admin::IMPORT</code> item exists in the same <code>group</code> as the <code>Lyn::Admin::TABLE</code>.</td><td>Add a <code>POST</code> endpoint with <code>type: Lyn::Admin::IMPORT</code> in the exact same <code>group:</code> name.</td></tr>
             <tr><td><strong><code>app.admin()</code> raises <code>Lyn::Error</code> in prod</strong></td><td>Fail-closed guard prevents unauthenticated admin consoles in production.</td><td>Pass <code>ability:</code>, <code>authenticate:</code>, or <code>guard:</code>, or set <code>LYN_ADMIN_PASSWORD_HASH</code> in <code>.env</code>.</td></tr>
-            <tr><td><strong>403 Untrusted Host on staging/custom domain</strong></td><td>Host header isn't in <code>allowed_hosts</code> or <code>LYN_ADMIN_HOSTS</code>.</td><td>Pass <code>allowed_hosts: ["staging.example.com"]</code> or set <code>LYN_ADMIN_HOSTS</code> in <code>.env</code>.</td></tr>
+            <tr><td><strong>403 Untrusted Host on staging/custom domain</strong></td><td>Host header isn't in <code>allowed_hosts</code> or <code>LYN_ADMIN_HOSTS</code>. In development this is checked with <code>LYN_ADMIN_PASSWORD</code> set too.</td><td>Pass <code>allowed_hosts: ["staging.example.com"]</code> or set <code>LYN_ADMIN_HOSTS</code> in <code>.env</code>.</td></tr>
           </tbody>
         </table></div>
       </div>`;
@@ -4687,6 +4699,10 @@ HTML
             %(</span><span class="dev-acc-right"><span class="badge-admin">#{arole}</span><span class="dev-go">Sign In</span></span></button>)
         end.join
         dev_picker_html = %(<div class="dev-box"><div class="dev-head">#{shield_svg}<span>Localhost Dev — Quick Admin Sign-In</span></div><div class="dev-list">#{rows}</div></div>)
+      end
+      if request && developer_at_another_name?(request)
+        dev_picker_html = %(<div class="dev-box"><p class="sub" style="margin:0">Quick sign-in without a password works only at ) +
+                          %(<code>localhost</code>: open this page there, on the port <code>lynr serve</code> shows.</p></div>)
       end
 
       html = <<~'HTML'

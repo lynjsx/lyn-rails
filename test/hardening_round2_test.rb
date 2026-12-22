@@ -493,6 +493,12 @@ class HardeningRound2Test < Minitest::Test
     assert_equal 403, res.status
     assert_nil res.headers["set-cookie"]
     refute_includes admin(app, "GET", "", host: "evil.example:8080", ip: "127.0.0.1").body_string, "ada@x.io"
+    # (with no access rule either, which is when the developer has the quick sign-in: see admin_dev_sign_in_test.rb)
+    app = make_app
+    app.admin
+    res = admin(app, "POST", "/api/dev-login", { "id" => "1" }, host: "evil.example:8080", ip: "127.0.0.1", **same_origin)
+    assert_equal 403, res.status
+    assert_nil res.headers["set-cookie"]
     assert_equal 200, admin(app, "POST", "/api/dev-login", { "id" => "1" }, ip: "127.0.0.1").status
   end
 

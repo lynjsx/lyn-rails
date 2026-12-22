@@ -28,7 +28,7 @@ For more background, see [concepts](concepts.md).
 
 ```ruby
 # Gemfile
-gem "lyn-ruby"
+gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.11.1"
 ```
 
 Run `bundle install` and restart the server. When Rails boots, `Lyn::Rails::Railtie` automatically:
@@ -37,7 +37,7 @@ Run `bundle install` and restart the server. When Rails boots, `Lyn::Rails::Rail
    reads `sources`, `pages`, `cache`, `navigation` and `bootstrap` from it. Otherwise it uses `app/views/lyn` and
    `app/components` as sources, `app/views/lyn/pages` as the pages folder and `tmp/cache/lyn` as the cache.
 2. Turns on hot reloading and **Lyn Studio (`/_lyn/studio`)** when `Rails.env.development?` (Studio answers only
-   requests from this machine, even with `rails s -b 0.0.0.0`).
+   requests from this machine, even with `rails s -b 0.0.0.0`, and not those of a tunnel's visitors).
 3. Inserts `Lyn::Rails::Middleware`, which handles `/_lyn/rpc`, `/_lyn/live`, `/_lyn/assets/*`, `/_lyn/hmr` and
    (in development) `/_lyn/studio`. If you haven't set `config.auth_resolver`, it uses Warden/Devise's user
    (`request.env["warden"].user`) as the signed-in user.
@@ -434,6 +434,10 @@ updates made in background jobs, or several servers. See
 **Lyn Studio doesn't open on a remote dev box or in Docker.** Studio answers only requests from the same machine.
 Use an SSH tunnel (`ssh -L 3000:127.0.0.1:3000 devbox`, then open `http://localhost:3000/_lyn/studio`). See
 [Studio](studio-lsp-testing.md#unified-lyn-studio-_lynstudio).
+
+**Which server may others reach in development?** Puma 6.4.3 or newer. Puma up to 6.4.2 and WEBrick let a visitor's
+`X_Forwarded_For` replace the `X-Forwarded-For` that a tunnel adds, and Puma 5 reports `127.0.0.1` for a connection that
+was reset. Lyn sees only what the server tells it, so with these it can take a visitor for you.
 
 ## Next steps
 
