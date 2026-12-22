@@ -212,7 +212,7 @@ module Lyn
         return with_security_headers(host_err)
       end
 
-      if loopback_only_dev? && !loopback_request?(request)
+      if @allow_loopback_dev && !access_configured? && !loopback_request?(request)
         return with_security_headers(
           Http::Response.json(
             { "ok" => false, "error" => "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" },
@@ -784,7 +784,7 @@ module Lyn
     def rbac_superuser?(request, user)
       return true if console_admin?(user) || vouched_session?(request)
       return true if user.nil? && @guard # access_error has already had its yes
-      @allow_loopback_dev && @guard.nil? && @ability.nil? && !should_require_login? && loopback_request?(request)
+      @allow_loopback_dev && !own_access_rule? && !should_require_login? && request.from_this_machine?
     end
 
     # A session signed in with LYN_ADMIN_PASSWORD, or through authenticate: with no ability: to narrow it down
@@ -845,7 +845,7 @@ module Lyn
       groups_count = Lyn::Permissions.list_user_groups.length
 
       studio_href = @studio_url.respond_to?(:call) ? @studio_url.call : @studio_url
-      mode = (@guard || @ability || @authenticate || self.class.env_credentials?) ? "guarded" : "dev-loopback"
+      mode = access_configured? ? "guarded" : "dev-loopback"
 
       Http::Response.json({
         "ok" => true,
@@ -1280,7 +1280,8 @@ module Lyn
       end
 
       payload = request.json
-      target_id = payload.is_a?(Hash) ? (payload["id"] || payload["userId"]).to_s.strip : ""
+      target_id = payload.is_a?(Hash) ? (payload["id"] || payload["userId"]) : nil
+      target_id = target_id.is_a?(String) || target_id.is_a?(Integer) ? target_id.to_s.strip : ""
       if target_id.empty?
         return Http::Response.json({ "ok" => false, "error" => "Specify an admin account id" }, status: 422)
       end
@@ -1292,7 +1293,7 @@ module Lyn
       end
 
       user = normalize_user(picked)
-      cookie = build_session_cookie(user, request)
+      cookie = build_session_cookie(user.merge(QUICK_KEY => true), request)
       Http::Response.json({ "ok" => true, "user" => user }, headers: { "set-cookie" => cookie })
     end
 
@@ -1348,11 +1349,24 @@ module Lyn
       normalize_user(row)
     end
 
+    # Signing in without a password: only for the developer, on the machine the app runs on, and only while nothing
+    # else says who may come in. A name that is merely allowed (allowed_hosts:, LYN_ADMIN_HOSTS), such as a tunnel's,
+    # isn't this machine's.
     def local_dev_quick_login_allowed?(request)
-      return false unless @allow_loopback_dev
-      return false if Lyn::Auth.production?
+      quick_login_offered? && request.from_this_machine?
+    end
 
-      loopback_request?(request) && local_host_name?(request)
+    def quick_login_offered?
+      @allow_loopback_dev && !Lyn::Auth.production? && !access_configured?
+    end
+
+    # The app chose who may come in: a guard, an ability, an authenticator, or LYN_ADMIN_PASSWORD(_HASH)
+    def access_configured?
+      own_access_rule? || self.class.env_credentials?
+    end
+
+    def own_access_rule?
+      !@guard.nil? || !@ability.nil? || !@authenticate.nil?
     end
 
     def dev_admin_accounts(request)
@@ -1367,6 +1381,8 @@ module Lyn
     ENV_ADMIN_ID = "env-admin"
     SESSION_PURPOSE = "lyn_admin_session"
     SESSION_TTL = 8 * 3600
+    # In the session token of someone who signed in without a password: it holds while that is still allowed
+    QUICK_KEY = "_quick"
 
     # A signed token made for the admin session only (an app session or reset token is not one), for 8 hours.
     # Secure on HTTPS and always in production (TLS may end at a proxy this app can't see).
@@ -1402,6 +1418,7 @@ module Lyn
     # A changed password ends the sessions made with the old one: someone who had it is signed out.
     def refresh_session_user(data)
       made_with = data.delete("_pwf").to_s
+      return nil if data.delete(QUICK_KEY) && !quick_login_offered?
       return data if @authenticate && data["id"] != ENV_ADMIN_ID
       return nil unless Lyn::Auth.secure_compare(made_with, password_fingerprint(data["id"]))
       return data if data["id"] == ENV_ADMIN_ID
@@ -1517,9 +1534,10 @@ module Lyn
       end
 
       if @allow_loopback_dev
-        unless loopback_request?(request) && local_host_name?(request)
+        unless request.from_this_machine?
           return Http::Response.json(
-            { "ok" => false, "error" => "Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured" },
+            { "ok" => false, "error" => "Lyn Admin is open without a password only to a browser on this machine, at localhost. " \
+                                        "To use it at another address, set LYN_ADMIN_PASSWORD or pass ability:, authenticate: or guard: to app.admin()" },
             status: 403
           )
         end
@@ -1557,21 +1575,9 @@ module Lyn
       false
     end
 
-    def loopback_only_dev?
-      @allow_loopback_dev && @guard.nil? && @ability.nil? && @authenticate.nil? && !self.class.env_credentials?
-    end
-
     def loopback_request?(request)
       forwarded = request.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
       request.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
-    end
-
-    # Whether Host is a name for this machine (or one the app lists). A page on a domain that resolves to 127.0.0.1
-    # (DNS rebinding) reaches this server from the developer's own browser, with its own name as Host.
-    def local_host_name?(request)
-      return true if request.header("host").to_s.strip.empty?
-      name = request.host_name
-      name == "localhost" || name.end_with?(".localhost") || valid_ip?(name) || allowed_host_names.include?(name)
     end
 
     def loopback_ip?(ip)
@@ -1601,24 +1607,29 @@ module Lyn
 
     def host_error(request)
       allowed = allowed_host_names
-      if (@guard || @ability || @authenticate || self.class.env_credentials?) && allowed.empty?
-        return nil
-      end
+      # With an access rule of its own, or a password on a server, the app may be reached by any name. While it is
+      # developed a password doesn't change what this check is for: another site's page reaching this machine
+      local = !own_access_rule? && (!self.class.env_credentials? || in_development?)
+      return nil if !local && allowed.empty?
+
       raw = request.header("host").to_s.strip
       return nil if raw.empty?
 
       name = request.host_name
       return nil if !name.empty? && allowed.include?(name)
 
-      if !name.empty? && @guard.nil? && @ability.nil? && @authenticate.nil? && !self.class.env_credentials?
-        return nil if name == "localhost" || name.end_with?(".localhost") || valid_ip?(name)
-      end
+      return nil if local && !name.empty? && (name == "localhost" || name.end_with?(".localhost") || valid_ip?(name))
 
       shown = name.empty? ? raw : name
       Http::Response.json(
         { "ok" => false, "error" => "Lyn Admin does not answer to Host '#{shown}'. Add #{HOSTS_ENV}=#{shown} or pass allowed_hosts: to app.admin()." },
         status: 403
       )
+    end
+
+    # `lynr serve` (hot reload), as against a server that merely isn't marked as production
+    def in_development?
+      @allow_loopback_dev && !Lyn::Auth.production? && @project.config.hot_reload
     end
 
     def allowed_host_names

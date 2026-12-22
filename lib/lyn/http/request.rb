@@ -129,6 +129,31 @@ module Lyn
         false
       end
 
+      # What proxies, CDNs and tunnels add to the requests they pass on
+      FORWARDING_HEADERS = /\A(?:forwarded.*|via|x-forwarded.*|x-original-.+|cf-.+|cdn-loop|client-ip|true-client-ip|
+        (?:fly|fastly)-client-ip|do-connecting-ip|
+        x-(?:real|client|cluster-client|remote|azure-client|envoy-external)-(?:ip|addr|address)|
+        x-(?:azure|appengine|vercel|envoy)-.+)\z/x
+
+      # The first header showing that a proxy or tunnel passed this request on (Forwarded, X-Forwarded-*, X-Real-IP,
+      # CF-Connecting-IP...), or nil. For checks that ask whether the visitor sits at this machine: a tunnel running
+      # here connects from 127.0.0.1 for visitors from anywhere. Its absence proves nothing: combine it with others.
+      def forwarding_header
+        @headers.keys.find { |name| FORWARDING_HEADERS.match?(name.to_s.downcase.tr("_", "-")) }
+      end
+
+      # Whether the visitor sits at this machine, as far as the request can show it: the connection comes from a
+      # loopback address, Host is a name of this machine (localhost, *.localhost, 127.0.0.1, [::1]), and nothing says
+      # that the request was passed on. A page on a domain that resolves to 127.0.0.1 (DNS rebinding) has its own name
+      # as Host, and so has a tunnel.
+      def from_this_machine?
+        return false if @env["REMOTE_ADDR"].to_s.empty? || !loopback_peer? || forwarding_header
+        name = host_name
+        name == "localhost" || name.end_with?(".localhost") || (!name.empty? && IPAddr.new(name).loopback?)
+      rescue IPAddr::Error, ArgumentError
+        false
+      end
+
       # Host header without the port ("localhost", "127.0.0.1", "::1"), lowercased.
       def host_name
         h = header("host").to_s.strip.downcase

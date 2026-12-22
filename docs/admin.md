@@ -308,7 +308,17 @@ Being signed in to your app is not enough. Who may enter depends on the options:
 
 ### Localhost Quick Admin Sign-In (Development Only)
 
-When running on localhost (`127.0.0.1` / `::1`) in development (`!Lyn::Auth.production?`), the login screen automatically displays a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `["admin", "super", "superadmin", "super_admin", "owner"]` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Non-admin accounts are excluded and refused with HTTP `403`, and the endpoint is **strictly disabled in production**. The address bar must show a local name too (`localhost`, `*.localhost`, an IP address, or one in `allowed_hosts`): a website whose domain resolves to `127.0.0.1` is refused.
+In development the login screen shows a **Localhost Dev — Quick Admin Sign-In** list of the accounts whose `role` is `admin`, `super`, `superadmin`, `super_admin` or `owner`, for one-click sign-in without a password (`POST /_lyn/admin/api/dev-login`). Other accounts are not listed and get HTTP `403`.
+
+It is only for you, on the machine the app runs on, so all of these must hold:
+
+- the app is not in production, and none of `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `ability:`, `guard:` and `authenticate:` is configured. Once you configure one, sign in with it; sessions made without a password end;
+- the connection comes from this machine, and the address bar shows a name of this machine: `localhost`, `*.localhost` or a loopback address (`127.0.0.1`, `[::1]`). A name that is only allowed (`allowed_hosts:`, `LYN_ADMIN_HOSTS`), such as a tunnel's, does not count;
+- the request carries no header of a proxy or tunnel (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `CF-Connecting-IP`...).
+
+An app without a `users` table opens the console in development without signing in, under the same conditions. To use the console over a tunnel or from another machine, set `LYN_ADMIN_PASSWORD`.
+
+Under `lynr serve` the console answers only to local names, IP addresses and the names you allow, also when `LYN_ADMIN_PASSWORD` is set: a website whose domain resolves to `127.0.0.1` is refused.
 
 ### Production Configuration (Fail-Closed)
 

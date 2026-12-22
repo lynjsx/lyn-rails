@@ -349,7 +349,8 @@ class AdminPanelTest < Minitest::Test
 
       make_project(dir, "ui/pages/index.lynr" => "def Index\n  <p>Home</p>\nend\n")
       app = Lyn::Http::App.from_config(dir, hot: true)
-      app.admin(ability: "admin", require_login: true, title: "Acme Admin")
+      # (no ability: the quick sign-in is only for an app that hasn't chosen who may come in, see admin_dev_sign_in_test)
+      app.admin(require_login: true, title: "Acme Admin")
 
       # Unauthenticated GET /_lyn/admin renders built-in login screen with Localhost Dev Quick Admin Sign-In
       login_page = app.handle(Lyn::Http::Request.build(
