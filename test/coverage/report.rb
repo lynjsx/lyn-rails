@@ -11,10 +11,10 @@ class CoverageReport
   FILE_MINIMUM = 95.0
   # The files the file minimum is for: the Studio, the Admin Console, the project's configuration and what they run on
   FILES = %w[
-    admin_panel auth cache cli config db db/migrator db/sqlite_ffi env errors http/app http/dev_server http/json_body
+    admin_panel auth cache cli compiler/ruby_emitter config db db/migrator db/sqlite_ffi env errors http/app http/dev_server http/json_body
     http/local_visitor http/request mail middleware permissions port_info project project_graph queue
     rails/controller_concern rails/railtie remote_demo remote_demo_child runtime/live_hub runtime/server_registry
-    scaffold split storage studio studio/profiler studio/sql_guard ui_registry
+    scaffold schedule split storage studio studio/profiler studio/sql_guard ui_registry
   ].map { |name| "lib/lyn/#{name}.rb" }.freeze
 
   Row = Struct.new(:file, :lines) do

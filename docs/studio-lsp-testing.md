@@ -130,6 +130,10 @@ that can't reach Studio or your cookies. For a repository other than lynjsx/ruby
 still runs as you and could read files that you can read, so look at the source before you run the demo of a repository
 you don't know, and before you install a component: then it is code of your app.
 
+An install writes one new file in the components folder (an existing one only when you say to overwrite it), after checking that it
+compiles, that it is at most 200,000 bytes, and that the app has the components it uses: an exported bundle lists
+those of other files in `requires`.
+
 Each tab reads a JSON API you can also call from a terminal (on the same machine). Its shapes and guards are the
 same in every port, and are listed in lyn-php's
 [docs/studio-api.md](https://github.com/lynjsx/lyn-php/blob/main/docs/studio-api.md). A few answers from
