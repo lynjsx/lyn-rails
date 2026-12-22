@@ -353,6 +353,50 @@ class StudioActivityTest < Minitest::Test
     assert_equal 2, log.scan("alone").length
   end
 
+  # A task that kills its process leaves its lock behind: the scheduler would skip it for a day
+  def test_the_lock_of_a_process_that_crashed
+    write("app/boot.rb", BOOT + <<~'RUBY')
+      Lyn::Schedule.hourly("crashes", without_overlapping: true) { sleep 0.3 if File.exist?(File.expand_path("../slowly", __dir__)); Process.kill(:KILL, Process.pid); sleep }
+    RUBY
+    @app = make_app({}, { "bootstrap" => "app/boot.rb" })
+    keeping!
+    id = id_of("crashes")
+    lock = "lyn:schedule:lock:crashes"
+    2.times { assert_equal "The task ended its process (signal 9)", run!(id)["error"], "and not that it is still running" }
+    assert_nil Lyn::Cache.get(lock)
+    # Also when Studio has stopped waiting
+    write("slowly", "")
+    capture_subprocess_io do
+      assert_equal "running", Lyn::Studio::TaskRuns.new(wait: 0.01).run(@app.project, id)["status"]
+      Timeout.timeout(20) { sleep 0.02 until Lyn::Cache.get(lock) }
+      Timeout.timeout(20) { sleep 0.02 while Lyn::Cache.get(lock) }
+    end
+    # Another process's lock stays
+    task = Lyn::Schedule.tasks.find { |t| t.name == "crashes" }
+    Lyn::Cache.put(lock, 1, ttl: 60)
+    Lyn::Schedule.give_back_lock(task, 2)
+    assert_equal 1, Lyn::Cache.get(lock)
+  end
+
+  # Without its cache the scheduler doesn't know whether a task still runs. The other tasks go on
+  def test_a_cache_that_is_down
+    ran = []
+    Lyn::Schedule.every_minute("alone", without_overlapping: true) { ran << "alone" }
+    Lyn::Schedule.every_minute("other") { ran << "other" }
+    Lyn::Cache.use(Class.new { %i[add get forget].each { |m| define_method(m) { |*, **| raise "can't reach redis://app:#{SECRET}@10.0.0.9" } } }.new)
+    _out, err = capture_io { assert_equal ["other"], Lyn::Schedule.run_due! }
+    assert_equal ["other"], ran
+    assert_match(/alone did not run: no lock against overlapping: RuntimeError: can't reach redis/, err)
+    result = nil
+    capture_io { result = Lyn::Schedule.run_now(Lyn::Schedule.tasks.first) }
+    assert_equal ["failed", "No lock against overlapping: can't reach redis://••••••••@10.0.0.9"], [result["status"], Store.reason(result["error"])]
+    # It goes down while the task runs: the task ran all the same
+    Lyn::Cache.use(Class.new { def add(*, **) = true
+                               def forget(*) = raise("gone") }.new)
+    _out, err = capture_io { assert_equal %w[alone other], Lyn::Schedule.run_due! }
+    assert_match(/alone: the lock against overlapping stays until it expires: RuntimeError: gone/, err)
+  end
+
   # Run now is not the minute's run: the scheduler still runs the task, and Run now after it as well
   def test_run_now_and_the_scheduler_in_the_same_minute
     with_tasks!
@@ -376,7 +420,13 @@ class StudioActivityTest < Minitest::Test
       assert_equal "ran", runs.run(@app.project, "0:plain")["status"]
     end
     assert_operator Lyn::Studio::PrivateDir.temp("task-runs"), :start_with?, @dir
-    assert_empty Dir.glob(File.join(Lyn::Studio::PrivateDir.temp("task-runs"), "*.json"))
+    # An app that starts more slowly than Studio waits: its task runs all the same
+    capture_subprocess_io do
+      assert_equal "running", Lyn::Studio::TaskRuns.new(wait: 0.001).run(@app.project, "7:plain")["status"]
+      Timeout.timeout(20) { sleep 0.05 until log.include?("the other plain") }
+    end
+    left = -> { Dir.glob(File.join(Lyn::Studio::PrivateDir.temp("task-runs"), "*.json")) }
+    Timeout.timeout(20) { sleep 0.05 until left.call.empty? }
   end
 
   # A server that says it has one thread waits less

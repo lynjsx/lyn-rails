@@ -116,9 +116,13 @@ module Lyn
       # Runs one task, due or not, with its lock against overlapping. Returns {"status" => "ran", "failed" or "skipped"
       # (the previous run is still going), "durationMs", "error"}. Lyn Studio is told, in development.
       def run_now(task, time = Time.now)
-        lock = "lyn:schedule:lock:#{task.name}"
-        if task.without_overlapping && !Lyn::Cache.add(lock, Process.pid, ttl: task.lock_minutes.to_i * 60)
-          return { "status" => "skipped", "durationMs" => nil, "error" => nil }
+        begin
+          if task.without_overlapping && !Lyn::Cache.add(lock_of(task), Process.pid, ttl: task.lock_minutes.to_i * 60)
+            return { "status" => "skipped", "durationMs" => nil, "error" => nil }
+          end
+        rescue StandardError => e # (the cache is down: whether it is still running isn't known, and the other tasks go on)
+          warn "[Lyn::Schedule] #{task.name} did not run: no lock against overlapping: #{e.class}: #{e.message}"
+          return { "status" => "failed", "durationMs" => nil, "error" => "No lock against overlapping: #{e.message}" }
         end
         begin
           store = Lyn::Studio::ActivityStore.keeping
@@ -138,8 +142,16 @@ module Lyn
           store&.run_ended(run, status, ms, error, keys)
           { "status" => status, "durationMs" => ms, "error" => error }
         ensure
-          Lyn::Cache.forget(lock) if task.without_overlapping
+          give_back_lock(task)
         end
+      end
+
+      # Gives back the lock that process `holder` has of a task (it ended without doing so), or this process its own
+      def give_back_lock(task, holder = nil)
+        return unless task.without_overlapping
+        Lyn::Cache.forget(lock_of(task)) if holder.nil? || Lyn::Cache.get(lock_of(task)) == holder
+      rescue StandardError => e
+        warn "[Lyn::Schedule] #{task.name}: the lock against overlapping stays until it expires: #{e.class}: #{e.message}"
       end
 
       def reset!
@@ -147,6 +159,8 @@ module Lyn
       end
 
       private
+
+      def lock_of(task) = "lyn:schedule:lock:#{task.name}"
 
       def zone_for(tz)
         return nil if tz.nil?

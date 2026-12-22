@@ -86,7 +86,7 @@ module Lyn
           { "status" => "skipped", "durationMs" => nil, "error" => STILL_RUNNING }
         end
 
-        # (not made again when Studio has stopped waiting and deleted it)
+        # (not made again when a server that has ended since took its folder along)
         def answer(file, result)
           File.open(file, File::WRONLY | File::TRUNC) { |f| f.write(JSON.generate(result)) }
         rescue SystemCallError
@@ -109,21 +109,37 @@ module Lyn
         # The id goes in a file and the result comes back in it: a name can have characters that a command line can't
         file = File.join(PrivateDir.temp("task-runs"), "#{SecureRandom.hex(12)}.json")
         File.open(file, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(JSON.generate({ "id" => id })) }
-        waiter = Process.detach(start(config, file))
+        waiter = waiting_for(start(config, file), self.class.find(id))
         waiter.join(alone ? @wait_alone : @wait)
         said = JSON.parse(File.read(file, encoding: "UTF-8")) rescue nil
         return result_of(said) if said.is_a?(Hash) && said["status"]
-        return { "ok" => true, "status" => "running", "durationMs" => nil, "error" => nil } if waiter.alive?
+        if waiter.alive?
+          # (it may not even have read the file yet: an app can take longer to start than a server with one thread waits)
+          left = file
+          file = nil
+          Thread.new { waiter.join and File.delete(left) rescue nil }
+          return { "ok" => true, "status" => "running", "durationMs" => nil, "error" => nil }
+        end
         ended = waiter.value
         why = ended.signaled? ? "signal #{ended.termsig}" : "exit code #{ended.exitstatus}"
         result_of(self.class.failed("The task ended its process (#{why})"))
       rescue SystemCallError => e
         result_of(self.class.failed("The task didn't run: #{Mask.message(e.message)}"))
       ensure
-        File.delete(file) if file && File.exist?(file) # (and a process that goes on finds that nobody waits for its result)
+        File.delete(file) if file && File.exist?(file)
       end
 
       private
+
+      # A thread that ends when the process does. A process that crashed still has the task's lock against overlapping, and
+      # the scheduler would skip the task until that expires
+      def waiting_for(pid, task)
+        Thread.new do
+          ended = Process.wait2(pid).last
+          Schedule.give_back_lock(task, pid) if task
+          ended
+        end
+      end
 
       # What the task prints is for the server's log. close_others: the task's process must not hold the server's sockets,
       # or a restarted server would find its port taken
