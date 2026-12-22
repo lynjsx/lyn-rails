@@ -1,7 +1,6 @@
 # frozen_string_literal: true
 
 require "json"
-require "ipaddr"
 require_relative "version"
 require_relative "env"
 require_relative "http/response"
@@ -35,16 +34,16 @@ module Lyn
     private
 
     # Studio shows the project's paths, routes and ENV, and can publish Live events: it answers only this machine.
-    # - the peer must be loopback, and no forwarded-for hop may say the request came from elsewhere (a proxy on
-    #   this machine passing on someone else's request)
+    # - the visitor must be local (Http::LocalVisitor): the connection comes from this machine, and no header says that
+    #   a tunnel or proxy on it passed on the request of somebody elsewhere
     # - Host must be a loopback name (or one in config.studio_hosts): a page on a DNS-rebinding domain reaches
     #   127.0.0.1 with its own name as Host
     # - anything but GET needs X-Lyn-Studio: 1 (a header no form or no-cors fetch can send) and a same-origin request
     def access_refusal(req)
       cfg = @project.config
-      forwarded = req.header("x-forwarded-for").to_s.split(",").map(&:strip).reject(&:empty?)
-      local = req.loopback_peer? && forwarded.all? { |ip| loopback_ip?(ip) }
-      return studio_forbidden("Lyn Studio is only available from this machine") unless local
+      unless req.local_visitor?
+        return studio_forbidden("Lyn Studio is only available from this machine#{Http::LocalVisitor.reason(req.headers)}")
+      end
 
       host = req.host_name
       allowed_hosts = LOOPBACK_HOSTS + Array(cfg.studio_hosts).map { |h| h.to_s.downcase }
@@ -61,12 +60,6 @@ module Lyn
     end
 
     public :access_refusal
-
-    def loopback_ip?(ip)
-      IPAddr.new(ip.delete_prefix("[").delete_suffix("]")).loopback?
-    rescue IPAddr::Error, ArgumentError
-      false
-    end
 
     def studio_forbidden(message)
       Http::Response.json({ "ok" => false, "error" => message }, status: 403,

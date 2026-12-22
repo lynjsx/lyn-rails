@@ -9,7 +9,7 @@ app has, and run background work. This page explains every command with real out
 
 | You installed Lyn with | Run commands as |
 | --- | --- |
-| `gem install lyn-ruby` | `lynr check` |
+| `gem install` ([for the whole machine](getting-started.md#installation)) | `lynr check` |
 | A `Gemfile` (Bundler) | `bundle exec lynr check` |
 | A clone of the lyn-ruby repository | `ruby -Ilib exe/lynr check` (from the repository folder) |
 
@@ -126,7 +126,7 @@ lynr serve --port 8080
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `--port N` | `8080` | Port to listen on. |
-| `--host ADDR` | `127.0.0.1` | Address to listen on. `127.0.0.1` accepts connections from your own computer only. Use `0.0.0.0` to let other devices on your network (a phone, a VM) reach it. |
+| `--host ADDR` | `127.0.0.1` | Address to listen on. `127.0.0.1` accepts connections from your own computer only. Use `0.0.0.0` to let other devices on your network (a phone, a VM) reach the app. [Lyn Studio](studio-lsp-testing.md#why-studio-only-answers-this-machine) and hot reload still answer only this computer. |
 | `--no-hot` | hot reload on | Turn off hot reload. This also turns off Lyn Studio and the detailed error messages. |
 | `--split=ROLE` / `--only=ROLE` | none | Run as one role of a split deployment. See [Microservices](microservices.md). |
 
@@ -148,8 +148,9 @@ refresh needed:
   `GET /_lyn/hmr` (`Accept: text/event-stream`), pushing new fingerprints within ~150 ms. When mounted inside Rack,
   Puma, or Rails in development, `GET /_lyn/hmr` answers with JSON (`{"code":"...","css":"...","version":"..."}`,
   `cache-control: no-store`) and `hmr.js` falls back to polling automatically.
-- **Dev-only & loopback-only**: `/_lyn/hmr` enforces the same loopback and `Host` checks as Lyn Studio (`403` to
-  other hosts/machines). `bootstrap.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
+- **Dev-only & loopback-only**: `/_lyn/hmr` enforces the same checks as Lyn Studio: only a visitor at this computer,
+  not one of a tunnel or proxy, and only a local `Host` (`403` otherwise).
+  `bootstrap.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
   when changing startup configuration.
 
 What changes with `--no-hot` (or in production when `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`):
@@ -438,7 +439,7 @@ lynr version
 ```
 
 ```text
-lyn-ruby 0.10.0 (Ruby 4.0.7)
+lyn-ruby 0.10.1 (Ruby 4.0.7)
 ```
 
 `lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary

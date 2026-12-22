@@ -22,7 +22,7 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | `lynr queue:work [target] [--once]` | Run background jobs: all due ones then exit (`--once`), or loop. See [queue and schedule](queue-and-schedule.md#running-the-worker) |
 | `lynr schedule:run [target]` | Run the scheduled tasks due this minute (call it from cron every minute) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.10.0 (Ruby 4.0.7)` |
+| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.10.1 (Ruby 4.0.7)` |
 
 `lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `bootstrap.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.
@@ -32,8 +32,8 @@ it requires (with `Lyn::Env.require!`) must be set for them too.
 ## Lyn Studio (`/_lyn/studio`)
 
 Automatically enabled in `lynr serve` and Rails development mode (`Rails.env.development?`). Studio answers only
-requests from this machine: a loopback client, a loopback `Host` (add others with `config.studio_hosts`), and for
-POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Studio layout across dark and light themes:
+requests from this machine: a loopback client that no tunnel or proxy connects for, a loopback `Host` (add others with
+`config.studio_hosts`), and for POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Studio layout across dark and light themes:
 
 - **Overview**: Ruby version, `lyn-ruby` version, static vs interactive component counts, pages/endpoints/RPCs, and the `.env` and runtime environment variables (the middle of secrets hidden, with **Unmask** and **Copy** for values from `.env` files).
 - **Routes & RPC Playground**: browse all `.lynr` pages and endpoints, select any Ruby server function, pass JSON arguments, and invoke live RPCs with timing & formatted output.

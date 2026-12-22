@@ -154,6 +154,15 @@ module Lyn
         end
       end
 
+      # The address that connected; nil when the connection is gone already
+      def peer_address(sock)
+        addr = sock.remote_address
+        return addr.ip_address if addr.ip?
+        "127.0.0.1" if addr.unix? # (its other end is always on this computer)
+      rescue SystemCallError, IOError, SocketError
+        nil
+      end
+
       # The lines of the request head (without their line ends) and the bytes read after it; nil when the client
       # closed the connection without sending one. The whole head has one deadline: a timeout for each read alone let
       # a client that sends a byte now and then hold its thread for ever.
@@ -244,6 +253,10 @@ module Lyn
       end
 
       def serve_client(sock)
+        # Asked before anything is read: a client that has reset its connection has no address any more, though what it
+        # sent can still be read. Such a request came from nobody knows where, and is dropped
+        peer = peer_address(sock)
+        return if peer.nil?
         sock.timeout = WRITE_TIMEOUT
         lines, rest = read_head(sock)
         return unless lines
@@ -281,7 +294,7 @@ module Lyn
           "REQUEST_METHOD" => method.upcase,
           "PATH_INFO" => path.empty? ? "/" : path,
           "QUERY_STRING" => qs.to_s,
-          "REMOTE_ADDR" => (sock.peeraddr[3] rescue "127.0.0.1"),
+          "REMOTE_ADDR" => peer,
           "rack.input" => StringIO.new(body)
         }
         headers.each do |k, v|

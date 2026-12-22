@@ -207,7 +207,7 @@ end
 | `authenticate:` | `#call(login, password, req)` | `nil` | Custom login verifier returning user Hash, `true`, or `nil`/`false` |
 | `title:` | `String` | `"Lyn Admin"` | Console brand title |
 | `built_in_login:` | `Boolean` | `true` | Serve built-in login page (`false` redirects guests via `Lyn::Auth.login_redirect`) |
-| `require_login:` | `Boolean, nil` | `nil` | Force login in dev (`true`) or allow loopback without login (`false`); `nil` auto-enables login when auth is configured |
+| `require_login:` | `Boolean, nil` | `nil` | Force login in dev (`true`) or let a visitor at this machine in without one (`false`); `nil` auto-enables login when auth is configured |
 | `auto_discover:` | `Boolean` | `true` | Enable convention discovery |
 | `include_all:` | `Boolean` | `false` | Discover all endpoints and public RPCs |
 | `allowed_hosts:` | `Array<String>` | `[]` | Host allow-list (merged with comma-separated `LYN_ADMIN_HOSTS`) |
@@ -308,7 +308,22 @@ Being signed in to your app is not enough. Who may enter depends on the options:
 
 ### Localhost Quick Admin Sign-In (Development Only)
 
-When running on localhost (`127.0.0.1` / `::1`) in development (`!Lyn::Auth.production?`), the login screen automatically displays a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `["admin", "super", "superadmin", "super_admin", "owner"]` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Non-admin accounts are excluded and refused with HTTP `403`, and the endpoint is **strictly disabled in production**. The address bar must show a local name too (`localhost`, `*.localhost`, an IP address, or one in `allowed_hosts`): a website whose domain resolves to `127.0.0.1` is refused.
+In development the login screen shows a **Localhost Dev — Quick Admin Sign-In** list of the accounts whose `role` is `admin`, `super`, `superadmin`, `super_admin` or `owner`, for one-click sign-in without a password (`POST /_lyn/admin/api/dev-login`). Other accounts are not listed and get HTTP `403`.
+
+It is only for you, on the machine the app runs on. All of these must hold:
+
+- **Nothing else says who may enter.** The app is not in production, and none of `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `ability:`, `guard:` and `authenticate:` is configured. Once one is, sign in with it.
+- **You use a name of this machine**: `localhost`, `*.localhost` or a loopback address (`127.0.0.1`, `[::1]`). A name in `allowed_hosts:` or `LYN_ADMIN_HOSTS` is not enough. At such a name (`myapp.test`) the login page tells you to open it at `localhost`.
+- **The connection comes from this machine**, and no header says that a tunnel or proxy passed it on for someone elsewhere: the [same check as Lyn Studio's](studio-lsp-testing.md#tunnels-and-proxies).
+
+A session made this way works only from this machine, and ends when you configure one of the options above.
+
+### The Console in Development
+
+- An app without a `users` table, password or other access rule opens the console without signing in, to a visitor at this machine only. An allowed name works then too.
+- Under `lynr serve` the console answers only to local names, IP addresses and the names in `allowed_hosts:` or `LYN_ADMIN_HOSTS`, also when `LYN_ADMIN_PASSWORD` is set: a website whose domain resolves to `127.0.0.1` is refused.
+- **To show the console to someone else**, use an HTTP tunnel such as ngrok or cloudflared, set `LYN_ADMIN_PASSWORD`, and put the tunnel's name in `LYN_ADMIN_HOSTS`.
+- **What passes on no address can't be told from you**: `ssh -R`, `ngrok tcp`, or a proxy such as nginx with only `proxy_pass`. Its visitors get the quick sign-in and the open console. Never put one in front of a development server that others can reach; the [Studio guide](studio-lsp-testing.md#tunnels-and-proxies) has the lines that a proxy needs.
 
 ### Production Configuration (Fail-Closed)
 

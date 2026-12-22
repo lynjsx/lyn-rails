@@ -4,6 +4,7 @@ require "json"
 require "uri"
 require "ipaddr"
 require_relative "uploaded_file"
+require_relative "local_visitor"
 require_relative "../config"
 require_relative "../errors"
 
@@ -123,10 +124,25 @@ module Lyn
         false
       end
 
+      # Whether the connection comes from a loopback address; an unknown address isn't one. That alone doesn't say who
+      # the visitor is: see local_visitor?
       def loopback_peer?
-        IPAddr.new(@env["REMOTE_ADDR"].to_s.empty? ? "127.0.0.1" : @env["REMOTE_ADDR"].to_s).loopback?
-      rescue IPAddr::Error, ArgumentError
-        false
+        LocalVisitor.loopback?(@env["REMOTE_ADDR"])
+      end
+
+      # Whether the visitor sits at this computer, as far as a request can show it: the connection comes from a
+      # loopback address, and no header says that a proxy or tunnel passed it on for somebody elsewhere. The one check
+      # for everything that only the developer may use. It starts from the address that connected, whatever
+      # config.trusted_proxies says: remote_ip may come from a header.
+      def local_visitor?
+        LocalVisitor.local?(@env["REMOTE_ADDR"], @headers)
+      end
+
+      # A local visitor who used a name of this computer (localhost, *.localhost, 127.0.0.1, [::1]). A page on a domain
+      # that resolves to 127.0.0.1 (DNS rebinding) has its own name as Host, and so has a tunnel. (All of them send
+      # one: a request without Host is a local program's.)
+      def from_this_machine?
+        local_visitor? && (header("host").nil? || LocalVisitor.local_host?(header("host")))
       end
 
       # Host header without the port ("localhost", "127.0.0.1", "::1"), lowercased.

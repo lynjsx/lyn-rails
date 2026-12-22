@@ -188,8 +188,8 @@ security configuration.
 Studio shows your routes, file paths and environment, and it can publish live events. That must never be open to
 the internet or to other websites, so Studio answers only when all of these are true:
 
-1. **The request comes from loopback**, and no `X-Forwarded-For` hop says it came from elsewhere (a proxy on
-   this machine passing on someone else's request).
+1. **The request comes from loopback**, and no header says that a tunnel or proxy on this machine passed it on for
+   someone elsewhere ([more below](#tunnels-and-proxies)).
 2. **The `Host` header is a loopback name** (`localhost`, `127.0.0.1`, `::1`) or one you listed in
    `config.studio_hosts`. This stops "DNS rebinding", where a malicious website gets its own domain name to point
    at `127.0.0.1` and then reads Studio through it.
@@ -226,6 +226,30 @@ request then reaches the server from loopback, with a loopback `Host`:
 ```bash
 ssh -L 8080:127.0.0.1:8080 you@devbox
 # then, on your laptop: http://localhost:8080/_lyn/studio
+```
+
+#### Tunnels and proxies
+
+A tunnel (ngrok, cloudflared) or a reverse proxy connects from this machine for visitors anywhere, so Lyn also reads
+what it says about them. Every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`,
+`X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` must be a loopback address, and
+`X-Forwarded-Host`, when it is sent, a local name or the same as `Host`. Otherwise Studio answers 403 and names the
+header. Your visitors still get the app itself.
+
+**What Lyn can't detect** is whatever passes on no address. Its visitors look exactly like you, so Studio opens for
+them, with the secrets of your `.env`. Never put one of these in front of a development server that others can reach:
+
+- raw TCP forwards that end on this machine: `ssh -R`, `ngrok tcp`;
+- a proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`.
+
+To share the app that way, run it with `lynr serve --prod`: there is no Studio in production.
+
+A proxy on your own machine needs these lines in nginx. Apache passes the address on by itself; add
+`ProxyPreserveHost On`, or Studio answers 403:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 ```
 
 **In Docker**, requests forwarded from the host arrive from the Docker network, not from loopback, so Studio
@@ -277,7 +301,7 @@ changes `</section>` to `</div>` by mistake:
 ```text
 -> initialize
 <- {"capabilities":{"textDocumentSync":1,"documentSymbolProvider":true,"hoverProvider":true,
-    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.10.0"}}
+    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.10.1"}}
 -> textDocument/didOpen
 <- publishDiagnostics: []                                   (no errors)
 -> textDocument/documentSymbol
@@ -531,7 +555,8 @@ second test builds the app with `hot: true`. With `hot: true`, a 500 response al
 ## Common mistakes and troubleshooting
 
 **Studio says "only available from this machine".** You're reaching it over the network, through Docker or through
-a proxy. Use an SSH tunnel; see [above](#why-studio-only-answers-this-machine).
+a proxy or tunnel (the message then names the header). Use an SSH tunnel; see
+[above](#why-studio-only-answers-this-machine).
 
 **Studio answers 404.** Hot reload is off (`lynr serve --no-hot`, production Rails, or `AppTester.from_config`).
 
