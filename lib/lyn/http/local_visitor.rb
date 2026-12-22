@@ -12,24 +12,20 @@ module Lyn
     # address in such a header has to be this computer's as well. Headers can only make a visitor less local: one who
     # connects from elsewhere and sends `X-Forwarded-For: 127.0.0.1` stays remote.
     #
-    # What says nothing can't be told from a browser here: raw TCP (`ssh -R`, `ngrok tcp`), and a proxy that adds no
-    # header, such as nginx with only `proxy_pass`.
+    # What passes on no address can't be told from a browser here: raw TCP (`ssh -R`, `ngrok tcp`), and a proxy that
+    # isn't set to send X-Forwarded-For, such as nginx with only `proxy_pass`.
     module LocalVisitor
       # Headers in which proxies name the visitor's address, in the order they are looked at (the same as lyn-php's)
       ADDRESS_HEADERS = %w[x-forwarded-for x-real-ip cf-connecting-ip true-client-ip x-client-ip x-cluster-client-ip
                            fly-client-ip].freeze
-      # Headers with the name the visitor used, which a tunnel that asks for localhost here passes on
-      HOST_HEADERS = %w[x-forwarded-host x-original-host].freeze
-      # Others that proxies, CDNs and tunnels add. Without an address beside them they say that the request was passed
-      # on, not for whom
-      OTHER_HEADERS = /\A(?:forwarded.*|via|x-forwarded-.+|x-original-.+|cf-.+|cdn-loop|client-ip|fastly-client-ip|
-        do-connecting-ip|x-(?:remote|azure-client|envoy-external)-(?:ip|addr|address)|x-(?:azure|appengine|vercel|envoy)-.+)\z/x
-      # (also X-Original-Forwarded-For, or two lines that a server has joined)
-      ENDS_WITH_ADDRESS_HEADER = /(?:#{Regexp.union('forwarded-for', *ADDRESS_HEADERS).source})\z/
+      # (also X-Original-Forwarded-For and Fastly-Client-IP, or two lines that a server has joined)
+      ENDS_WITH_ADDRESS_HEADER = /(?:forwarded-for|real-ip|connecting-ip|client-ip)\z/
+      # One name=value pair of a Forwarded header (RFC 7239) with the separators before it, or only those at its end
+      FORWARDED_PAIR = /\G[ \t;,]*(?:([\w!#$%&'*+.^`|~-]+)[ \t]*=[ \t]*("(?:[^"\\]|\\.)*"|[^\s;,"\\]+)[ \t]*(?=[;,]|\z)|\z)/
 
       module_function
 
-      # peer: the address that connected (REMOTE_ADDR), never one from a header
+      # peer: the address that connected (REMOTE_ADDR), never one from a header. Without one, nobody knows who it is
       def local?(peer, headers)
         loopback?(peer) && remote_header(headers).nil?
       end
@@ -37,18 +33,19 @@ module Lyn
       # The first header that says the request was made for someone elsewhere, as "Name: value", or nil
       def remote_header(headers)
         sent = headers.filter_map do |name, value|
-          value = value.to_s.dup.force_encoding(Encoding::UTF_8).scrub.strip
+          value = trim(value)
           [name.to_s.downcase.gsub(/[^a-z0-9]/, "-"), value] unless value.empty?
         end
         sent.sort_by!.with_index { |(name, _), i| [ADDRESS_HEADERS.index(name) || ADDRESS_HEADERS.length, i] }
-        host = sent.assoc("host")&.last
+        host = host_name(sent.assoc("host")&.last)
         found = sent.find do |name, value|
-          if name == "forwarded" then forwarded_for(value).any? { |hop| !local_hop?(hop) }
-          elsif HOST_HEADERS.include?(name) then value.split(",").any? { |other| other_host?(other, host) }
-          elsif name.match?(ENDS_WITH_ADDRESS_HEADER) then value.split(",").any? { |hop| !local_hop?(hop) }
+          case name
+          when "forwarded" then forwarded_elsewhere?(value, host)
+          # A tunnel that asks for localhost here tells the name the visitor used
+          when "x-forwarded-host" then other_host?(value.split(","), host)
+          when ENDS_WITH_ADDRESS_HEADER then remote_hop?(value.split(","))
           end
         end
-        found ||= sent.find { |name, _| name.match?(OTHER_HEADERS) && !HOST_HEADERS.include?(name) } unless address_given?(sent)
         found && "#{found[0].split('-').map(&:capitalize).join('-')}: #{found[1][0, 100]}"
       end
 
@@ -57,19 +54,19 @@ module Lyn
         header = remote_header(headers)
         return "" if header.nil?
         ". This request is from another computer, or came through a proxy or tunnel (#{header}): open it at localhost, " \
-          "on the port `lynr serve` shows. A proxy on this computer has to say who it is for (X-Forwarded-For) and keep Host"
+          "on the port `lynr serve` shows"
       end
 
       # Whether address is this computer's: 127.0.0.0/8 or ::1, also written ::ffff:127.0.0.1
       def loopback?(address)
-        address = address.to_s.strip.downcase
+        address = trim(address).downcase
         return true if address == "localhost"
         return false unless address.match?(/\A[0-9a-f:.]+\z/) # (no /8 and no %zone)
         ip = IPAddr.new(address)
         number = ip.to_i
         return number >> 24 == 127 if ip.ipv4?
         number == 1 || (number >> 32 == 0xffff && (number & 0xffffffff) >> 24 == 127)
-      rescue IPAddr::Error, ArgumentError
+      rescue IPAddr::Error
         false
       end
 
@@ -79,44 +76,70 @@ module Lyn
         name.end_with?(".localhost") || loopback?(name) # ("localhost" too)
       end
 
-      # The name in a Host header, lowercased, without its port or IPv6 brackets; "" when it names none
+      # The name in a Host header, lowercased, without its port or IPv6 brackets. "" when it is no name with maybe a
+      # port: what is left of `localhost:80@evil.test` or `[::1].evil.test` names nothing
       def host_name(host)
-        host = host.to_s.strip.downcase
-        return host[/\A\[([^\]]+)\]/, 1].to_s if host.start_with?("[")
-        host.count(":") == 1 ? host[/\A[^:]*/] : host
+        host = trim(host).downcase
+        if (parts = host.match(/\A(?:\[([^\[\]]*)\](?::\d*)?|(.*:.*:.*))\z/m))
+          address = parts[1] || parts[2] # (the second: an IPv6 address without brackets)
+          return address.match?(/\A[0-9a-f:.]+\z/) && IPAddr.new(address).ipv6? ? address : ""
+        end
+        host[/\A([\w\-\u{80}-\u{10FFFF}][\w.\-\u{80}-\u{10FFFF}]*)(?::\d*)?\z/, 1].to_s
+      rescue IPAddr::Error
+        ""
       end
 
       # The address of one hop: 192.0.2.1, 192.0.2.1:4711 or [2001:db8::1]:4711, each maybe in quotes. nil for anything
       # else ("unknown", "_hidden", two addresses): a quote the visitor left open can swallow what the proxy added
       def hop_address(hop)
-        hop = hop.to_s.strip.sub(/\A"(.*)"\z/m, '\1').strip
+        hop = unquoted(hop)
         address = hop[/\A(?:\[([^\[\]]+)\]|([^:\[\]]+))(?::\d+)?\z/] ? $1 || $2 : hop
         address if address.match?(/\A[0-9a-fA-F:.]+\z/) && IPAddr.new(address)
-      rescue IPAddr::Error, ArgumentError
+      rescue IPAddr::Error
         nil
       end
 
-      def local_hop?(hop)
-        hop.delete("\"").strip.empty? || loopback?(hop_address(hop))
+      def remote_hop?(hops)
+        hops.any? { |hop| !unquoted(hop).empty? && !loopback?(hop_address(hop)) }
       end
 
-      def other_host?(name, host)
-        name = name.delete("\"").strip
-        !name.empty? && !local_host?(name) && host_name(name) != host_name(host)
-      end
-
-      # The for= values of a Forwarded header (RFC 7239)
-      def forwarded_for(value)
-        value.scan(/(?:\A|[;,])\s*for\s*=\s*("[^"]*"|[^;,\s]*)/i).flatten
-      end
-
-      def address_given?(sent)
-        sent.any? do |name, value|
-          name == "forwarded" ? forwarded_for(value).any? : name.match?(ENDS_WITH_ADDRESS_HEADER)
+      # host: what the Host header names
+      def other_host?(names, host)
+        names.map { |name| unquoted(name) }.any? do |name|
+          !name.empty? && !local_host?(name) && (host.empty? || host_name(name) != host)
         end
       end
 
-      private_class_method :local_hop?, :other_host?, :forwarded_for, :address_given?
+      # Whether a Forwarded header names an address or host elsewhere, or isn't one. A visitor sends the first part of
+      # it and the proxy adds the rest: `for=127.0.0.1 x`, or a quote left open, could hide what the proxy added
+      def forwarded_elsewhere?(value, host)
+        hops = []
+        hosts = []
+        at = 0
+        while at < value.length
+          pair = FORWARDED_PAIR.match(value, at)
+          return true if pair.nil?
+          given = unquoted(pair[2].to_s).gsub(/\\(.)/m, '\1')
+          case pair[1].to_s.downcase
+          when "for" then hops << (given.delete("\"").strip.empty? ? "unknown" : given)
+          when "host" then hosts << given
+          end
+          at = pair.end(0)
+        end
+        remote_hop?(hops) || other_host?(hosts, host)
+      end
+
+      # Without the white space around it and one pair of quotes. A quote that has no other stays: that is no address
+      def unquoted(value)
+        trim(trim(value).sub(/\A"(.*)"\z/m, '\1'))
+      end
+
+      # As text, without spaces and tabs around it. (String#strip takes a NUL and line ends off too: those name nothing)
+      def trim(value)
+        value.to_s.dup.force_encoding(Encoding::UTF_8).scrub.gsub(/\A[ \t]+|[ \t]+\z/, "")
+      end
+
+      private_class_method :remote_hop?, :other_host?, :forwarded_elsewhere?, :unquoted, :trim
     end
   end
 end

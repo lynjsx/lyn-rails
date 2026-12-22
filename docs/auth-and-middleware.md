@@ -1042,7 +1042,7 @@ inside Rails.
 | `impersonation_resolver` | `nil` | `->(account) { user }`: the user object of the account that Lyn Studio signs in as ([below](#studios-sign-in-as-and-your-own-auth_resolver)) |
 | `csrf_verifier` | `nil` | `->(req) { true/false }`; replaces the `X-Lyn-Rpc` check on RPC; `false` gives 419 |
 | `rpc_guard` | `nil` | `->(fn_name, args, req, user) { true/false }`; runs before every server function, also when the Admin Console calls it; `false` gives 403. Read on every call |
-| `studio_hosts` | `[]` | Extra `Host` names Lyn Studio answers to (it only ever answers loopback clients) |
+| `studio_hosts` | `[]` | Extra `Host` names Lyn Studio answers to (it only ever answers visitors at this machine) |
 | `admin` | `nil` (follows `hot_reload`) | Enable or disable auto-mounting the `/_lyn/admin` console; configure production auth via `app.admin(...)` |
 | `admin_path` | `"/_lyn/admin"` | Mount prefix for the built-in Application Admin Console (see [admin.md](admin.md)) |
 | `service_secret` | `LYN_SERVICE_SECRET` | Checks `X-Lyn-Service-Sig` on RPC (see [microservices](microservices.md)) |

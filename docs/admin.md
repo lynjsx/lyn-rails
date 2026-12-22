@@ -207,7 +207,7 @@ end
 | `authenticate:` | `#call(login, password, req)` | `nil` | Custom login verifier returning user Hash, `true`, or `nil`/`false` |
 | `title:` | `String` | `"<name> Admin"` | Console brand title; `<name>` is `name` in lyn.json (without one: `"Lyn Admin"`) |
 | `built_in_login:` | `Boolean` | `true` | Serve built-in login page (`false` redirects guests via `Lyn::Auth.login_redirect`) |
-| `require_login:` | `Boolean, nil` | `nil` | Force login in dev (`true`) or allow loopback without login (`false`); `nil` auto-enables login when auth is configured |
+| `require_login:` | `Boolean, nil` | `nil` | Force login in dev (`true`) or let a visitor at this machine in without one (`false`); `nil` auto-enables login when auth is configured |
 | `auto_discover:` | `Boolean` | `true` | Enable convention discovery |
 | `include_all:` | `Boolean` | `false` | Discover all endpoints and public RPCs |
 | `allowed_hosts:` | `Array<String>` | `[]` | Host allow-list (merged with comma-separated `LYN_ADMIN_HOSTS`) |
@@ -310,19 +310,20 @@ Being signed in to your app is not enough. Who may enter depends on the options:
 
 In development the login screen shows a **Localhost Dev — Quick Admin Sign-In** list of the accounts whose `role` is `admin`, `super`, `superadmin`, `super_admin` or `owner`, for one-click sign-in without a password (`POST /_lyn/admin/api/dev-login`). Other accounts are not listed and get HTTP `403`.
 
-It is only for you, on the machine the app runs on, so all of these must hold:
+It is only for you, on the machine the app runs on. All of these must hold:
 
-- the app is not in production, and none of `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `ability:`, `guard:` and `authenticate:` is configured. Once you configure one, sign in with it; sessions made without a password end;
-- the connection comes from this machine, and the address bar shows a name of this machine: `localhost`, `*.localhost` or a loopback address (`127.0.0.1`, `[::1]`). A name that is only allowed (`allowed_hosts:`, `LYN_ADMIN_HOSTS`), such as a tunnel's, does not count. When you open the console at such a name on this machine (`myapp.test`), the login page tells you to open it at `localhost` instead;
-- no header says that a proxy or tunnel passed the request on for somebody elsewhere: the addresses in `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Fly-Client-IP` are loopback addresses, `X-Forwarded-Host` is a local name or the same as `Host`, and nothing was passed on without an address.
+- **Nothing else says who may enter.** The app is not in production, and none of `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `ability:`, `guard:` and `authenticate:` is configured. Once one is, sign in with it.
+- **You use a name of this machine**: `localhost`, `*.localhost` or a loopback address (`127.0.0.1`, `[::1]`). A name in `allowed_hosts:` or `LYN_ADMIN_HOSTS` is not enough. At such a name (`myapp.test`) the login page tells you to open it at `localhost`.
+- **The connection comes from this machine**, and no header says that a tunnel or proxy passed it on for someone elsewhere: the [same check as Lyn Studio's](studio-lsp-testing.md#tunnels-and-proxies).
 
-A session made this way works only from this machine and ends when you configure a login.
+A session made this way works only from this machine, and ends when you configure one of the options above.
 
-An app without a `users` table opens the console in development without signing in, to visitors at this machine (an allowed name works then too). To use the console over a tunnel or from another machine, set `LYN_ADMIN_PASSWORD`.
+### The Console in Development
 
-What passes on no address can't be told from a browser on this machine: a raw TCP forward (`ssh -R`, `ngrok tcp`), or a proxy that adds no header, such as nginx with only `proxy_pass`. Before you share a development server that way, set `LYN_ADMIN_PASSWORD` and turn Studio off (`lynr serve --prod`). A proxy on your own machine has to pass on the visitor's address and the name: in nginx `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and `proxy_set_header Host $host;`, in Apache `ProxyPreserveHost On`.
-
-Under `lynr serve` the console answers only to local names, IP addresses and the names you allow, also when `LYN_ADMIN_PASSWORD` is set: a website whose domain resolves to `127.0.0.1` is refused.
+- An app without a `users` table, password or other access rule opens the console without signing in, to a visitor at this machine only. An allowed name works then too.
+- Under `lynr serve` the console answers only to local names, IP addresses and the names in `allowed_hosts:` or `LYN_ADMIN_HOSTS`, also when `LYN_ADMIN_PASSWORD` is set: a website whose domain resolves to `127.0.0.1` is refused.
+- **To show the console to someone else**, use an HTTP tunnel such as ngrok or cloudflared, set `LYN_ADMIN_PASSWORD`, and put the tunnel's name in `LYN_ADMIN_HOSTS`.
+- **What passes on no address can't be told from you**: `ssh -R`, `ngrok tcp`, or a proxy such as nginx with only `proxy_pass`. Its visitors get the quick sign-in and the open console. Never put one in front of a development server that others can reach; the [Studio guide](studio-lsp-testing.md#tunnels-and-proxies) has the lines that a proxy needs.
 
 ### Production Configuration (Fail-Closed)
 

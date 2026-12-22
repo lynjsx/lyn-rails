@@ -132,13 +132,16 @@ module Lyn
         false
       end
 
+      # Whether the connection comes from a loopback address; an unknown address isn't one. That alone doesn't say who
+      # the visitor is: see local_visitor?
       def loopback_peer?
         LocalVisitor.loopback?(@env["REMOTE_ADDR"])
       end
 
       # Whether the visitor sits at this computer, as far as a request can show it: the connection comes from a
       # loopback address, and no header says that a proxy or tunnel passed it on for somebody elsewhere. The one check
-      # for everything that only the developer may use.
+      # for everything that only the developer may use. It starts from the address that connected, whatever
+      # config.trusted_proxies says: remote_ip may come from a header.
       def local_visitor?
         LocalVisitor.local?(@env["REMOTE_ADDR"], @headers)
       end

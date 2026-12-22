@@ -187,8 +187,8 @@ security configuration.
 Studio shows your routes, file paths and environment, and it can publish live events. That must never be open to
 the internet or to other websites, so Studio answers only when all of these are true:
 
-1. **The request comes from loopback**, and no `X-Forwarded-For` hop says it came from elsewhere (a proxy on
-   this machine passing on someone else's request).
+1. **The request comes from loopback**, and no header says that a tunnel or proxy on this machine passed it on for
+   someone elsewhere ([more below](#tunnels-and-proxies)).
 2. **The `Host` header is a loopback name** (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) or one you listed in
    `LYN_STUDIO_HOSTS` (in `.env`, comma-separated) or `config.studio_hosts`. This stops "DNS rebinding", where a
    malicious website gets its own domain name to point at `127.0.0.1` and then reads Studio through it.
@@ -228,17 +228,30 @@ ssh -L 8080:127.0.0.1:8080 you@devbox
 # then, on your laptop: http://localhost:8080/_lyn/studio
 ```
 
-**Tunnels and proxies.** A tunnel (ngrok, cloudflared) connects from this machine for visitors anywhere, so Studio also
-reads what it says about them: every address in `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`,
-`True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Fly-Client-IP` must be a loopback address, and
-`X-Forwarded-Host` a local name or the same as `Host`. The refusal names the header. A request passed on without any
-address is refused too.
+#### Tunnels and proxies
 
-What says nothing can't be told from your own browser: a raw TCP forward (`ssh -R`, `ngrok tcp`), or a proxy that adds
-no header, such as nginx with only `proxy_pass`. Whoever reaches the server that way has Studio, which runs SQL and
-writes files: share the app with `lynr serve --prod` instead. A proxy on your own machine works when it passes on the
-address and the name: in nginx `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;` and
-`proxy_set_header Host $host;`, in Apache `ProxyPreserveHost On`.
+A tunnel (ngrok, cloudflared) or a reverse proxy connects from this machine for visitors anywhere, so Lyn also reads
+what it says about them. Every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`,
+`X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, any other header whose name ends like one of these
+(`X-Original-Forwarded-For`) and `Forwarded` must be a loopback address, and `X-Forwarded-Host` and the `host=` of
+`Forwarded`, when they are sent, a local name or the same as `Host`. A `Forwarded` that can't be read from end to end
+counts as from elsewhere. Otherwise Studio answers 403 and names the header. Your visitors still get the app itself.
+
+**What Lyn can't detect** is whatever passes on no address. Its visitors look exactly like you, so Studio opens for
+them, with the secrets of your `.env`. Never put one of these in front of a development server that others can reach:
+
+- raw TCP forwards that end on this machine: `ssh -R`, `ngrok tcp`;
+- a proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`.
+
+To share the app that way, run it with `lynr serve --prod`: there is no Studio in production.
+
+A proxy on your own machine needs these lines in nginx. Apache passes the address on by itself; add
+`ProxyPreserveHost On`, or Studio answers 403:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
 
 **In Docker**, requests forwarded from the host arrive from the Docker network, not from loopback, so Studio
 refuses them. Open it from inside the container, or run the container with host networking on Linux.
@@ -249,7 +262,10 @@ refuses them. Open it from inside the container, or run the container with host 
 `lynr lsp` is a zero-dependency language server that talks LSP 3.17 over standard input and output. Your editor
 starts it and keeps it running. It gives you:
 
-- **Diagnostics while you type**: the same Prism and JSX checks as `lynr check`, on open and on every change.
+- **Diagnostics while you type**: the same checks as `lynr check`, on open and on every change, and what Ruby
+  itself says about the module the file compiles to: its syntax errors and the warnings of `ruby -wc` (`assigned but
+  unused variable`, `mismatched indentations`), at the `.lynr` line. Warnings about code Lyn writes itself (a
+  variable that only the markup or the browser reads) aren't shown.
 - **Document outline** (`documentSymbol`): each component, marked "interactive" or "static, 0 JS", and each
   function, marked as an endpoint (`Endpoint POST /api/orders`), a server function (RPC), a helper compiled to
   JavaScript, or a server helper.
@@ -286,7 +302,7 @@ changes `</section>` to `</div>` by mistake:
 ```text
 -> initialize
 <- {"capabilities":{"textDocumentSync":1,"documentSymbolProvider":true,"hoverProvider":true,
-    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.10.0"}}
+    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.11.1"}}
 -> textDocument/didOpen
 <- publishDiagnostics: []                                   (no errors)
 -> textDocument/documentSymbol

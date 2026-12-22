@@ -24,5 +24,9 @@ Lyn is pre-1.0. Security fixes go into the latest release only.
 ## Scope
 
 In scope: the `lyn-ruby` gem (the Rack app, Rails integration, compiler, Studio, Admin console, batteries) and
-the browser runtime in `runtime/`. Lyn Studio and the hot-reload endpoint are development tools that answer only
-loopback clients; reports about them are welcome, but running them exposed on a network is a misconfiguration.
+the browser runtime in `runtime/`.
+
+Lyn Studio, the hot-reload endpoint and the Admin console without a password are development tools that answer only the
+developer at the same computer. A way in for anyone else is a vulnerability, also with `--host 0.0.0.0` or through a
+tunnel or proxy that says who it connects for. What passes on no address can't be told from the developer (`ssh -R`,
+`ngrok tcp`, nginx with only `proxy_pass`): see [the Studio guide](docs/studio-lsp-testing.md#tunnels-and-proxies).

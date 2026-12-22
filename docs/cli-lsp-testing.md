@@ -22,7 +22,7 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | `lynr queue:work [target] [--once]` | Run background jobs: all due ones then exit (`--once`), or loop. See [queue and schedule](queue-and-schedule.md#running-the-worker) |
 | `lynr schedule:run [target]` | Run the scheduled tasks due this minute (call it from cron every minute) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.10.0 (Ruby 4.0.7)` |
+| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.11.1 (Ruby 4.0.7)` |
 
 `lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `app/boot.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.
@@ -32,8 +32,8 @@ it requires (with `Lyn::Env.require!`) must be set for them too.
 ## Lyn Studio (`/_lyn/studio`)
 
 Automatically enabled in `lynr serve` and Rails development mode (`Rails.env.development?`). Studio answers only
-requests from this machine: a loopback client, a loopback `Host` (add others with `config.studio_hosts`), and for
-POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Studio layout across dark and light themes:
+requests from this machine: a loopback client that no tunnel or proxy connects for, a loopback `Host` (add others with
+`config.studio_hosts`), and for POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Studio layout across dark and light themes:
 
 - **Overview**: Ruby version, `lyn-ruby` version, static vs interactive component counts, pages/endpoints/RPCs, and the `.env` and runtime environment variables (the middle of secrets hidden, with **Unmask** and **Copy** for values from `.env` files).
 - **Routes & RPC Playground**: browse all `.lynr` pages and endpoints, select any Ruby server function, pass JSON arguments, and invoke live RPCs with timing & formatted output.
@@ -154,7 +154,10 @@ see what Lyn generated.
 
 `lynr lsp` implements LSP 3.17 over stdio. Any editor that can start a language server for a file type can use it
 (Neovim, Helix, Zed, VS Code with a generic LSP client extension, RubyMine with LSP support):
-- Live `.lynr` syntax & JSX diagnostics on open/change
+- Live `.lynr` syntax & JSX diagnostics on open/change, for the text in the editor
+- What Ruby itself says about the module the file compiles to, at the `.lynr` line: syntax errors (an `Invalid break`
+  too) and the warnings `ruby -wc` prints, such as `assigned but unused variable - clean` (a misspelled local shows up
+  this way: Ruby can't know that a bare name is undefined, as it may be a method)
 - Document symbols (`textDocument/documentSymbol`) distinguishing static (0 JS) components, interactive components, server RPCs, helpers, and endpoints
 - Completions & hover docs for `state`, `context`, `live`, `call`, `Page.*` (`title`, `head`, `path`, `redirect`), `navigate`, `z_index*`, `validate`, `route`, `auth`
 

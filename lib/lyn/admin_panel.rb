@@ -214,7 +214,7 @@ module Lyn
         return with_security_headers(Http::Response.json({ "ok" => false, "error" => "The #{name} header isn't readable text" }, status: 403))
       end
 
-      # Always enforce Host allow-list (and loopback peer in unauthenticated dev mode)
+      # Always enforce Host allow-list (and, in unauthenticated dev mode, a visitor at this machine)
       if (host_err = host_error(request))
         return with_security_headers(host_err)
       end
@@ -1286,7 +1286,7 @@ module Lyn
         return Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST" })
       end
       unless local_dev_quick_login_allowed?(request)
-        return Http::Response.json({ "ok" => false, "error" => "Quick admin picker is only available on localhost in development" }, status: 403)
+        return Http::Response.json({ "ok" => false, "error" => "Quick admin picker is only available on localhost in development, while no password, ability, guard or authenticator is configured" }, status: 403)
       end
 
       body = Http::JsonBody.of(request)
@@ -1431,7 +1431,7 @@ module Lyn
 
     # A changed password ends the sessions made with the old one: someone who had it is signed out.
     # One without a password ends when a password is needed, and doesn't count when its cookie comes from elsewhere.
-    # Tokens that don't say how they were made are from before 0.10, which gave them to a tunnel's visitors too.
+    # Tokens that don't say how they were made are from before 0.11.1, which gave them to a tunnel's visitors too.
     def refresh_session_user(data, here:)
       made_with = data.delete("_pwf").to_s
       quick = data.delete(QUICK_KEY)
@@ -1551,8 +1551,7 @@ module Lyn
       end
 
       if @allow_loopback_dev
-        return not_local(request) unless request.local_visitor?
-        return nil
+        return request.local_visitor? && local_host_name?(request) ? nil : not_local(request)
       end
 
       Http::Response.json({ "ok" => false, "error" => "Forbidden" }, status: 403)
@@ -1594,6 +1593,14 @@ module Lyn
                                     "or pass ability:, authenticate: or guard: to app.admin()" },
         status: 403
       )
+    end
+
+    # Whether Host is a name for this machine (or one the app lists). A page on a domain that resolves to 127.0.0.1
+    # (DNS rebinding) reaches this server from the developer's own browser, with its own name as Host.
+    def local_host_name?(request)
+      return true if request.header("host").to_s.strip.empty?
+      name = request.host_name
+      name == "localhost" || name.end_with?(".localhost") || valid_ip?(name) || allowed_host_names.include?(name)
     end
 
     def expects_json?(request)

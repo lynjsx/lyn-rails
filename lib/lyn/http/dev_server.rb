@@ -170,8 +170,9 @@ module Lyn
 
       # The address that connected; nil when the connection is gone already
       def peer_address(sock)
-        return "127.0.0.1" if sock.is_a?(UNIXSocket) # (its other end is always on this computer)
-        sock.peeraddr(false)[3]
+        addr = sock.remote_address
+        return addr.ip_address if addr.ip?
+        "127.0.0.1" if addr.unix? # (its other end is always on this computer)
       rescue SystemCallError, IOError, SocketError
         nil
       end
