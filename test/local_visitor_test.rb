@@ -32,6 +32,7 @@ class LocalVisitorTest < Minitest::Test
     "an address it hides" => { "host" => "localhost", "x-forwarded-for" => "unknown" },
     "more than an address in Forwarded" => { "host" => "localhost", "forwarded" => "for=127.0.0.1 for=203.0.113.9;proto=https" },
     "an address after the quotes" => { "host" => "localhost", "forwarded" => 'for="127.0.0.1"203.0.113.9' },
+    "a separator in quotes" => { "host" => "localhost", "forwarded" => 'for=","' },
     "an address after empty quotes" => { "host" => "localhost", "forwarded" => 'proto=http;for="" 203.0.113.9' },
     "Forwarded that says For" => { "host" => "localhost", "forwarded" => "For=203.0.113.9;Proto=https" },
     "Forwarded that hides it" => { "host" => "localhost", "forwarded" => "for=_hidden" },
