@@ -53,6 +53,10 @@ module Lyn
         @mutex = Monitor.new
       end
 
+      # For Lyn Studio: memory and a folder are always there
+      def connected? = true
+      def initialized? = true
+
       # lease_seconds: how long a worker holds a job before another may take it (a worker that died). Progress
       # reports and JobContext#extend_lease renew it.
       def define(name, max_attempts: 3, lease_seconds: DEFAULT_LEASE_SECONDS, &handler)
@@ -458,7 +462,16 @@ module Lyn
       def initialize(connection: :default)
         super()
         @connection = connection
-        @ensured = false
+        @ensured = nil # the connection whose table is there
+      end
+
+      # Whether the store can be asked, and whether anything was ever put in it (reading makes no table)
+      def connected?
+        Lyn::Db.connected?(@connection)
+      end
+
+      def initialized?
+        connected? && conn.table_exists?(TABLE)
       end
 
       private
@@ -468,7 +481,8 @@ module Lyn
       end
 
       def ensure_table!
-        return if @ensured
+        conn = self.conn
+        return if conn.equal?(@ensured)
         conn.execute(<<~SQL)
           CREATE TABLE IF NOT EXISTS #{TABLE} (
             id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,
@@ -477,7 +491,7 @@ module Lyn
           )
         SQL
         conn.execute("CREATE INDEX IF NOT EXISTS #{TABLE}_due ON #{TABLE} (status, priority, available_at)")
-        @ensured = true
+        @ensured = conn
       end
 
       def columns_of(rec)

@@ -8,10 +8,11 @@ class StudioRequestsTest < Minitest::Test
   include ParityApp
 
   MUTATIONS = %w[impersonation/start impersonation/stop env/reveal db/query migrations/run migrations/rollback queue/work queue/retry
-                 queue/forget cache/forget cache/flush profiler/clear ui/remote/install ui/add ui/crud ui/export ui/install live/notify].freeze
+                 queue/forget cache/forget cache/flush profiler/clear ui/remote/install ui/add ui/crud ui/export ui/install live/send
+                 schedules/run mail/clear].freeze
   READS = %w[overview routes graph services middlewares impersonation db/tables db/rows migrations queue cache profiler ui/catalog
-             diagnostics live].freeze
-  CALLS = %w[ui/remote ui/remote/preview].freeze
+             diagnostics db/connections schedules].freeze
+  CALLS = %w[ui/remote ui/remote/preview live mail mail/message].freeze
 
   def raw(app, method, action, headers = {}, body = "{}", **opts)
     app.handle(request(method, "/_lyn/studio/api/#{action}", headers: headers, body: method == "POST" ? body : "", **opts))
@@ -81,7 +82,7 @@ class StudioRequestsTest < Minitest::Test
       ["{", "[1]", '"text"', "7", "null", '{"a":1', "\xFF\xFE", "{\"id\":\"\xFF\"}", '{"id":1e999}', "[" * 200 + "]" * 200].each do |body|
         status, data = studio(app, action, body)
         # (the ones without fields don't read the body)
-        next if status == 200 && %w[impersonation/stop migrations/run migrations/rollback cache/flush profiler/clear].include?(action)
+        next if status == 200 && %w[impersonation/stop cache/flush profiler/clear mail/clear].include?(action)
         assert_equal 400, status, "#{action} #{body[0, 20].inspect}: #{data}"
         assert_kind_of String, data["error"]
       end
@@ -97,7 +98,8 @@ class StudioRequestsTest < Minitest::Test
     fields = { "impersonation/start" => %w[id email], "env/reveal" => %w[key], "db/query" => %w[sql allowWrite], "queue/work" => %w[maxJobs queue],
                "queue/retry" => %w[id all], "queue/forget" => %w[id all], "cache/forget" => %w[key], "ui/remote/install" => %w[file repo branch commit force],
                "ui/add" => %w[name force], "ui/crud" => %w[model fields virtual auth force], "ui/export" => %w[file name version author description],
-               "ui/install" => %w[bundle force], "live/notify" => %w[channel] }
+               "ui/install" => %w[bundle force], "live/send" => %w[channel payload], "schedules/run" => %w[id], "migrations/run" => %w[connection],
+               "migrations/rollback" => %w[connection] }
     valid = { "db/query" => { "sql" => "SELECT 1" }, "ui/remote/install" => { "file" => "a.lynr" }, "ui/add" => { "name" => "DataTable" },
               "ui/crud" => { "model" => "Task" }, "ui/export" => { "file" => "ui/pages/index.lynr" }, "ui/install" => { "bundle" => "{}" } }
     fields.each do |action, names|

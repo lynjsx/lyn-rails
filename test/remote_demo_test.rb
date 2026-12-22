@@ -35,8 +35,37 @@ class RemoteDemoTest < Minitest::Test
     "def Demo\n  seen = (#{code})\n  <pre>{seen.to_s}</pre>\nend\n"
   end
 
-  def processes_with(marker)
-    `ps -A -o command=`.lines.grep(/#{marker}/).reject { |l| l.include?("ps -A") }
+  # What a demo gets when it tries each of these: {name => its value or the error's class}
+  def tries(codes)
+    list = codes.map { |name, code| "#{name.to_s.dump} => tried { #{code} }" }.join(", ")
+    html = page("def tried\n  yield.inspect[0, 200]\nrescue Exception => e\n  \"\#{e.class}: \#{e.message}\"[0, 200]\nend\n" \
+                "#{shows("require 'json'; JSON.generate({ #{list} })")}")
+    JSON.parse(CGI.unescapeHTML(html[%r{<pre>(.*?)</pre>}m, 1]))
+  end
+
+  # The ids of the processes that the block's demos ran in
+  def pids_of_demos
+    pids = []
+    spawn = Process.method(:spawn)
+    silently { Process.define_singleton_method(:spawn) { |*args, **opts| spawn.call(*args, **opts).tap { |pid| pids << pid } } }
+    yield
+    pids
+  ensure
+    silently { Process.define_singleton_method(:spawn, spawn) }
+  end
+
+  def silently
+    old, $VERBOSE = $VERBOSE, nil
+    yield
+  ensure
+    $VERBOSE = old
+  end
+
+  def alive?(pid)
+    Process.kill(0, pid)
+    true
+  rescue Errno::ESRCH
+    false
   end
 
   def test_the_page_and_its_headers
@@ -72,7 +101,7 @@ class RemoteDemoTest < Minitest::Test
     names = html.scan(/&quot;(\w+)&quot; ?=&gt;/).flatten
     assert_includes names, "HOME"
     # (macOS adds __CF_USER_TEXT_ENCODING by itself)
-    assert_empty names - Lyn::RemoteDemo::ENV_KEYS - %w[HOME TMPDIR __CF_USER_TEXT_ENCODING], "only the allowed names"
+    assert_empty names - Lyn::RemoteDemo::ENV_KEYS - %w[HOME TMPDIR TZ __CF_USER_TEXT_ENCODING], "only the allowed names"
     refute_includes html, Dir.pwd
     folder = html[%r{[^&;\s]*/lyn-demo-[^&;\s]*}]
     refute_nil folder, "it runs in a folder of its own"
@@ -88,43 +117,132 @@ class RemoteDemoTest < Minitest::Test
     assert_equal before, [$stdout, Lyn::RemoteDemo::TIME_LIMIT]
   end
 
-  def test_a_demo_that_never_ends_is_stopped_with_everything_it_started
-    marker = "lyn_demo_leftover_#{Process.pid}_#{rand(1_000_000)}"
-    source = shows("Process.spawn('#{RbConfig.ruby}', '-e', 'sleep 60', '#{marker}'); sleep")
+  def test_a_demo_that_never_ends_is_stopped
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    e = assert_raises(Lyn::RemoteDemo::Error) { page(source, time_limit: 2) }
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 10
-    assert_match(/longer than 2 seconds/, e.message)
-    assert_empty processes_with(marker)
+    pids = pids_of_demos do
+      ["sleep", "nil while true", "trap(:TERM) { }; Thread.new { loop { } }; sleep"].each do |code|
+        e = assert_raises(Lyn::RemoteDemo::Error, code) { page(shows(code), time_limit: 1.5) }
+        assert_match(/longer than 1.5 seconds|stopped before it was rendered/, e.message)
+      end
+    end
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 15
+    assert_equal 3, pids.length
+    pids.each { |pid| refute alive?(pid) }
   end
 
-  # It finished, but left a process holding its output open: the answer doesn't wait for that one
-  def test_a_process_left_behind_neither_delays_the_page_nor_survives
-    marker = "lyn_demo_background_#{Process.pid}_#{rand(1_000_000)}"
-    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    html = page(shows("Process.spawn('#{RbConfig.ruby}', '-e', 'sleep 60', '#{marker}').positive?"))
-    assert_includes html, "<pre>true</pre>"
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 15
-    assert_empty processes_with(marker)
-  end
-
-  # One in a session of its own isn't in the group that is stopped. The answer doesn't wait for it either, nor does the
-  # time limit when the demo itself never answers
-  def test_a_process_that_leaves_the_group_does_not_hold_studio
-    escaped = File.join(@dir, "escaped")
-    leave = "fork { Process.setsid; File.write('#{escaped}', Process.pid.to_s); sleep 60 }; sleep 0.05 until File.size?('#{escaped}')"
-    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    assert_includes page(shows("#{leave}; 'shown'")), "<pre>shown</pre>"
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 15
-    Process.kill(:KILL, File.read(escaped).to_i)
-    File.delete(escaped)
-    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    assert_match(/longer than 3 seconds/, assert_raises(Lyn::RemoteDemo::Error) { page(shows("#{leave}; sleep"), time_limit: 3) }.message)
-    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 10
-    Process.kill(:KILL, File.read(escaped).to_i)
-    File.delete(escaped)
+  # Whoever can push to the repository could otherwise read the developer's files, or call Studio's own API
+  def test_no_way_out_of_the_demos_process
+    secret = write("private.txt", "the developer's own")
+    server = TCPServer.new("127.0.0.1", 0)
+    socket = File.join(Dir.tmpdir, "lyn-t-#{Process.pid}.sock")
+    unix = UNIXServer.new(socket)
+    out = File.join(@dir, "made")
+    got = tries(
+      read: "File.read(#{secret.dump})", io_read: "IO.read(#{secret.dump})", list: "Dir.children(#{@dir.dump})", list_home: "Dir.children(#{Dir.home.dump})",
+      passwd: "File.read('/etc/passwd')", load: "load(#{secret.dump})", open_pipe: "open('|ls')",
+      write: "File.write(#{out.dump}, 'x')", write_here: "File.write('here', 'x')", write_temp: "File.write(File.join(ENV['TMPDIR'], 'x'), 'x')",
+      append: "File.open(#{secret.dump}, 'a') { |f| f.write('x') }", delete: "File.delete(#{secret.dump})", rename: "File.rename(#{secret.dump}, #{out.dump})",
+      mkdir: "Dir.mkdir(#{out.dump})", link: "File.symlink(#{secret.dump}, 'link')", fifo: "File.mkfifo('fifo')", chmod: "File.chmod(0o777, #{secret.dump})",
+      truncate: "File.truncate(#{secret.dump}, 0)",
+      tcp: "require 'socket'; TCPSocket.new('127.0.0.1', #{server.addr[1]})", raw: "Socket.tcp('127.0.0.1', #{server.addr[1]}, connect_timeout: 2)",
+      unix: "UNIXSocket.new(#{socket.dump})", udp: "UDPSocket.new.send('x', 0, '127.0.0.1', #{server.addr[1]})", serve: "TCPServer.new('127.0.0.1', 0)",
+      http: "Net::HTTP.get(URI('http://127.0.0.1:#{server.addr[1]}/'))", name: "Addrinfo.getaddrinfo('localhost.example', 80)",
+      system: "system('/bin/echo', 'x') || raise('no')", tick: "`/bin/echo x`", spawn: "Process.spawn(RbConfig.ruby, '-e', '1')", fork: "fork { sleep 5 }",
+      exec: "exec('/bin/echo', 'x')", kill: "Process.kill(0, Process.ppid)", kill_group: "Process.kill(0, #{Process.pid})"
+    )
+    allowed = got.reject { |_, said| said.match?(/\A(?:Errno::\w+|IOError|LoadError|SocketError|Socket::ResolutionError|NotImplementedError|RuntimeError: no|NoMethodError)/) }
+    assert_empty allowed
+    assert_equal "the developer's own", File.read(secret)
+    refute File.exist?(out)
+    assert_nil server.accept_nonblock(exception: false).then { |c| c == :wait_readable ? nil : c }, "nobody connected"
+    assert_equal :wait_readable, unix.accept_nonblock(exception: false)
+    got.values.each { |said| refute_includes said, "the developer" }
   ensure
-    Process.kill(:KILL, File.read(escaped).to_i) if File.size?(escaped)
+    [server, unix].each { |s| s&.close }
+    File.delete(socket) if socket && File.exist?(socket)
+  end
+
+  # Native code isn't held by what Ruby allows, but by the operating system all the same
+  def test_native_code_is_kept_in_too
+    made = File.join(@dir, "native")
+    said = tries(call: "require 'fiddle'; f = Fiddle::Function.new(Fiddle::Handle::DEFAULT['creat'], [Fiddle::TYPE_VOIDP, Fiddle::TYPE_INT], Fiddle::TYPE_INT); f.call(#{made.dump}, 0644)")["call"]
+    assert_match(/\A(?:-1|LoadError|Errno|Fiddle)/, said)
+    refute File.exist?(made)
+  end
+
+  # What a page may well use still works
+  def test_what_rendering_needs_is_there
+    got = tries(json: "JSON.generate({ 'a' => [1, 2.5] })", time: "Time.at(0).utc.year", local: "Time.at(1_800_000_000).strftime('%z')", date: "Date.new(2026, 1, 2).to_s",
+                random: "SecureRandom.hex(4).length", hash: "Digest::SHA256.hexdigest('x')[0, 6]", utf16: "'é'.encode('UTF-16LE').bytesize",
+                thread: "Thread.new { 1 }.value", queue: "q = Queue.new; Thread.new { sleep 0.05; q << 7 }; q.pop", timeout: "require 'timeout'; Timeout.timeout(2) { sleep 0.05; 3 }",
+                gc: "GC.start", big: "('x' * 50_000_000).length", normal: "'é'.unicode_normalize(:nfd).length", pid: "Process.pid.positive?", tty: "$stdout.tty?")
+    assert_equal({ "json" => "\"{\\\"a\\\":[1,2.5]}\"", "time" => "1970", "local" => Time.at(1_800_000_000).strftime("%z").inspect, "date" => "\"2026-01-02\"", "random" => "8",
+                   "hash" => "\"2d7116\"", "utf16" => "2", "thread" => "1", "queue" => "7", "timeout" => "3", "gc" => "nil", "big" => "50000000", "normal" => "2",
+                   "pid" => "true", "tty" => "false" }, got)
+  end
+
+  def test_a_demo_that_takes_too_much_memory
+    e = assert_raises(Lyn::RemoteDemo::Error) { page(shows("a = []; 40.times { a << ('x' * 50_000_000) + 'y'; sleep 0.05 }; a.length")) }
+    assert_match(/more than 1024 MB|failed to allocate memory|stopped before/, e.message)
+  end
+
+  # Its log is no file that it could put a link or an endless pipe in place of
+  def test_much_said_on_the_standard_error_is_a_limit_too
+    e = assert_raises(Lyn::RemoteDemo::Error) { page(shows("loop { warn 'x' * 10_000 }"), max_output: 100 * 1024) }
+    assert_match(/larger than 100 KB/, e.message)
+  end
+
+  def test_systems_that_cannot_keep_a_demo_in_do_not_run_it
+    assert_equal :sandbox, Lyn::RemoteDemo.kept_in_by("arm64-darwin25", RbConfig.ruby)
+    assert_nil Lyn::RemoteDemo.kept_in_by("arm64-darwin25", File.join(@dir, "none"))
+    assert_equal :filter, Lyn::RemoteDemo.kept_in_by("x86_64-linux")
+    assert_nil Lyn::RemoteDemo.kept_in_by("x64-mingw-ucrt")
+    asked = Lyn::RemoteDemo.method(:kept_in_by)
+    silently { Lyn::RemoteDemo.define_singleton_method(:kept_in_by) { nil } }
+    pids = pids_of_demos { assert_match(/Demos aren't run on this system/, assert_raises(Lyn::RemoteDemo::Error) { page(DEMO) }.message) }
+    assert_empty pids
+  ensure
+    silently { Lyn::RemoteDemo.define_singleton_method(:kept_in_by, asked) } if asked
+  end
+
+  # Linux's filter as data (on Linux the tests above show what it does)
+  def test_the_filter_lists_what_may_go_on
+    filter = Lyn::RemoteDemoFilter
+    names = filter::ALLOWED.keys
+    assert_empty names & %i[open openat creat socket connect execve fork vfork kill unlink rename ptrace process_vm_readv mkdir io_uring_setup]
+    %w[x86_64 aarch64].each_with_index do |machine, which|
+      ops = filter.program(machine, 4711)
+      run = lambda do |nr, *args, arch: filter::MACHINES[machine][1]|
+        words = [nr, arch, 0, 0, *args.flat_map { |a| [a & 0xFFFFFFFF, a >> 32] }]
+        at = 0
+        a = 0
+        loop do
+          code, jt, jf, k = ops[at]
+          at += 1
+          case code
+          when filter::LOAD then a = words[k / 4].to_i
+          when filter::EQUAL then at += a == k ? jt : jf
+          when filter::AT_LEAST then at += a >= k ? jt : jf
+          when filter::ANY_BIT then at += (a & k).zero? ? jf : jt
+          when filter::RETURN then break k
+          end
+        end
+      end
+      allow = filter::ALLOW
+      refused = filter::FAIL | filter::EPERM
+      filter::ALLOWED.each_value { |numbers| assert_equal allow, run.call(numbers[which]) if numbers[which] }
+      # open, openat, socket, connect, execve, kill, unlinkat
+      [[2, nil], [257, 56], [41, 198], [42, 203], [59, 221], [62, 129], [263, 35]].each { |n| assert_equal refused, run.call(n[which]) if n[which] }
+      assert_equal [allow, refused], [run.call(filter::CLONE[which], 0x10000), run.call(filter::CLONE[which], 0x11)], "threads, not processes"
+      assert_equal [allow, refused], [run.call(filter::TGKILL[which], 4711), run.call(filter::TGKILL[which], 1)]
+      assert_equal [allow, refused], [run.call(filter::PRLIMIT[which], 0), run.call(filter::PRLIMIT[which], 4711)]
+      assert_equal [allow, refused], [run.call(filter::IOCTL[which], 1, 0x5401), run.call(filter::IOCTL[which], 1, 0x5412)]
+      assert_equal filter::FAIL | filter::ENOSYS, run.call(filter::CLONE3[which])
+      assert_equal filter::KILL, run.call(0, arch: 0x40000003), "another processor's numbers"
+      assert_equal refused, run.call(0x40000000) if machine == "x86_64"
+    end
+    assert_raises(NotImplementedError) { filter.apply!("riscv64") }
+    refute filter.refused?
   end
 
   def test_too_much_output_is_refused
@@ -162,11 +280,9 @@ class RemoteDemoTest < Minitest::Test
   end
 
   def test_one_run_at_a_time_of_the_same_demo
-    log = File.join(@dir, "runs.log")
-    source = shows("File.write('#{log}', \"in\\n\", mode: 'a'); sleep 0.4; File.write('#{log}', \"out\\n\", mode: 'a'); 'ok'")
-    pages = 3.times.map { Thread.new { page(source, key: "same") } }.map(&:value)
-    assert_equal 3, pages.count { |html| html.include?("<pre>ok</pre>") }
-    assert_equal %w[in out] * 3, File.readlines(log, chomp: true), "one after the other"
+    source = shows("t = Time.now.to_f; sleep 0.4; [t, Time.now.to_f].join(' ')")
+    runs = 3.times.map { Thread.new { page(source, key: "same") } }.map { |t| t.value[%r{<pre>(.*?)</pre>}, 1].split.map(&:to_f) }.sort
+    runs.each_cons(2) { |a, b| assert_operator a[1], :<=, b[0], "one after the other" }
     assert_empty Lyn::RemoteDemo.instance_variable_get(:@locks), "and nothing is remembered about them"
   end
 

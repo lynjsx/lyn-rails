@@ -76,6 +76,7 @@ module Lyn
       Schedule.reset!
       Storage.reset!
       Mail.reset!
+      Studio::ActivityStore.keep_in(nil)
       Auth.reset!
       Permissions.reset!
       Admin.reset!

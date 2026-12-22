@@ -309,6 +309,7 @@ module Lyn
           "PATH_INFO" => path.empty? ? "/" : path,
           "QUERY_STRING" => qs.to_s,
           "REMOTE_ADDR" => peer,
+          "rack.multithread" => true, "rack.multiprocess" => false, # (this is the only process of the app's server)
           "rack.input" => StringIO.new(body)
         }
         headers.each do |k, v|

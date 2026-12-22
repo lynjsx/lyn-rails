@@ -14,16 +14,17 @@ module Lyn
   module PortInfo
     UI_DIR = File.expand_path("ui", __dir__)
 
-    # Every Studio section (tab.section); the page hides the ones a port leaves out
+    # The Studio sections this port has (tab.section); the page hides the others. (No durable workflows and no tracing here)
     STUDIO_FEATURES = %w[
       overview.summary overview.env overview.cache
       routes.pages routes.endpoints routes.rpc routes.services routes.playground
       graph
       auth.impersonation auth.matrix auth.global auth.builtin
-      db.tables db.sql db.migrations db.queue
+      db.tables db.sql db.migrations db.queue db.connections
+      activity.live activity.schedules activity.mail
       ui.catalog ui.remote ui.crud ui.export ui.install
       profiler
-      diagnostics
+      diagnostics diagnostics.files
     ].freeze
 
     # Every Admin Console feature; the page hides the tabs of the ones a port leaves out
@@ -83,7 +84,32 @@ module Lyn
     # bundlePlaceholder, which the page escapes.
 
     class << self
-      def studio_text
+      # rails: whether the app is a Rails app. What Rails sends, queues and migrates itself isn't in these pages, and
+      # they say so rather than look as if nothing had happened
+      def studio_text(rails: !defined?(::Rails::Railtie).nil?)
+        text = base_studio_text
+        return text unless rails
+        text.merge(
+          "queueEmpty" => "#{text['queueEmpty']} Only <code>Lyn::Queue</code>'s jobs are here: those of Active Job (Solid Queue, " \
+                          "Sidekiq, ...) are not, whether there are any or not.",
+          "schedulesNote" => "#{text['schedulesNote']} Only <code>Lyn::Schedule</code>'s tasks are here: recurring jobs of Rails " \
+                             "(<code>config/recurring.yml</code>, sidekiq-cron, whenever) are not.",
+          "schedulesEmpty" => "No tasks in <code>Lyn::Schedule</code>. Add one with <code>Lyn::Schedule.daily_at(\"clean-up\", " \
+                              "\"03:00\") { clean_up }</code> in an initializer; <strong>Run now</strong> needs it in the file that " \
+                              "<code>\"bootstrap\"</code> in lyn.json names.",
+          "mailEmpty" => "No mail from <code>Lyn::Mail</code> yet. <strong>Mail that Action Mailer sends is never listed here</strong>, " \
+                         "so this doesn't say that the app sent none: see <code>log/development.log</code> or <code>/rails/mailers</code>.",
+          "liveEmpty" => "No channels in <code>Lyn::Live</code>. Pages may follow one after <code>Lyn::Live.channel(\"orders\") { |user| " \
+                         "!user.nil? }</code> in an initializer. Action Cable's and Turbo's broadcasts are not listed here.",
+          "liveEventsEmpty" => "#{text['liveEventsEmpty']} Action Cable's and Turbo's broadcasts are not listed here.",
+          "dbNotConnected" => "Lyn has no database connection, whatever Rails has. Give it Rails' own with " \
+                              "<code>Lyn::Db.connect(native: ActiveRecord::Base.connection)</code> in an initializer."
+        )
+      end
+
+      private
+
+      def base_studio_text
         {
           "envEmpty" => "No .env variables loaded via <code>Lyn::Env.load</code>",
           "cacheEmpty" => "Nothing is cached. Keep a slow result with " \
@@ -103,6 +129,16 @@ module Lyn
                           "<code>Lyn::Queue.dispatch(\"job_name\", { ... })</code>.",
           "queueProgressEmpty" => "No tracked progress yet. Call <code>job.progress(pct, msg)</code> inside a " \
                                   "<code>Lyn::Queue.define</code> handler.",
+          "liveEmpty" => "No channels. Pages may follow one after <code>Lyn::Live.channel(\"orders\") { |user| !user.nil? }</code> " \
+                         "in <code>app/boot.rb</code>.",
+          "liveEventsEmpty" => "No events yet. The app sends one with <code>Lyn::Live.notify(\"orders\", { \"id\" => 1 })</code>.",
+          "schedulesEmpty" => "No scheduled tasks. Add one with <code>Lyn::Schedule.daily_at(\"clean-up\", \"03:00\") { clean_up }</code> " \
+                              "in <code>app/boot.rb</code>.",
+          "schedulesNote" => "Due tasks run while <code>lynr schedule:work</code> runs, or when cron calls <code>lynr schedule:run</code> " \
+                             "every minute. The dev server doesn't start them. A task <code>without_overlapping</code> is held back " \
+                             "across processes only with a cache they share (<code>Lyn::Cache::FileStore</code> or <code>RedisStore</code>).",
+          "mailEmpty" => "No mail yet. Mail sent with <code>Lyn::Mail.deliver(to: ..., subject: ..., html: ...)</code> shows here; mail " \
+                         "from <code>Lyn::Mail.queue</code> does once <code>lynr queue:work</code> has sent it.",
           "crudAuthLabel" => "Protect with <code>auth</code>",
           "bundlePlaceholder" => '{"schema":"lyn-ui/v1","name":"MyCard","source":"def MyCard(title: \"\")\n  ..."}'
         }

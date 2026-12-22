@@ -154,12 +154,12 @@ class StudioGraphTest < Minitest::Test
     assert_equal 403, remote.status, "only this machine"
   end
 
-  # The tab in Node, with the page's own scripts: it hands the endpoint's answer to LynGraph.mount, or shows the error
+  # The tab in Node, with the page's own scripts: it hands the endpoint's answer to LynGraph.mount (an error is in the tests of the pages, which have a real DOM)
   def test_the_components_tab_mounts_the_graph
     html = studio("").body_string
     scripts = html.scan(%r{<script>(.*?)</script>}m).flatten
     harness = <<~'JS'
-      const els = {}; const el = id => els[id] ||= { innerHTML: '', textContent: '', dataset: {}, style: {}, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null };
+      const els = {}; const el = id => els[id] ||= { innerHTML: '', textContent: '', dataset: {}, style: {}, contains: () => false, classList: { toggle() {}, add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, querySelectorAll: () => [], querySelector: () => null };
       globalThis.window = globalThis;
       globalThis.localStorage = { getItem: () => null, setItem() {} };
       globalThis.matchMedia = () => ({ matches: false });
@@ -174,15 +174,13 @@ class StudioGraphTest < Minitest::Test
         const mounted = [];
         window.LynGraph = { mount: (box, data) => mounted.push(data.components[0].id) };
         await renderGraph();
-        reply = { error: '<b>boom</b>' };
-        await renderGraph();
-        console.log(JSON.stringify([typeof window.LynGraph.layout, mounted, els['lyn-graph'].innerHTML.includes('&lt;b&gt;boom')]));
+        console.log(JSON.stringify([typeof window.LynGraph.layout, mounted]));
         process.exit(0);
       })();
     JS
     file = File.join(@dir, "graph.cjs")
     File.write(file, "#{harness}\n#{scripts.join("\n;\n")}\nconst real = window.LynGraph;\n#{check.sub('window.LynGraph = {', 'window.LynGraph = { layout: real.layout,')}")
     out, err, = Open3.capture3("node", file)
-    assert_equal '["function",["Index"],true]', out.lines.last.to_s.strip, err
+    assert_equal '["function",["Index"]]', out.lines.last.to_s.strip, err
   end
 end

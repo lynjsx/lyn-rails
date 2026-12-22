@@ -580,6 +580,7 @@ module Lyn
         puts "[lyn-ruby] production: #{built} of #{all} files from lynr build#{built < all ? ', the others compiled now' : ''}"
       end
       split = start_services(app.project, target, opts, hot) if all_services
+      keep_activity(app.project)&.start if app.project.config.studio_enabled?
       Http::DevServer.new(app, host: host, port: port.to_i).start
       0
     rescue Http::DevServer::CannotListen => e
@@ -638,10 +639,15 @@ module Lyn
       0
     end
 
+    # This process's mails and scheduled runs are for Lyn Studio's Activity pages, in development (Studio::ActivityStore)
+    def keep_activity(project)
+      Studio::ActivityStore.keep_in(project.config.cache_path)
+    end
+
     def cmd_queue_work
       pos, opts = parse_opts(@argv)
       target = pos.first || Dir.pwd
-      Project.from_config(target)
+      keep_activity(Project.from_config(target))
       if opts["once"]
         ran = Queue.work_all
         puts "Processed #{ran.length} job(s)."
@@ -686,7 +692,7 @@ module Lyn
 
     def cmd_schedule_work
       pos, _opts = parse_opts(@argv)
-      Project.from_config(pos.first || Dir.pwd)
+      keep_activity(Project.from_config(pos.first || Dir.pwd))
       puts "Lyn Ruby scheduler started: #{Schedule.tasks.length} task(s), checked every minute (Ctrl+C to stop)..."
       Schedule.work
       0
@@ -706,10 +712,16 @@ module Lyn
       0
     end
 
+    # --studio=FILE is Studio's Run now: one task, its id and its result in the file
     def cmd_schedule_run
-      pos, _opts = parse_opts(@argv)
+      pos, opts = parse_opts(@argv)
       target = pos.first || Dir.pwd
-      Project.from_config(target)
+      project = Project.from_config(target)
+      keep_activity(project)
+      if opts["studio"].is_a?(String)
+        Studio::TaskRuns.child(project, opts["studio"])
+        return 0
+      end
       ran = Schedule.run_due!
       puts ran.empty? ? "No scheduled tasks due." : "Ran scheduled task(s): #{ran.join(', ')}"
       0

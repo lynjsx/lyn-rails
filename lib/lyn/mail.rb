@@ -9,6 +9,7 @@ require "json"
 require_relative "errors"
 require_relative "config"
 require_relative "queue"
+require_relative "studio/activity_store"
 
 module Lyn
   # Zero-dependency Mailer supporting .lynr component HTML emails, ArrayDriver (tests),
@@ -60,6 +61,7 @@ module Lyn
         mailgun: "https://api.mailgun.net/v3/%<domain>s/messages"
       }.freeze
 
+      attr_reader :provider
       attr_writer :http # ->(url, headers, body) { [status, body] }: tests replace it
 
       def initialize(provider:, api_key:, domain: nil, endpoint: nil, timeout: 15)
@@ -248,6 +250,7 @@ module Lyn
         body = (msg.html || msg.text).to_s
         ct = msg.html ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"
         extra = (msg.headers || {}).map { |k, v| "#{k}: #{v}\r\n" }.join
+        Thread.current[:lyn_mail_built] = [["MIME-Version", "1.0"], ["Content-Type", ct]] # (for Studio's Sent Mail)
         head = "From: #{Mail.format_address(msg.from)}\r\nTo: #{to_str}\r\nSubject: #{Mail.encode_header(msg.subject)}\r\n#{extra}" \
                "MIME-Version: 1.0\r\nContent-Type: #{ct}\r\n\r\n"
         head + Mail.smtp_body(body)
@@ -322,7 +325,7 @@ module Lyn
 
       # Tests: every message is kept instead of sent. Returns the driver (driver.sent)
       def fake!
-        use(ArrayDriver.new)
+        use(ArrayDriver.new).tap { @fake = true }
       end
 
       # The messages kept by an ArrayDriver (fake!), optionally only those to an address / with a subject
@@ -352,6 +355,7 @@ module Lyn
       end
 
       def use(drv)
+        @fake = false
         @driver = drv
       end
 
@@ -365,7 +369,7 @@ module Lyn
           headers: headers
         )
         check_message!(msg)
-        driver.deliver(msg)
+        hand_over(msg)
         msg
       end
 
@@ -376,10 +380,41 @@ module Lyn
 
       def reset!
         @driver = UnconfiguredDriver.new
+        @fake = false
         @default_from = nil
       end
 
       private
+
+      # Gives the message to the driver. In development, Lyn Studio's Sent Mail keeps what became of it (not of fake!'s)
+      def hand_over(msg)
+        store = @fake ? nil : Lyn::Studio::ActivityStore.keeping
+        return driver.deliver(msg) if store.nil?
+        Thread.current[:lyn_mail_built] = nil
+        at = Time.now
+        kept = ->(status, error = nil) { store.add_mail(msg, transport: transport_name, status: status, at: at, error: error, built: Thread.current[:lyn_mail_built]) }
+        begin
+          answer = driver.deliver(msg)
+        rescue StandardError => e
+          kept.call("failed", e.message.to_s.empty? ? e.class.name : e.message)
+          raise
+        end
+        nowhere = [ArrayDriver, LogDriver].any? { |kind| driver.is_a?(kind) }
+        # (a driver of the app's own may say no without an exception)
+        answer == false ? kept.call("failed", "The mail wasn't sent") : kept.call(nowhere ? "logged" : "sent")
+        answer
+      end
+
+      # The driver's name in Studio: never a host, a user or a key
+      def transport_name
+        case driver
+        when SmtpDriver then "smtp"
+        when LogDriver then "log"
+        when ArrayDriver then "memory"
+        when HttpApiDriver then driver.provider.to_s
+        else Lyn::Studio::Text.name_of(driver)
+        end
+      end
 
       def assertion_error
         defined?(::Minitest::Assertion) ? ::Minitest::Assertion : Lyn::Error

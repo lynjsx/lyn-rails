@@ -15,25 +15,28 @@ require_relative "http/json_body"
 require_relative "runtime/live_hub"
 require_relative "studio/sql_guard"
 require_relative "studio/profiler"
+require_relative "studio/mask"
+require_relative "studio/activity_store"
+require_relative "studio/task_runs"
 
 module Lyn
   # Lyn Studio at `/_lyn/studio` (development only: `lynr serve`, never in production). The page is lib/lyn/ui/studio.html,
   # the same file in every Lyn port; this class serves it and answers its API as lyn-php's docs/studio-api.md says:
-  # overview, routes and RPC, the component graph, auth and middleware, impersonation, the database (tables, SQL
-  # runner, migrations, queue), the cache, the UI kit and the online component explorer, the CRUD generator, bundles,
-  # the request profiler and diagnostics.
+  # overview, routes and RPC, the component graph, auth and middleware, impersonation, the databases (tables, SQL
+  # runner, migrations, queue), the cache, live events, scheduled tasks, sent mail, the UI kit and the online component
+  # explorer, the CRUD generator, bundles, the request profiler and diagnostics.
   #
   # Guards, in order: the Host (DNS rebinding), cross-site requests, the peer (this machine only), then per action:
   # "studio call" (X-Lyn-Studio: 1 and same-origin), "mutation" (POST and a studio call) or "frame" (Sec-Fetch-Site:
   # same-origin, for the remote demo page).
   class Studio
-    SECRET_ENV_RE = /SECRET|TOKEN|PASS|PWD|KEY|CREDENTIAL|AUTH|PRIVATE|SALT|PEM|CERT|DSN|DATABASE_URL/i
     HEADER = "x-lyn-studio"
     HOSTS_ENV = "LYN_STUDIO_HOSTS"
 
     # global_middlewares: a callable listing the app's middleware (App#use and lyn.json "middleware") by name.
     # signed_in: a callable giving the user of a request, whoever Studio signed in as aside
-    def initialize(project, profiler, global_middlewares: nil, signed_in: nil)
+    def initialize(project, profiler, global_middlewares: nil, signed_in: nil, task_runs: TaskRuns.new)
+      @task_runs = task_runs
       @project = project
       @profiler = profiler
       @global_middlewares = global_middlewares
@@ -44,6 +47,7 @@ module Lyn
       if (refusal = access_refusal(req))
         return refusal
       end
+      activity.renew
       res = route(req)
       res["cache-control"] = "no-store"
       res["x-content-type-options"] = "nosniff"
@@ -153,9 +157,13 @@ module Lyn
     rescue Lyn::RpcError => e
       error_json(e.message, e.status)
     rescue Errno::EACCES, Errno::EPERM, Errno::EROFS => e
-      error_json("The file system doesn't allow it: #{e.message}", 422)
+      error_json("The file system doesn't allow it: #{Mask.message(e.message)}", 422)
     rescue StandardError, ScriptError => e
-      error_json(e.message, 500)
+      error_json(Mask.message(e.message), 500)
+    end
+
+    def activity
+      ActivityStore.new(@project.config.cache_path)
     end
 
     def api(action, req)
@@ -170,16 +178,25 @@ module Lyn
       when "impersonation/stop" then mutation(req) { impersonate_stop(req) }
       # A secret's full value: a POST from Studio's own page only, so no other site can read it
       when "env/reveal" then mutation(req) { env_reveal(req) }
-      when "db/tables" then db_tables
+      when "db/connections" then json(connections_payload)
+      when "db/tables" then db_tables(req)
       when "db/rows" then db_rows(req)
       when "db/query" then mutation(req) { db_query(req) }
-      when "migrations" then migrations
-      when "migrations/run" then mutation(req) { migrations_run }
-      when "migrations/rollback" then mutation(req) { migrations_rollback }
+      when "migrations" then migrations(req)
+      when "migrations/run" then mutation(req) { migrations_run(req) }
+      when "migrations/rollback" then mutation(req) { migrations_rollback(req) }
       when "queue" then json(queue_payload)
       when "queue/work" then mutation(req) { queue_work(req) }
       when "queue/retry" then mutation(req) { queue_retry(req) }
       when "queue/forget" then mutation(req) { queue_forget(req) }
+      # What the app sent to people: a request must come from Studio's page
+      when "live" then studio_call(req) { json(live_payload(req)) }
+      when "live/send" then mutation(req) { live_send(req) }
+      when "schedules" then json({ "scope" => "shared", "tasks" => TaskRuns.list(activity) })
+      when "schedules/run" then mutation(req) { schedules_run(req) }
+      when "mail" then studio_call(req) { json(mail_payload) }
+      when "mail/message" then studio_call(req) { mail_message(req) }
+      when "mail/clear" then mutation(req) { activity.clear_mails && json({ "ok" => true }) }
       when "cache" then json(cache_payload)
       when "cache/forget" then mutation(req) { cache_forget(req) }
       when "cache/flush" then mutation(req) { json({ "ok" => !!Lyn::Cache.flush }) }
@@ -196,12 +213,6 @@ module Lyn
       when "ui/export" then mutation(req) { ui_export(req) }
       when "ui/install" then mutation(req) { ui_install(req) }
       when "diagnostics" then json(diagnostics_payload)
-      when "diagnostics/files" then json({ "files" => compiled_files_payload })
-      # lyn-ruby's Live Hub monitor (not on the shared page)
-      when "database" then json(connections_payload)
-      when "database/table" then connection_rows(req)
-      when "live" then json(live_payload)
-      when "live/notify" then mutation(req) { live_notify(req) }
       else error_json("Unknown studio endpoint", 404)
       end
     end
@@ -499,27 +510,49 @@ module Lyn
       res
     end
 
-    # --- Database (the default connection) -----------------------------------------------------------------------------
+    # --- Databases ----------------------------------------------------------------------------------------------------
 
-    def db_tables
-      return json({ "connected" => false, "tables" => [] }) unless Db.connected?
-      conn = Db.connection
-      json({ "connected" => true, "driver" => SqlGuard.driver_of(conn), "tables" => conn.tables.map { |t| table_row(conn, t) } })
+    def connections_payload
+      all = Db.registered
+      { "default" => all.key?(:default) ? "default" : nil,
+        # (one that Db.register will open is opened when it is used: its kind isn't known before)
+        "connections" => all.map { |name, conn| { "name" => name.to_s, "driver" => conn && SqlGuard.driver_of(conn) } } }
+    end
+
+    # The connection an action is for: the default one when none is named, else one of the app's, spelled the same. nil
+    # when the app has no default one
+    def connection_for(name)
+      return (Db.connection if Db.connected?) if name.to_s.empty?
+      known = Db.connection_names.find { |one| one.to_s == name }
+      raise Lyn::RpcError.new("No connection is called \"#{Text.cut(Text.utf8(name), 100)}\"", 404) unless known
+      Db.connection(known)
+    end
+
+    def default?(conn)
+      Db.connected? && conn.equal?(Db.connection)
+    end
+
+    def db_tables(req)
+      conn = connection_for(req.query["connection"])
+      return json({ "connected" => false, "tables" => [] }) unless conn
+      # (only the app's main database is counted: another one may be a warehouse with billions of rows)
+      counted = default?(conn)
+      json({ "connected" => true, "driver" => SqlGuard.driver_of(conn), "tables" => conn.tables.map { |t| table_row(conn, t, counted) } })
     end
 
     # One table that can't be read (a virtual one whose module is missing) says so, and the others are still listed
-    def table_row(conn, table)
-      { "name" => table, "rows" => conn.query_one("SELECT COUNT(*) AS n FROM #{conn.quote_name(table)}").fetch("n").to_i,
-        "columns" => conn.column_details(table) }
+    def table_row(conn, table, counted)
+      rows = counted ? conn.query_one("SELECT COUNT(*) AS n FROM #{conn.quote_name(table)}").fetch("n").to_i : nil
+      { "name" => table, "rows" => rows, "columns" => conn.column_details(table) }
     rescue StandardError => e
-      { "name" => table, "rows" => nil, "columns" => [], "error" => e.message }
+      { "name" => table, "rows" => nil, "columns" => [], "error" => Mask.message(e.message) }
     end
 
     SECRET_COLUMN_RE = /passw|secret|token|api_?key|salt|otp/i
 
     def db_rows(req)
-      return error_json("Database is not connected", 400) unless Db.connected?
-      conn = Db.connection
+      conn = connection_for(req.query["connection"])
+      return error_json("Database is not connected", 400) unless conn
       table = req.query["table"].to_s
       return error_json("Unknown table", 404) if table.empty? || !conn.tables.include?(table)
       page = req.query["page"].to_i.clamp(1, 10**12)
@@ -531,29 +564,40 @@ module Lyn
       rows = conn.query("SELECT * #{from}#{order} LIMIT #{per_page} OFFSET #{(page - 1) * per_page}")
       # (a password hash or token stays hidden; the SQL runner shows it to whoever asks for it)
       items = shown_rows(rows).map do |row|
-        row.to_h { |k, v| [k, SECRET_COLUMN_RE.match?(k.to_s) && !v.nil? ? "••••••••" : v] }
+        row.to_h { |k, v| [k, SECRET_COLUMN_RE.match?(k.to_s) && !v.nil? ? Mask::TEXT : v] }
       end
       json({ "items" => items, "total" => total, "page" => page, "perPage" => per_page,
              "lastPage" => [(total + per_page - 1) / per_page, 1].max, "hasMore" => page * per_page < total,
              "columns" => conn.column_details(table) })
     rescue Lyn::Db::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
     # JavaScript would round a whole number beyond 2**53: those go as text
     SAFE_INTEGERS = (-(2**53 - 1)..(2**53 - 1)).freeze
 
+    def shown_number(value)
+      value.is_a?(Integer) && !SAFE_INTEGERS.cover?(value) ? value.to_s : value
+    end
+
+    # Values as the page can show them. One that isn't text says so, with its first bytes
     def shown_rows(rows)
-      rows.map { |row| row.transform_values { |v| v.is_a?(Integer) && !SAFE_INTEGERS.cover?(v) ? v.to_s : v } }
+      rows.map do |row|
+        row.transform_values do |v|
+          next shown_number(v) unless v.is_a?(String)
+          text = v.encoding == Encoding::BINARY ? v.dup.force_encoding(Encoding::UTF_8) : v
+          text.valid_encoding? ? text : "binary, #{v.bytesize} bytes: 0x#{v.byteslice(0, 32).unpack1('H*')}#{'...' if v.bytesize > 32}"
+        end
+      end
     end
 
     def db_query(req)
-      return error_json("Database is not connected", 400) unless Db.connected?
       data = body(req)
+      conn = connection_for(data.text("connection"))
+      return error_json("Database is not connected", 400) unless conn
       sql = data["sql"].is_a?(String) ? data["sql"].strip : data.text("sql")
       write = data.flag("allowWrite") && data["allowWrite"] == true # (not 1 or "1": nothing but the switch turns writing on)
       return error_json("SQL query is required", 400) if sql.empty?
-      conn = Db.connection
       problem = SqlGuard.problem(sql, SqlGuard.driver_of(conn))
       if problem && !write
         return error_json("Not run, because #{problem}. To run it anyway, enable \"Allow write queries\"", 403)
@@ -568,85 +612,41 @@ module Lyn
       ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
       json({ "type" => "statement", "affected" => affected, "durationMs" => ms })
     rescue Lyn::Db::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
-    def migration_rows
-      Db::Migrator.new.status(@project.config.migrations_path).map do |name, at, batch|
+    # The migrations as they stand on a connection (only reads: its table isn't made)
+    def migration_rows(conn)
+      Db::Migrator.new(conn).status(@project.config.migrations_path).map do |name, at, batch|
         { "migration" => name, "status" => at ? "ran" : "pending", "batch" => batch, "ran_at" => at }
       end
     end
 
-    def migrations
-      return json({ "connected" => false, "migrations" => [] }) unless Db.connected?
-      json({ "connected" => true, "directory" => rel_path(@project.config.migrations_path), "migrations" => migration_rows })
+    def migrations(req)
+      conn = connection_for(req.query["connection"])
+      return json({ "connected" => false, "migrations" => [] }) unless conn
+      json({ "connected" => true, "directory" => rel_path(@project.config.migrations_path), "runnable" => true, "migrations" => migration_rows(conn) })
     end
 
-    def migrations_run
-      return error_json("Database is not connected", 400) unless Db.connected?
-      applied = Db::Migrator.new.run_dir(@project.config.migrations_path)
-      json({ "ok" => true, "applied" => applied, "migrations" => migration_rows })
-    rescue StandardError => e
-      error_json(e.message, 422)
-    end
-
-    def migrations_rollback
-      return error_json("Database is not connected", 400) unless Db.connected?
-      undone = Db::Migrator.new.rollback(@project.config.migrations_path, steps: 1)
-      json({ "ok" => true, "rolledBack" => undone, "migrations" => migration_rows })
-    rescue StandardError => e
-      error_json(e.message, 422)
-    end
-
-    # --- Every connection ----------------------------------------------------------------------------------------------
-    # What Studio showed before the page it shares with the other ports, which has the default connection only: the
-    # tables of each connection, and a table's rows as text
-
-    def connections_payload
-      dir = @project.config.migrations_path
-      # (a folder is only there in an app that uses Lyn's migrations: the list makes their table)
-      ran = Db.connected? && Dir.exist?(dir) ? Db::Migrator.new.status(dir) : []
-      { "connections" => Db.connection_names.map { |name| connection_row(name) },
-        "migrations" => ran.map { |name, at, batch| { "name" => name, "ranAt" => at, "batch" => batch } } }
+    # Runs the block with a migrator for the chosen connection. While the files run, that connection stands in for the
+    # default one: a migration that names none must not change the app's main database
+    def migrating(req)
+      conn = connection_for(body(req).text("connection"))
+      return error_json("Database is not connected", 400) unless conn
+      done = Db.standing_in(conn) { yield Db::Migrator.new(conn), @project.config.migrations_path }
+      json({ "ok" => true }.merge(done).merge("migrations" => migration_rows(conn)))
+    rescue Lyn::RpcError
+      raise
     rescue StandardError, ScriptError => e
-      { "connections" => [], "migrations" => [], "error" => e.message }
+      error_json(Mask.message(e.message), 422)
     end
 
-    def connection_row(name)
-      conn = Db.connection(name)
-      tables = conn.tables.map { |t| table_row(conn, t).then { |row| row.merge("columns" => row["columns"].map { |c| c["name"] }) } }
-      { "name" => name.to_s, "dialect" => conn.dialect.to_s, "tables" => tables }
-    rescue StandardError => e
-      { "name" => name.to_s, "error" => e.message, "tables" => [] }
+    def migrations_run(req)
+      migrating(req) { |migrator, dir| { "applied" => migrator.run_dir(dir) } }
     end
 
-    ROWS_PER_PAGE = 50
-    MAX_CELL = 300
-
-    # One page of a table's rows, as text: secrets hidden, long values cut
-    def connection_rows(req)
-      name = Db.connection_names.find { |n| n.to_s == req.query["connection"].to_s }
-      conn = Db.connection(name) if name
-      table = req.query["table"].to_s
-      return error_json("No such table", 404) unless conn&.tables&.include?(table)
-      page = req.query["page"].to_i.clamp(1, 10**12)
-      columns = conn.columns(table)
-      from = "FROM #{conn.quote_name(table)}"
-      total = conn.query_one("SELECT COUNT(*) AS n #{from}").fetch("n").to_i
-      order = columns.include?("id") ? " ORDER BY #{conn.quote_name('id')} DESC" : ""
-      rows = conn.query("SELECT * #{from}#{order} LIMIT #{ROWS_PER_PAGE} OFFSET #{(page - 1) * ROWS_PER_PAGE}")
-      json({ "ok" => true, "columns" => columns, "rows" => rows.map { |row| columns.map { |c| cell_text(c, row[c]) } },
-             "page" => page, "pages" => [(total + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE, 1].max })
-    rescue Lyn::Db::Error => e
-      error_json(e.message, 422)
-    end
-
-    def cell_text(column, value)
-      return nil if value.nil?
-      return "••••••••" if SECRET_COLUMN_RE.match?(column)
-      text = value.to_s.dup.force_encoding(Encoding::UTF_8)
-      return "(#{text.bytesize} bytes)" unless text.valid_encoding?
-      text.length > MAX_CELL ? "#{text[0, MAX_CELL]}…" : text
+    def migrations_rollback(req)
+      migrating(req) { |migrator, dir| { "rolledBack" => migrator.rollback(dir, steps: 1) } }
     end
 
     # --- Queue (Lyn::Queue: memory, a folder or the _lyn_jobs table; one queue, "default") -----------------------------
@@ -669,7 +669,18 @@ module Lyn
       time&.to_f&.round(3)
     end
 
+    # A job's error, or the message that repeats it
+    def masked(text)
+      text && Mask.secrets(text.to_s)
+    end
+
     def queue_payload
+      manager = Lyn::Queue.manager
+      unless manager.initialized?
+        empty = { "pending" => 0, "delayed" => 0, "reserved" => 0, "failed" => 0, "queues" => {} }
+        return { "connected" => manager.connected?, "initialized" => false, "stats" => manager.connected? ? empty : nil,
+                 "jobs" => [], "failed" => [], "progress" => [] }
+      end
       jobs = Lyn::Queue.all_jobs
       active = jobs.select { |j| %w[queued running].include?(j["status"]) }.last(50).reverse
       failed = jobs.select { |j| j["status"] == "failed" }.last(50).reverse
@@ -682,17 +693,17 @@ module Lyn
             "priority" => j["priority"], "availableAt" => unix(j["available_at"]),
             "reservedAt" => j["status"] == "running" ? unix(j["reserved_at"] || j["created_at"]) : nil,
             "reservedBy" => j["status"] == "running" ? j["worker"] : nil,
-            "uniqueKey" => j["unique_key"], "lastError" => j["error"], "createdAt" => unix(j["created_at"]) }
+            "uniqueKey" => j["unique_key"], "lastError" => masked(j["error"]), "createdAt" => unix(j["created_at"]) }
         end,
         "failed" => failed.map do |j|
           # (jobs don't keep the backtrace: it is in the log)
           { "id" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"],
             "payload" => JSON.generate(j["payload"]), "attempts" => j["attempts"], "exception_class" => j["error_class"].to_s,
-            "error_message" => j["error"].to_s, "trace" => nil, "failed_at" => unix(j["updated_at"]) }
+            "error_message" => masked(j["error"]).to_s, "trace" => nil, "failed_at" => unix(j["updated_at"]) }
         end,
         "progress" => jobs.reject { |j| j["status"] == "queued" && j["percent"].to_i.zero? }.last(25).reverse.map do |j|
           { "jobId" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"], "status" => j["status"], "progress" => j["percent"],
-            "message" => j["message"].to_s, "result" => j["result"], "error" => j["error"], "updatedAt" => unix(j["updated_at"] || j["created_at"]) }
+            "message" => masked(j["message"]).to_s, "result" => j["result"], "error" => masked(j["error"]), "updatedAt" => unix(j["updated_at"] || j["created_at"]) }
         end
       }
     end
@@ -739,7 +750,7 @@ module Lyn
       begin
         out["entries"] = Lyn::Cache.entries(200) || []
       rescue StandardError => e
-        out["error"] = e.message
+        out["error"] = Mask.message(e.message)
       end
       out
     end
@@ -815,7 +826,7 @@ module Lyn
       end
       json(data.merge("componentsDir" => rel_path(components_dir), "componentsNamespace" => COMPONENTS_NAMESPACE))
     rescue UiRemote::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
     def ui_remote_preview(req)
@@ -824,7 +835,7 @@ module Lyn
       repo, branch = remote_args(req.query)
       json(UiRemote.preview(file, repo, branch))
     rescue UiRemote::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
     # The remote component and its demo (a component named Demo) as a page for an iframe. Other people's code: compiled
@@ -843,7 +854,7 @@ module Lyn
                              key: [repo, comp["commit"], file, demo])
       Http::Response.html(html, headers: RemoteDemo::HEADERS)
     rescue UiRemote::Error, UiKit::Error, RemoteDemo::Error => e
-      Http::Response.text(e.message, status: 500, headers: RemoteDemo::HEADERS)
+      Http::Response.text(Mask.message(e.message), status: 500, headers: RemoteDemo::HEADERS)
     end
 
     def ui_remote_install(req)
@@ -860,7 +871,7 @@ module Lyn
       end
       json({ "ok" => true, "path" => rel_path(res["path"]), "namespace" => tag_of(res["path"]), "commit" => res["commit"], "sha256" => res["sha256"] })
     rescue UiRemote::Error, UiKit::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
     def ui_add(req)
@@ -870,7 +881,7 @@ module Lyn
       path = unless_it_breaks_the_app { UiKit.add(name, components_dir, overwrite: data.flag("force")) }
       json({ "ok" => true, "path" => rel_path(path), "namespace" => tag_of(path) })
     rescue UiKit::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
     def ui_crud(req)
@@ -884,7 +895,7 @@ module Lyn
       json({ "ok" => true, "path" => rel_path(res[:path]), "component" => res[:component], "table" => res[:table],
              "route" => res[:route], "mode" => res[:mode] })
     rescue Scaffold::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
     def ui_export(req)
@@ -904,7 +915,7 @@ module Lyn
       meta = %w[name version author description].to_h { |k| [k, data.text(k)] }
       json({ "ok" => true, "bundle" => UiKit.export(abs, meta, requires: used_from_other_files(abs)) })
     rescue UiKit::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
     # The app's components that a file's components render and that are declared elsewhere
@@ -922,43 +933,116 @@ module Lyn
       path = unless_it_breaks_the_app { UiKit.install(raw, components_dir, overwrite: data.flag("force"), have: @project.method(:resolve_component)) }
       json({ "ok" => true, "path" => rel_path(path), "namespace" => tag_of(path) })
     rescue UiKit::Error => e
-      error_json(e.message, 422)
+      error_json(Mask.message(e.message), 422)
     end
 
-    # --- Diagnostics, live ----------------------------------------------------------------------------------------------
+    # --- Activity: live events, scheduled tasks, sent mail -----------------------------------------------------------
 
-    def diagnostics_payload
-      errors = @project.check!
-      config = @project.config.problems.map { |text| { "message" => "#{text}. The default is used.", "file" => "lyn.json", "line" => 1, "column" => 1 } }
+    LIVE_CHANNELS = 200
+    LIVE_EVENTS = 50
+    # The channels of so many kept events are listed
+    LIVE_SCANNED = 1000
+    LIVE_SHOWN = 8 * 1024
+    LIVE_SENT = 64 * 1024
+
+    def live_payload(req)
+      hub = Runtime::LiveHub
+      transport = hub.transport
+      names = hub.channel_patterns
+      # Every open stream of the app is one of this process only when it is the server's only one
+      open = req.env["rack.multiprocess"] == false ? hub.subscribers : nil
+      events = error = nil
+      begin
+        kept = hub.kept(LIVE_EVENTS, LIVE_SCANNED)
+        if kept
+          events = kept["events"].map do |event|
+            { "id" => shown_number(event["id"]), "channel" => Text.utf8(event["channel"]), "event" => nil, # (events have no names here)
+              "payload" => Text.cut_bytes(Text.utf8(event["payload"]), LIVE_SHOWN), "createdAt" => event["ts"] }
+          end
+          names |= kept["channels"].map { |name| Text.utf8(name) }
+        else
+          error = "#{Text.name_of(transport)} has no `recent`, so its events can't be listed"
+        end
+      rescue StandardError => e
+        error = Mask.message(e.message)
+      end
+      names |= open.keys if open
       {
-        "files" => @project.compiled_files.size,
-        "problems" => config + errors.map { |e| { "message" => e.raw_message, "file" => rel_path(e.file), "line" => e.line.to_i, "column" => e.col.to_i } }
+        "transport" => transport_name(transport), "scope" => transport.respond_to?(:shared?) && transport.shared? ? "shared" : "process",
+        "history" => "all", "payloads" => true, "error" => error,
+        "channels" => names.first(LIVE_CHANNELS).map do |name|
+          { "name" => name, "pattern" => hub.pattern?(name), "subscribers" => open && open.sum { |channel, n| hub.fits?(name, channel) ? n : 0 } }
+        end,
+        "events" => events
       }
     end
 
-    # Each compiled file: its components, and what its script needs
-    def compiled_files_payload
-      @project.check!
-      @project.compiled_files.values.map do |cf|
-        { "file" => rel_path(cf.file), "jsBytes" => cf.js_code.bytesize, "modules" => cf.used_modules, "rbHelpers" => cf.used_rb,
-          "components" => cf.components.map do |c|
-            { "name" => c.name, "interactive" => c.is_interactive, "stateVars" => c.state_vars.map(&:name),
-              "liveVars" => c.live_vars.map(&:name), "callCount" => c.call_specs.size, "line" => c.line }
-          end }
+    def transport_name(transport)
+      case transport
+      when nil then "memory"
+      when Runtime::LiveHub::DatabaseTransport then "database"
+      else Text.name_of(transport)
       end
     end
 
-    def live_payload
-      { "cursor" => Runtime::LiveHub.cursor, "channels" => Runtime::LiveHub.channel_patterns,
-        "events" => Runtime::LiveHub.recent_events(limit: 50) }
+    def live_send(req)
+      data = body(req)
+      channel = data.text("channel")
+      raise Lyn::RpcError.new("A channel is required", 400) if channel.empty?
+      if Runtime::LiveHub.pattern?(channel)
+        raise Lyn::RpcError.new("\"#{Text.cut(channel, 100)}\" stands for many channels: write the name of one", 422)
+      end
+      data.text("payload") # (its type)
+      sent = data["payload"].to_s
+      raise Lyn::RpcError.new("\"payload\" is longer than 64 KiB", 422) if sent.bytesize > LIVE_SENT
+      Runtime::LiveHub.notify(channel, json_text(sent))
+      json({ "ok" => true, "registered" => Runtime::LiveHub.registered?(channel) })
     end
 
-    def live_notify(req)
-      data = body(req)
-      ch = data.text("channel")
-      return error_json("Channel required", 400) if ch.empty?
-      ev = Runtime::LiveHub.notify(ch, data["payload"])
-      json({ "ok" => true, "event" => { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts } })
+    # The value of a JSON text; nil for an empty one. What can be read but not written again (1e400, or nested so deep
+    # that no answer can hold it) isn't valid either
+    def json_text(text)
+      return nil if text.match?(/\A[ \t\r\n]*\z/)
+      value = JSON.parse(text)
+      JSON.generate([[[value]]])
+      value
+    rescue JSON::JSONError, EncodingError
+      raise Lyn::RpcError.new("\"payload\" isn't valid JSON", 422)
+    end
+
+    def schedules_run(req)
+      id = body(req).id
+      raise Lyn::RpcError.new("An id is required", 400) if id.nil?
+      raise Lyn::RpcError.new("No task has this id", 404) if TaskRuns.find(id.to_s).nil?
+      json(@task_runs.run(@project, id.to_s, alone: req.env["rack.multithread"] == false))
+    end
+
+    def mail_payload
+      fields = %w[sentAt to recipients subject transport status error]
+      { "scope" => "shared", "messages" => activity.mails.map { |id, mail| { "id" => id }.merge(mail.slice(*fields)) } }
+    end
+
+    def mail_message(req)
+      id = req.query["id"].to_s
+      raise Lyn::RpcError.new("An id is required", 400) if id.empty?
+      # Looked up among the kept ones: what a request sends is never part of a path
+      mail = activity.mails[id] || raise(Lyn::RpcError.new("This mail is no longer kept", 404))
+      json({ "id" => id }.merge(mail.slice(*ActivityStore::MAIL.keys)))
+    end
+
+    # --- Diagnostics --------------------------------------------------------------------------------------------------
+
+    def diagnostics_payload
+      errors = @project.check!
+      problems = @project.config.problems.map { |text| { "message" => "#{text}. The default is used.", "file" => "lyn.json", "line" => 1, "column" => 1 } } +
+                 errors.map { |e| { "message" => e.raw_message, "file" => rel_path(e.file), "line" => e.line.to_i, "column" => e.col.to_i } }
+      files = @project.source_files.map { |file| rel_path(file) }
+      count = files.to_h { |file| [file, 0] }.merge(problems.map { |p| p["file"] }.reject(&:empty?).tally)
+      {
+        "files" => files.length,
+        "checked" => count.sort_by { |file, n| [-n, file] }.map { |file, n| { "file" => file, "errors" => n, "warnings" => 0 } },
+        "problems" => problems
+      }
     end
 
     # --- The page -------------------------------------------------------------------------------------------------------

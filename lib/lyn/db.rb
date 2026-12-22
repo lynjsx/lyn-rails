@@ -59,6 +59,11 @@ module Lyn
         end
       end
 
+      # Whether the database is this process's memory (SQLite's :memory:), which no other process sees
+      def in_memory?
+        @native.nil? && (@path == ":memory:" || @path.empty? || @path.start_with?("file::memory:"))
+      end
+
       # Runs an INSERT and returns the new row's id, or true when there is no telling (the table has no id of its
       # own, the native connection can't say, or the write waits for a sqlite3 CLI transaction's COMMIT)
       def insert(sql, params = [])
@@ -479,10 +484,6 @@ module Lyn
         db.close if db && !db.equal?(@ffi)
       end
 
-      def in_memory?
-        @path == ":memory:" || @path.empty? || @path.start_with?("file::memory:")
-      end
-
       def checkin_ffi(db)
         return if db.equal?(@ffi)
         @pool_lock.synchronize do
@@ -732,14 +733,32 @@ module Lyn
         end
       end
 
+      # Runs the block with a connection in the default one's place, for what this thread does in it: a migration that
+      # names no connection goes where Lyn Studio was told to run it.
+      def standing_in(conn)
+        before = Fiber[:lyn_db_default]
+        Fiber[:lyn_db_default] = conn
+        yield
+      ensure
+        Fiber[:lyn_db_default] = before
+      end
+
       def connection(name = :default)
         @connections ||= {}
         key = name.to_sym
+        return Fiber[:lyn_db_default] if key == :default && Fiber[:lyn_db_default]
         return @connections[key] if @connections[key]
         if @factories && @factories[key]
           return @connections[key] = @factories[key].call
         end
         raise Error, "No Lyn::Db connection registered for :#{key}"
+      end
+
+      # {name => its connection, or nil when it wasn't opened yet (Db.register)}, the default one first
+      def registered
+        names = connection_names
+        names = [:default, *(names - [:default])] if names.include?(:default)
+        names.to_h { |name| [name, (@connections || {})[name]] }
       end
 
       # Every connection registered: [:default, :analytics]
@@ -749,6 +768,7 @@ module Lyn
 
       def connected?(name = :default)
         key = name.to_sym
+        return true if key == :default && Fiber[:lyn_db_default]
         !!((@connections && @connections[key]) || (@factories && @factories[key]))
       end
       alias has_connection? connected?

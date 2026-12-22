@@ -115,7 +115,7 @@ class EdgeCasesTest < Minitest::Test
     assert_equal [], views["impersonation"][1]["accounts"]
     %w[db/query migrations/run migrations/rollback].each { |action| assert_equal 400, studio(app, action, { sql: "SELECT 1" }).first, action }
     assert_equal 200, admin(app, "GET", "/api/schema").status
-    assert_equal ["ui/pages/index.lynr"], Dir.glob("**/*", File::FNM_DOTMATCH, base: @dir).select { |f| File.file?(File.join(@dir, f)) }, "looking creates nothing"
+    assert_equal ["ui/pages/index.lynr", ".lyn-cache/studio/on.json"].sort, Dir.glob("**/*", File::FNM_DOTMATCH, base: @dir).select { |f| File.file?(File.join(@dir, f)) }.sort, "looking creates nothing but the note that Studio is in use"
   end
 
   # "pages": false, or no page in the folder, or no folder at all

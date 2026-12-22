@@ -193,8 +193,8 @@ class HttpRuntimeRailsCoverageTest < Minitest::Test
       begin
         # Push a live event right after SSE queue registers
         orig_reg = Lyn::Runtime::LiveHub.method(:register_sse_queue)
-        Lyn::Runtime::LiveHub.define_singleton_method(:register_sse_queue) do |q|
-          orig_reg.call(q)
+        Lyn::Runtime::LiveHub.define_singleton_method(:register_sse_queue) do |q, **channels|
+          orig_reg.call(q, **channels)
           q.push(Lyn::Runtime::LiveHub::Event.new(id: 99, channel: "updates", payload: { "n" => 2 }, ts: 123))
         end
         begin

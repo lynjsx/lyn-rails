@@ -139,6 +139,7 @@ module Lyn
 
       # Rack entry point
       def call(env)
+        Lyn::Studio::ActivityStore.served(@project.config, env) if env.is_a?(Hash)
         limit = env.is_a?(Request) ? nil : body_limit_for(env)
         return too_large.to_rack if limit && env["CONTENT_LENGTH"].to_i > limit
         req = env.is_a?(Request) ? env : Request.new(env, max_body_bytes: limit)
@@ -594,7 +595,7 @@ module Lyn
               yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
             end
             q = ::Thread::Queue.new
-            Runtime::LiveHub.register_sse_queue(q)
+            Runtime::LiveHub.register_sse_queue(q, channels: allowed)
             begin
               deadline = Time.now + 25
               if (transport = Runtime::LiveHub.transport)

@@ -171,21 +171,21 @@ class SecurityHardeningTest < Minitest::Test
 
   def test_1_studio_posts_need_studio_header_and_same_origin
     app = make_app { |c| c.hot_reload = true }
-    body = JSON.generate({ "channel" => "orders", "payload" => { "x" => 1 } })
+    body = JSON.generate({ "channel" => "orders", "payload" => '{"x":1}' })
 
     # A text/plain form / no-cors fetch from any website
-    forged = app.handle(req("POST", "/_lyn/studio/api/live/notify",
+    forged = app.handle(req("POST", "/_lyn/studio/api/live/send",
                             headers: { "Content-Type" => "text/plain", "Host" => "localhost:8080",
                                        "Origin" => "https://evil.example" }, body: body))
     assert_equal 403, forged.status
     assert_empty Lyn::Runtime::LiveHub.recent_events
 
-    cross = app.handle(req("POST", "/_lyn/studio/api/live/notify",
+    cross = app.handle(req("POST", "/_lyn/studio/api/live/send",
                            headers: { "Content-Type" => "application/json", "X-Lyn-Studio" => "1",
                                       "Host" => "localhost:8080", "Origin" => "http://localhost:9999" }, body: body))
     assert_equal 403, cross.status
 
-    own = app.handle(req("POST", "/_lyn/studio/api/live/notify",
+    own = app.handle(req("POST", "/_lyn/studio/api/live/send",
                          headers: { "Content-Type" => "application/json", "X-Lyn-Studio" => "1",
                                     "Host" => "localhost:8080", "Origin" => "http://localhost:8080" }, body: body))
     assert_equal 200, own.status

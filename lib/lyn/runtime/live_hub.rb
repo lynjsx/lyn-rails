@@ -27,7 +27,7 @@ module Lyn
           @connection = connection
           @retention = retention_seconds
           @poll_interval = poll_interval
-          @ensured = false
+          @ensured = nil # the connection whose table is there
           @last_prune = 0
           @lock = Mutex.new
         end
@@ -62,6 +62,22 @@ module Lyn
           conn.table(TABLE).order_by("id", :desc).limit(limit).get.map { |r| row_event(r) }
         end
 
+        # For Lyn Studio: the newest events with their payloads as the table has them (JSON text), and the channels of the
+        # newest `scan` ones, latest event first. Makes no table.
+        def kept(limit, scan)
+          return { "events" => [], "channels" => [] } unless conn.table_exists?(TABLE)
+          rows = conn.table(TABLE).order_by("id", :desc).limit(limit).get
+          channels = conn.query("SELECT channel FROM (SELECT id, channel FROM #{TABLE} ORDER BY id DESC LIMIT #{scan.to_i}) AS newest " \
+                                "GROUP BY channel ORDER BY MAX(id) DESC").map { |r| r["channel"].to_s }
+          { "channels" => channels, "events" => rows.map { |r| { "id" => r["id"].to_i, "channel" => r["channel"].to_s, "ts" => r["created_at"].to_i,
+                                                                 "payload" => r["payload"].to_s.empty? ? "null" : r["payload"].to_s } } }
+        end
+
+        # Whether other processes read and write the same events: not in a database that is this process's memory
+        def shared?
+          !conn.in_memory?
+        end
+
         def prune!(now = Time.now.to_i)
           @last_prune = now
           conn.table(TABLE).where("created_at", "<=", now - @retention).delete
@@ -75,13 +91,14 @@ module Lyn
         end
 
         def ensure_table!
-          return if @ensured
+          conn = self.conn
+          return if conn.equal?(@ensured)
           @lock.synchronize do
-            return if @ensured
+            return if conn.equal?(@ensured)
             conn.execute("CREATE TABLE IF NOT EXISTS #{TABLE} (id INTEGER PRIMARY KEY AUTOINCREMENT, channel TEXT NOT NULL, " \
                          "event TEXT NOT NULL DEFAULT 'change', payload TEXT, created_at INTEGER NOT NULL)")
             conn.execute("CREATE INDEX IF NOT EXISTS #{TABLE}_channel ON #{TABLE} (channel, id)")
-            @ensured = true
+            @ensured = conn
           end
         end
       end
@@ -97,6 +114,7 @@ module Lyn
             @events = []
             @cursor = 0
             @sse_queues = []
+            @sse_channels = {}.compare_by_identity
             @transport = nil
           end
         end
@@ -130,11 +148,25 @@ module Lyn
             return invoke_guard(guards[ch], user, ch)
           end
           guards.each do |pattern, guard|
-            next unless pattern.include?("*")
-            regex = Regexp.new("\\A#{Regexp.escape(pattern).gsub('\\*', '[^:]+')}\\z")
-            return invoke_guard(guard, user, ch) if regex.match?(ch)
+            return invoke_guard(guard, user, ch) if pattern?(pattern) && fits?(pattern, ch)
           end
           false
+        end
+
+        # Whether a name stands for many channels ("orders:*")
+        def pattern?(name)
+          name.include?("*")
+        end
+
+        # Whether a channel is the one, or one of those, that a registered name means
+        def fits?(name, channel)
+          return true if name == channel
+          pattern?(name) && Regexp.new("\\A#{Regexp.escape(name).gsub('\\*', '[^:]+')}\\z").match?(channel)
+        end
+
+        # Whether the app registered this channel, or a pattern it matches: without one no page can follow it
+        def registered?(channel)
+          channel_patterns.any? { |name| fits?(name, channel.to_s) }
         end
 
         def notify(channel_name, payload = nil)
@@ -189,6 +221,22 @@ module Lyn
           end
         end
 
+        # For Lyn Studio: what the transport keeps, and the channels of the newest `scan` events. {"events" => [{"id",
+        # "channel", "payload" (JSON text), "ts"}], "channels"}; nil when the transport can't list its events
+        def kept(limit, scan)
+          t = @transport
+          return t.kept(limit, scan) if t.respond_to?(:kept)
+          return nil if t && !t.respond_to?(:recent)
+          all = t ? t.recent(limit) : mutex.synchronize { (@events || []).last(scan).reverse }.map { |e| { "id" => e.id, "channel" => e.channel, "payload" => e.payload, "ts" => e.ts } }
+          { "channels" => all.map { |e| e["channel"] }.uniq,
+            "events" => all.first(limit).map { |e| e.merge("payload" => Http::Response.generate_json(e["payload"])) } }
+        end
+
+        # { channel => how many open streams of this process follow it }
+        def subscribers
+          mutex.synchronize { (@sse_channels || {}).values.flatten.tally }
+        end
+
         def events_since(since_id, channels:, user: nil)
           allowed = channels.select { |c| authorized?(c, user: user) }
           allowed_set = allowed.each_with_object({}) { |c, h| h[c] = true }
@@ -211,16 +259,19 @@ module Lyn
           end
         end
 
-        def register_sse_queue(queue)
+        # channels: those the stream follows, for Lyn Studio's count
+        def register_sse_queue(queue, channels: [])
           mutex.synchronize do
             @sse_queues ||= []
             @sse_queues << queue
+            (@sse_channels ||= {}.compare_by_identity)[queue] = channels.dup
           end
         end
 
         def unregister_sse_queue(queue)
           mutex.synchronize do
             @sse_queues&.delete(queue)
+            @sse_channels&.delete(queue)
           end
         end
 

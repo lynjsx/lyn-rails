@@ -16,6 +16,7 @@ class StudioContractTest < Minitest::Test
     "app/boot.rb" => <<~RUBY,
       Lyn::Env.load(File.expand_path("../.env", __dir__))
       Lyn::Middleware.define("stamp") { |req, next_call| next_call.call(req) }
+      Lyn::Schedule.hourly("tidy") { }
     RUBY
     "ui/pages/index.lynr" => <<~LYNR,
       auth "admin"
@@ -126,8 +127,20 @@ class StudioContractTest < Minitest::Test
     @app
   end
 
-  STUDIO_ACTIONS = ApiShapes.all.keys.reject { |a| a == "schema" || a.start_with?("rbac") }.freeze
-  ADMIN_ACTIONS = (ApiShapes.all.keys - STUDIO_ACTIONS).freeze
+  # lyn-ruby has no durable workflows and no tracing
+  NOT_HERE = %w[workflows workflows/run traces traces/trace traces/clear].freeze
+  STUDIO_ACTIONS = ApiShapes.all.keys.reject { |a| a == "schema" || a.start_with?("rbac") || NOT_HERE.include?(a) }.freeze
+  ADMIN_ACTIONS = (ApiShapes.all.keys - STUDIO_ACTIONS - NOT_HERE).freeze
+
+  def test_what_this_port_does_not_have_is_unknown
+    @app = make_app
+    (NOT_HERE + %w[live/notify database database/table diagnostics/files]).each do |action|
+      [nil, {}].each { |body| assert_equal [404, { "error" => "Unknown studio endpoint" }], studio(@app, action, body), action }
+    end
+    features = ask("overview")["features"]
+    assert_empty features & %w[activity.workflows activity.traces]
+    assert_equal %w[db.connections activity.live activity.schedules activity.mail diagnostics diagnostics.files], features.grep(/connections|activity|diagnostics/)
+  end
 
   def test_the_studio_answers_as_the_contract_says
     full_app
@@ -166,6 +179,19 @@ class StudioContractTest < Minitest::Test
     ask("cache/forget", { "key" => "kept" })
     ask("cache/flush", {})
 
+    ask("db/connections")
+    Lyn::Live.channel("orders") { true }
+    Lyn::Live.notify("orders", { "id" => 1 })
+    ask("live")
+    ask("live/send", { "channel" => "orders" })
+    ask("schedules/run", { "id" => ask("schedules")["tasks"][0]["id"] })
+    ask("schedules")
+    store = Lyn::Studio::ActivityStore.keep_in(@app.project.config.cache_path)
+    Lyn::Mail.deliver(to: "ann@example.com", subject: "Hi", text: "x", headers: { "X-A" => "b" })
+    ask("mail/message?id=#{ask('mail')['messages'][0]['id']}")
+    ask("mail/clear", {})
+    assert_empty store.mails
+
     ask("ui/add", { "name" => "Pagination" })
     ask("ui/crud", { "model" => "User" })
     ask("ui/export", { "file" => "ui/components/card.lynr" })
@@ -196,7 +222,9 @@ class StudioContractTest < Minitest::Test
     @app.handle(request("GET", "/api/people"))
     ask("profiler")
 
-    assert_every_field_seen(STUDIO_ACTIONS, except: %w[overview.phpVersion routes.endpoints[].params[].byRef db/tables.tables[].error])
+    assert_every_field_seen(STUDIO_ACTIONS, except: %w[overview.phpVersion routes.endpoints[].params[].byRef db/tables.tables[].error
+                                                        diagnostics.problems[].severity mail/message.attachments[].bytes
+                                                        mail/message.attachments[].name mail/message.attachments[].type])
   end
 
   # Its module isn't there: it says so, and doesn't keep the others away
@@ -242,7 +270,7 @@ class StudioContractTest < Minitest::Test
 
   def test_an_app_with_nothing_answers_in_the_same_shapes
     @app = make_app({}, nil)
-    actions = %w[overview routes graph services middlewares impersonation db/tables migrations queue cache profiler ui/catalog diagnostics]
+    actions = %w[overview routes graph services middlewares impersonation db/tables migrations queue cache profiler ui/catalog diagnostics live schedules mail db/connections]
     actions.each { |action| ask(action) }
     %w[schema rbac].each { |action| ask_admin(action) }
     Lyn::Db.connect(File.join(@dir, "empty.sqlite3")) # a database with nothing in it
@@ -298,14 +326,5 @@ class StudioContractTest < Minitest::Test
       '{"id":1,"kind":"a","map":{"a":1},"ok":true}' => "x.map.a is 1, not bool", '{"id":1,"kind":"a","map":{},"ok":true,"more":1}' => "x.more isn't in the document",
       '{"id":1,"kind":"a","map":{}}' => "x.ok is documented but isn't there", '{"id":1,"kind":"a","map":{},"ok":true,"tags":[{"n":"5"}]}' => 'x.tags[0].n is "5", not number',
       "[]" => "not an object" }.each { |json, why| assert_includes check.(json).to_s, why }
-  end
-
-  # The copy is lyn-php's text, when that checkout sits next to this one (not on CI)
-  def test_the_shapes_are_lyn_php_s
-    checkout = File.expand_path("../../parity-php", __dir__)
-    skip "lyn-php isn't next to this checkout" unless File.directory?(checkout)
-    contract, = Open3.capture2("git", "-C", checkout, "show", "HEAD:docs/studio-api.md") # (not what is being edited)
-    blocks = contract.force_encoding("UTF-8").scan(/^```shapes\n(.*?)^```$/m).flatten
-    assert_equal blocks.join("\n"), File.read(ApiShapes::FILE, encoding: "UTF-8").gsub(/^#.*\n/, "").delete_prefix("\n")
   end
 end

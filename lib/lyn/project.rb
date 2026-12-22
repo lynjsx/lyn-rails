@@ -55,6 +55,11 @@ module Lyn
       refresh! if load
     end
 
+    # The .lynr files of the source folders, also those that don't compile
+    def source_files
+      discover_files
+    end
+
     # How many files the last start took from `lynr build`
     attr_reader :from_build
 
@@ -138,7 +143,7 @@ module Lyn
             if digest && digest == Digest::SHA256.file(file).hexdigest
               @from_build += 1
             else
-              cf = Compiler::FileCompiler.compile_file(file)
+              cf = compile(file)
             end
             compiled_count += 1
             mod = load_compiled_module(cf)
@@ -360,6 +365,10 @@ module Lyn
       path = @config.database_path
       return unless path && defined?(Lyn::Db) && !Lyn::Db.connected?
       Lyn::Db.register(:default) { Lyn::Db::Connection.new(path: path, wal: true, foreign_keys: true) }
+    end
+
+    def compile(file)
+      Compiler::FileCompiler.compile_file(file)
     end
 
     def discover_files
