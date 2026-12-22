@@ -112,7 +112,9 @@ class StudioDataTest < Minitest::Test
     assert_equal 0, rows["fine"]["rows"]
     assert_nil rows["gone"]["rows"]
     assert_match(/no_such_module/, rows["gone"]["error"])
-    assert_equal 422, studio(app, "db/rows?table=gone")[0]
+    status, data = studio(app, "db/rows?table=gone")
+    assert_equal 500, status, "the database failed: the request was right"
+    assert_match(/no_such_module/, data["error"])
   end
 
   def test_without_a_database
