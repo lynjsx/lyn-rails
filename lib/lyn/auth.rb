@@ -314,17 +314,19 @@ module Lyn
         !!Thread.current[:lyn_impersonating]
       end
 
-      def impersonator_id
-        Thread.current[:lyn_impersonator_id]
-      end
-
       def mark_impersonation(info)
         Thread.current[:lyn_impersonating] = !info.nil?
-        Thread.current[:lyn_impersonator_id] = info && info[:by]
+      end
+
+      # Whether users_provider can list users. An object with only find_by_credentials serves Lyn::Auth.attempt; the
+      # Studio and the Admin Console, which look an account up again by its id, can't use it
+      def lists_users?
+        @users_provider.respond_to?(:call)
       end
 
       # What the app's users_provider lists: ->(limit) { [{ "id" => 1, ... }] }, or a lambda without the limit
       def provided_users(limit)
+        return [] unless lists_users?
         everyone = @users_provider.respond_to?(:arity) && @users_provider.arity.zero?
         Array(everyone ? @users_provider.call : @users_provider.call(limit))
       end

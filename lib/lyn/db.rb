@@ -647,7 +647,8 @@ module Lyn
       end
     end
 
-    # Records what each statement took while Db.recording_queries runs (Lyn Studio's profiler)
+    # Records what each statement took while this thread has a :lyn_sql_log (Lyn Studio's profiler): up to 100 of
+    # {"connection", "sql", "bindings", "rows", "durationMs", "time"}
     module QueryLog
       MAX = 100
 
@@ -689,17 +690,6 @@ module Lyn
       # The name a connection was registered under
       def name_of(conn)
         (@connections || {}).key(conn).to_s
-      end
-
-      # The statements the block runs on this thread: [{"connection", "sql", "bindings", "rows", "durationMs", "time"}]
-      # (up to 100)
-      def recording_queries
-        saved = Thread.current[:lyn_sql_log]
-        log = Thread.current[:lyn_sql_log] = []
-        result = yield
-        [result, log]
-      ensure
-        Thread.current[:lyn_sql_log] = saved
       end
 
       # Register a lazy connection factory (zero overhead on requests that don't query the DB)

@@ -293,7 +293,7 @@ Changing an account's password (or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HA
 Credentials are verified automatically in this priority order:
 1. **Custom verifier**: `app.admin(authenticate: ->(login, password, req) { ... })`
 2. **Environment credentials**: `LYN_ADMIN_PASSWORD_HASH` (or `LYN_ADMIN_PASSWORD`) + optional `LYN_ADMIN_EMAIL` / `LYN_ADMIN_USER` (defaults to `"admin"`)
-3. **Database `users` table / `Lyn::Auth.users_provider`**: verifies email/username against `Lyn::Auth.table_name` and `Lyn::Auth.password_column` with constant-time dummy-hash PBKDF2 protection
+3. **Database `users` table / `Lyn::Auth.users_provider`** (a lambda that lists users): verifies email/username against `Lyn::Auth.table_name` and `Lyn::Auth.password_column` with constant-time dummy-hash PBKDF2 protection
 
 ### Who May Enter
 

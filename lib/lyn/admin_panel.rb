@@ -1241,7 +1241,7 @@ module Lyn
         user = { "id" => ENV_ADMIN_ID, "name" => env_user, "email" => env_user, "role" => "admin" } if user_ok && pass_ok
       elsif has_db_users_table?
         user = verify_db_user(identity, password)
-      elsif Lyn::Auth.users_provider
+      elsif Lyn::Auth.lists_users?
         user = verify_provider_user(identity, password)
       else
         return Http::Response.json(
@@ -1451,7 +1451,7 @@ module Lyn
     def account_row(id)
       if has_db_users_table?
         Lyn::Db.table(Lyn::Auth.table_name).where(Lyn::Auth.id_column, id).first
-      elsif Lyn::Auth.users_provider
+      elsif Lyn::Auth.lists_users?
         Lyn::Auth.provided_users(1000).find do |r|
           r.is_a?(Hash) && (r["id"] || r[:id]).to_s == id.to_s
         end
@@ -1577,7 +1577,7 @@ module Lyn
     end
 
     def has_auth_backend?
-      !@authenticate.nil? || self.class.env_credentials? || has_db_users_table? || !Lyn::Auth.users_provider.nil?
+      !@authenticate.nil? || self.class.env_credentials? || has_db_users_table? || Lyn::Auth.lists_users?
     end
 
     def has_db_users_table?

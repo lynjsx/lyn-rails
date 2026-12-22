@@ -147,7 +147,7 @@ module Lyn
       end
 
       AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request
-                      lyn_response_cookies lyn_http_request lyn_impersonating lyn_impersonator_id lyn_sql_log
+                      lyn_response_cookies lyn_http_request lyn_impersonating lyn_sql_log
                       lyn_request_error].freeze
 
       # Runs the block with this thread's signed-in user and Permissions.grant put back as they were afterwards. A web

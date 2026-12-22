@@ -118,6 +118,16 @@ class StudioGraphTest < Minitest::Test
     assert_equal 5, g["components"].length
   end
 
+  def test_the_page_for_everything_else_and_a_file_that_cannot_be_read
+    File.write(File.join(@dir, "ui/pages/missing.lynr"), "def NotFound\n  <p>Nothing here</p>\nend\n")
+    assert_equal ["page", "/*"], graph["components"].find { |c| c["name"] == "NotFound" }.values_at("kind", "route")
+    skip "root may read anything" if Process.uid.zero?
+    File.chmod(0, File.join(@dir, "ui/components/card.lynr"))
+    g = graph
+    assert_equal [["ui/components/card.lynr", true]], g["problems"].map { |p| [p["file"], p["message"].match?(/permission denied/i)] }
+    assert_includes g["components"].map { |c| c["name"] }, "Index"
+  end
+
   def test_a_name_in_two_files_gets_the_file_in_its_id
     File.write(File.join(@dir, "ui/pages/users/layout.lynr"), "def Layout(children:)\n  return <div>{children}</div>\nend\n")
     by_id = graph["components"].to_h { |c| [c["id"], c] }

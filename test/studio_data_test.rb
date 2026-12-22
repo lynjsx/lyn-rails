@@ -269,6 +269,29 @@ class StudioDataTest < Minitest::Test
     end
   end
 
+  def test_connections_that_cannot_answer
+    conn = connect!
+    app = make_app
+    write("database/migrations/001_tags.rb", "Lyn::Db.migration do\n  up { |s| s.create(\"tags\") { |t| t.id } }\nend\n")
+    conn.execute("CREATE TABLE _lyn_migrations (something_else)")
+    status, data = studio(app, "database")
+    assert_equal [200, [], []], [status, data["connections"], data["migrations"]]
+    assert_kind_of String, data["error"]
+    conn.define_singleton_method(:columns) { |_table| raise Lyn::Db::Error, "the table is locked" }
+    assert_equal [422, { "error" => "the table is locked" }], studio(app, "database/table?connection=default&table=_lyn_migrations")
+  end
+
+  # The events of an app whose processes share them in the database (Lyn::Live.use_database)
+  def test_live_events_in_the_database
+    app = make_app
+    connect!
+    Lyn::Live.use_database
+    %w[created shipped].each { |action| assert_equal 200, studio(app, "live/notify", { channel: "orders", payload: { action: action } })[0] }
+    events = studio(app, "live")[1]["events"]
+    assert_equal [["orders", { "action" => "shipped" }], ["orders", { "action" => "created" }]], events.map { |e| e.values_at("channel", "payload") }
+    assert_equal events.first["id"], studio(app, "live")[1]["cursor"]
+  end
+
   def test_the_files_behind_the_diagnostics
     app = make_app({ "ui/components/Tap.lynr" => "def Tap(n: 1)\n  count = state(n)\n  <button onClick={-> { count += 1 }}>{count}</button>\nend\n" })
     status, data = studio(app, "diagnostics/files")
@@ -308,6 +331,31 @@ class StudioDataTest < Minitest::Test
      "EXPLAIN QUERY PLAN SELECT * FROM t", "PRAGMA table_info(t)", "PRAGMA user_version", 'SELECT "n" FROM [t]', "SELECT replace(n, 'a', 'b') FROM t"].each do |sql|
       assert_equal 200, query(app, sql)[0], sql
     end
+  end
+
+  # On the others, where the words, comments and quotes are different
+  def test_the_read_guard_on_mysql_and_postgresql
+    guard = Lyn::Studio::SqlGuard
+    refused = {
+      "mysql" => ["SELECT 1 --1", "SELECT 1 # x\n; DELETE FROM t", "SELECT 1 /*! INTO OUTFILE '/tmp/x' */", "SELECT 1 /*M! ; */", "SELECT '\\'; DELETE FROM t; -- '",
+                  "SELECT \"\\\"; DELETE FROM t; -- \"", "SELECT * FROM t INTO OUTFILE '/tmp/x'", "SELECT 1 INTO @a", "SELECT 1 INTO/**/DUMPFILE 'x'", "SELECT 1.0INTO @a",
+                  "SELECT load_file('/etc/passwd')", "SELECT LOAD_FILE ('/etc/passwd')", "SELECT * FROM t FOR UPDATE", "SELECT get_lock('a', 10)", "SELECT sleep(100)",
+                  "SELECT benchmark(1, 1)", "SHOW TABLES; DROP TABLE t", "SHOW TABLES INTO OUTFILE 'x'", "EXPLAIN ANALYZE DELETE FROM t", "DESCRIBE ANALYZE DELETE FROM t", "CALL p()", "SET GLOBAL x = 1",
+                  "HANDLER t OPEN", "DO sleep(1)", "LOAD DATA INFILE 'x' INTO TABLE t", "WITH x AS (SELECT 1) DELETE FROM t", "SELECT sys_exec('id')"],
+      "pgsql" => ["SELECT $$a$$", "SELECT $x$ ; $x$", "SELECT pg_read_file('/etc/passwd')", "SELECT \"pg_read_file\"('/etc/passwd')", "SELECT pg_catalog.pg_ls_dir('/')",
+                  "SELECT lo_import('/etc/passwd')", "SELECT nextval('s')", "SELECT setval('s', 1)", "SELECT set_config('a.b', 'c', false)", "SELECT pg_terminate_backend(1)", "SELECT pg_sleep(9)",
+                  "SELECT * INTO u FROM t", "COPY t TO PROGRAM 'id'", "EXPLAIN (ANALYZE true, BUFFERS) INSERT INTO t VALUES (1)", "SELECT dblink('host=x', 'DELETE')",
+                  "SELECT query_to_xml('delete from t', true, true, '')", "SELECT * FROM t FOR NO KEY UPDATE", "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+                  "WITH x AS (MERGE INTO t USING u ON true WHEN MATCHED THEN DELETE) SELECT 1", "SELECT E'\\''; DELETE FROM t; --'", "SELECT U&\"pg\\005fsleep\"(1)", "DO $$ BEGIN END $$",
+                  "SELECT /* a /* b */ c */ 1", "SHOW ALL; DROP TABLE t", "LISTEN x"]
+    }
+    refused.each { |driver, list| list.each { |sql| assert_kind_of String, guard.problem(sql, driver), "#{driver}: #{sql}" } }
+    { "mysql" => ["SELECT 1 -- x", "SELECT 1 --", "SHOW TABLES", "SHOW CREATE TABLE t", "DESCRIBE t", "SELECT `update` FROM `t`", "SELECT count(*) FROM t WHERE name = 'it''s; DELETE'", "EXPLAIN SELECT 1;"],
+      "pgsql" => ["SELECT a::text, $1 FROM t", "SHOW server_version", "SELECT data #>> '{a}' FROM t", "SELECT m[1] FROM t", "SELECT 1 --1", "WITH x AS (SELECT 1) SELECT * FROM x", "SELECT \"order\" FROM \"t\""] }
+      .each { |driver, list| list.each { |sql| assert_nil guard.problem(sql, driver), "#{driver}: #{sql}" } }
+    assert_match(/space after the dashes/, guard.problem("SELECT 1 --1", "mysql"))
+    assert_match(/# comment/, guard.problem("SELECT 1 # x", "mysql"))
+    assert_match(/dollar-quoted/, guard.problem("SELECT $$a$$", "pgsql"))
   end
 
   # The sqlite3 command-line driver (no Fiddle) answers the same

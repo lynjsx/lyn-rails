@@ -73,6 +73,18 @@ class StudioProfilerTest < Minitest::Test
     assert_equal "for ••••••••", entry["response"]["preview"]["seen"]
   end
 
+  # The whole value of a parameter whose name says it is secret, whatever it is made of, also where it is repeated
+  def test_secrets_inside_other_values
+    make
+    call = ->(*args) { profiled("POST", "/_lyn/rpc", body: JSON.generate({ "fn" => "change_password", "args" => args }), headers: { "X-Lyn" => "1", "Origin" => "http://127.0.0.1:4567" }) }
+    text, entry = call.("maya nested-1 list-22 88442211", { "a" => "nested-1", "b" => ["list-22", 88_442_211] })
+    refute_secret text, "nested-1", "list-22", "88442211", "a secret of several values"
+    assert_includes JSON.generate(entry["params"]), "maya"
+    many = (1..150).to_h { |i| ["key#{i}", i] }
+    _, entry = profiled("POST", "/api/echo", body: JSON.generate(many), status: 200)
+    assert_equal ["(50 more)"], JSON.generate(entry["params"]).scan(/\(50 more\)/)
+  end
+
   def test_headers
     make
     secret = { "Authorization" => "Bearer abcdef", "Cookie" => "sid=abcdef", "X-Auth-Token" => "abcdef", "X-Vault-Secret" => "abcdef", "X-Api-Key" => "abcdef" }

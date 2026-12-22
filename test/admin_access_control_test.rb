@@ -173,6 +173,33 @@ class AdminAccessControlTest < Minitest::Test
   end
 
   # What is saved without a database is gone at the next start: the page is told, so that it doesn't offer it
+  # Lyn::Auth.users_provider as an object that looks a user up by what the sign-in form sent
+  def test_users_from_an_object
+    provider = Struct.new(:row) { def find_by_credentials(creds) = creds["email"] == row["email"] ? row : nil }
+    Lyn::Auth.configure(users_provider: provider.new({ "id" => 7, "name" => "Ana", "email" => "ana@example.com", "role" => "admin", "password_hash" => password_hash }))
+    app = make_app(admin: { require_login: true })
+    sign_in = ->(email, password) { app.handle(request("POST", "/_lyn/admin/api/login", headers: { "X-Lyn-Admin" => "1", "Content-Type" => "application/json" }, body: JSON.generate({ email: email, password: password }))) }
+    assert_equal "Ana", Lyn::Auth.attempt("email" => "ana@example.com", "password" => "s3cret-pass")["name"]
+    assert_nil Lyn::Auth.attempt("email" => "ana@example.com", "password" => "wrong")
+    # The console would have to find the account again by its id: it says what it needs, not a 500
+    res = sign_in.("ana@example.com", "s3cret-pass")
+    assert_equal [400, true], [res.status, parse(res)["error"].include?("authenticate:")]
+    assert_equal [200, []], studio(app, "impersonation").then { |status, data| [status, data["accounts"]] }, "it can't list them"
+    assert_equal 404, studio(app, "impersonation/start", { email: "ana@example.com" })[0]
+  end
+
+  # An app whose signed-in user is an object (a model), not a Hash
+  def test_users_that_are_objects
+    person = Struct.new(:id, :name, :role)
+    nobody = Struct.new(:id)
+    ENV["LYN_ADMIN_PASSWORD"] = "supersecret"
+    { person.new(1, "Maya", "admin") => 200, person.new(2, "Bob", "member") => 403, nobody.new(3) => 403, nil => 401 }.each do |user, status|
+      app = make_app
+      app.project.config.auth_resolver = ->(_req) { user }
+      assert_equal status, app.handle(request("GET", "/_lyn/admin/api/schema", headers: { "X-Lyn-Admin" => "1" })).status, user.inspect
+    end
+  end
+
   def test_without_a_database
     app = make_app
     Lyn::Permissions.create_role("From boot", permissions: %w[a.b])

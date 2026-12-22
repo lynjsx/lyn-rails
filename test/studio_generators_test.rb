@@ -151,6 +151,55 @@ class StudioGeneratorsTest < Minitest::Test
     assert_empty tree.grep(/migrations/), "no migration for a table that is there"
   end
 
+  # A Rails app's connection (ActiveRecord): its adapter says what the columns are, here PostgreSQL's
+  class RailsConnection
+    Column = Struct.new(:name, :type, :null, :default, :default_function)
+
+    attr_reader :asked
+
+    def initialize(tables)
+      @tables = tables.transform_values { |columns| columns.map { |c| Column.new(*c) } }
+      @asked = []
+    end
+
+    def adapter_name = "PostgreSQL"
+    def tables = @tables.keys
+    def table_exists?(name) = @tables.key?(name)
+    def columns(name) = @tables.fetch(name)
+    def primary_keys(name) = name == "links" ? %w[id kind] : ["id"]
+    def quote_column_name(name) = "\"#{name}\""
+    def quote(value) = "'#{value}'"
+
+    def exec_query(sql)
+      @asked << sql
+      [{ "n" => 0 }]
+    end
+  end
+
+  def test_the_table_of_a_rails_app
+    app = make_app
+    rest = [["title", :string, false, nil, nil], ["notes", :text, true, nil, nil], ["price", :decimal, false, "0", nil], ["active", :boolean, false, "f", nil],
+            ["due", :date, true, nil, nil], ["seen_at", :datetime, true, nil, nil], ["api_token", :string, true, nil, nil]]
+    Lyn::Db.connect(native: RailsConnection.new("tasks" => [["id", :integer, false, nil, "nextval('tasks_id_seq')"], *rest],
+                                                "parcels" => [["id", :uuid, false, nil, "gen_random_uuid()"], *rest], "notes" => [["id", :string, false, nil, nil], *rest],
+                                                "links" => [["id", :integer, false, nil, nil], ["kind", :string, false, nil, nil]], "blobs" => [["id", :binary, false, nil, nil], *rest]))
+    %w[tasks parcels notes].each do |table|
+      status, data = studio(app, "ui/crud", { model: table })
+      assert_equal [200, table, "/#{table}"], [status, *data.values_at("table", "route")], data.to_s
+      page = read(data["path"])
+      %w[title notes price active due].each { |name| assert_includes page, name }
+      refute_includes page, "api_token", "a secret isn't shown"
+      assert_equal table == "notes", page.include?("SecureRandom.uuid"), "only an id that nobody else makes"
+      assert_equal 200, app.handle(request("GET", data["route"])).status
+    end
+    assert_empty Dir.glob("**/migrations/*", base: @dir), "the tables are there already"
+    { "links" => /same id/, "blobs" => /neither a whole number nor text/ }.each do |table, why|
+      status, data = studio(app, "ui/crud", { model: table })
+      assert_equal [422, true], [status, data["error"].match?(why)], data.to_s
+    end
+    refute Lyn::Db.connection.native.asked.any? { |sql| sql.match?(/INSERT|UPDATE|DELETE|CREATE/i) }
+  end
+
   # The same in the browser: New, Edit and Delete of rows whose ids are text
   def test_text_ids_in_the_page
     skip "node not found" unless system("node", "--version", out: File::NULL, err: File::NULL)
@@ -476,6 +525,23 @@ class StudioGeneratorsTest < Minitest::Test
   end
 
   # --- A project folder that can't be written to ---------------------------------------------------------------------------
+
+  def test_a_component_or_a_lock_file_that_cannot_be_used
+    skip "root may read anything" if Process.uid.zero?
+    app = app_with(files: { "ui/components/card.lynr" => "def Card\n  <b>c</b>\nend\n" })
+    assert_equal 200, studio(app, "diagnostics")[0]
+    card = File.join(@dir, "ui/components/card.lynr")
+    File.chmod(0, card)
+    status, data = studio(app, "ui/export", { file: "ui/components/card.lynr" })
+    assert_equal [422, true], [status, data["error"].match?(/permission denied/i)], data.to_s
+    File.chmod(0o644, card)
+    # The component is there, and the answer says that its lock entry isn't
+    github(works)
+    FileUtils.mkdir_p(File.join(@dir, "lyn-ui.lock.json/in-the-way"))
+    status, data = studio(app, "ui/remote/install", { file: "components/Data/Badge/component/Badge.lynr" })
+    assert_equal 422, status, data.to_s
+    assert_match(/lyn-ui\.lock\.json/, data["error"])
+  end
 
   def test_a_read_only_project
     skip "root may write anywhere" if Process.uid.zero?
