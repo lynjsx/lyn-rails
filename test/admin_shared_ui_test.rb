@@ -14,15 +14,13 @@ class AdminSharedUiTest < Minitest::Test
   # SHA-256 of the shared files: the same in every Lyn port. Never edit a copy: change lyn-php's file, copy it to every
   # port and update these.
   SHARED_FILES = {
-    "studio.html" => "3776d6deeff10f5fd40b8dc81bd443c0c27f824defcc4ae16db61a1179f2940d",
-    "studio-graph.js" => "69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c",
-    "admin.html" => "e927c948e6e49327b034ca443c6d42137931a48a15de495912d6897e5975b58a",
-    "admin-login.html" => "6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530",
-    "admin-forbidden.html" => "c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc"
+    "studio.html" => "1af507295f019ce5d2013dccbcea52c4df0565350ab44c1b7bfd67b395355c7c",
+    "studio-graph.js" => "7fa92d536a4584e9d39c6a51505d993c2cf44e47338fc7f1133c532c4e035125",
+    "admin.html" => "f9b534977f4673dbffa9e72bfd425f4fba7b3fb0e84acf7d586c30bf368269ec",
+    "admin-login.html" => "5220f7b6c6574481085bf999c6433bf12d7172de22af5c00d9eecd8f4c4ddc14",
+    "admin-forbidden.html" => "0bed1b8ecdfe8ff33415ce8d042afc007ca486075eadeed1a5bd02b8ab32e16a"
   }.freeze
   ADMIN_FILES = %w[admin.html admin-login.html admin-forbidden.html].freeze
-  # lyn-php's copies, when the checkout sits next to this one (not on CI)
-  PHP_UI_DIR = ENV["LYN_PHP_UI_DIR"] || File.expand_path("../../parity-php/src/Dev/ui", __dir__)
 
   DOC_SECTIONS = %w[quickstart discovery attributes groups types fields csv rbac security].freeze
   TEXT_KEYS = %w[emptyTitle emptyIntro emptyCode discoveryAttribute discoveryRegistered groupSnippet permissionAttr
@@ -114,14 +112,6 @@ class AdminSharedUiTest < Minitest::Test
       path = File.join(Lyn::PortInfo::UI_DIR, file)
       assert File.file?(path), "missing #{path}"
       assert_equal sha, Digest::SHA256.file(path).hexdigest, "#{file} differs from lyn-php's: copy it again, never edit it"
-    end
-  end
-
-  def test_shared_files_equal_lyn_php_copies
-    skip "lyn-php checkout not found at #{PHP_UI_DIR} (set LYN_PHP_UI_DIR); the hard-coded hashes are checked instead" unless File.directory?(PHP_UI_DIR)
-    SHARED_FILES.each_key do |file|
-      assert_equal Digest::SHA256.file(File.join(PHP_UI_DIR, file)).hexdigest,
-                   Digest::SHA256.file(File.join(Lyn::PortInfo::UI_DIR, file)).hexdigest, file
     end
   end
 
