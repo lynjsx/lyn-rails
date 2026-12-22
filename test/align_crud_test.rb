@@ -6,9 +6,12 @@ require "fileutils"
 require "json"
 require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
+require_relative "support/clean_env"
 
 # `lynr make:crud`: the page it writes, opened and used in the headless browser.
 class AlignCrudTest < Minitest::Test
+  include CleanEnv
+
   def setup
     @dir = Dir.mktmpdir("lyn-crud")
     Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"

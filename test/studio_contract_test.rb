@@ -7,6 +7,7 @@ require "json"
 require "stringio"
 require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
+require_relative "support/clean_env"
 
 # Lyn Studio answers the shared page's API as lyn-php's docs/studio-api.md says: every action's guard and JSON shape.
 class StudioContractTest < Minitest::Test
@@ -120,9 +121,7 @@ class StudioContractTest < Minitest::Test
     rpc = mw["routes"].find { |r| r["kind"] == "rpc" }
     assert_equal ["save_note()", true], rpc.values_at("target", "protected")
 
-    role = ENV.delete("LYN_SPLIT_ROLE") # another test may leave it set
     assert_equal({ "self" => "app", "services" => [] }, get("services"))
-    ENV["LYN_SPLIT_ROLE"] = role if role
     assert get("graph")["components"].any? { |c| c["id"] == "Index" }
     assert_equal({ "files" => 1, "problems" => [] }, get("diagnostics"))
   end
@@ -323,6 +322,8 @@ end
 
 # lynr new writes the standard layout; old projects keep working
 class ProjectFormatTest < Minitest::Test
+  include CleanEnv
+
   def setup
     @dir = Dir.mktmpdir("lyn-format")
   end

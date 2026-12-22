@@ -2,6 +2,7 @@
 
 require "json"
 require "cgi"
+require_relative "http/response"
 require_relative "version"
 
 module Lyn
@@ -62,8 +63,8 @@ module Lyn
       # A value as JSON that is safe inside <script>: < > & ' " as \u escapes, / left as it is
       def script_json(value)
         # Only strings hold these characters; a " inside one (JSON's \") becomes \u0022 too, while the quotes that
-        # delimit strings stay
-        JSON.generate(value).gsub(/\\.|[<>&']/m) do |m|
+        # delimit strings stay. (generate_json: bytes that aren't UTF-8 must not leave the page's script without a value)
+        Http::Response.generate_json(value).gsub(/\\.|[<>&']/m) do |m|
           case m
           when '\\"' then "\\u0022"
           when "<", ">", "&", "'" then format("\\u%04X", m.ord)
@@ -73,7 +74,7 @@ module Lyn
       end
 
       def html_escape(text)
-        CGI.escapeHTML(text.to_s)
+        CGI.escapeHTML(text.to_s.dup.force_encoding(Encoding::UTF_8).scrub)
       end
     end
 

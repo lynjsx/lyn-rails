@@ -9,8 +9,11 @@ require "json"
 require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
 require_relative "../lib/lyn/lsp/server"
+require_relative "support/clean_env"
 
 class CliLspAndDevServerTest < Minitest::Test
+  include CleanEnv
+
   def test_cli_new_check_list_cache_and_clear
     Dir.mktmpdir("lynr_cli") do |dir|
       app_dir = File.join(dir, "demo")

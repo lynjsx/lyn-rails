@@ -9,9 +9,12 @@ require "open3"
 require "rbconfig"
 require "uri"
 require_relative "../lib/lyn_ruby"
+require_relative "support/clean_env"
 
 # Feature alignment with the other Lyn ports (align-features branch): each test names the gap or bug it closes.
 class AlignFeaturesTest < Minitest::Test
+  include CleanEnv
+
   def setup
     @dir = Dir.mktmpdir("lyn-align")
     Lyn::Db.reset!

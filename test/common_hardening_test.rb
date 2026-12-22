@@ -8,10 +8,13 @@ require "socket"
 require "stringio"
 require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
+require_relative "support/clean_env"
 
 # Regression tests for feedback/hardening-baseline.md (the cross-port hardening baseline, H-01..H-35).
 # Each test names the item it covers.
 class CommonHardeningTest < Minitest::Test
+  include CleanEnv
+
   ENV_KEYS = %w[LYN_APP_SECRET RACK_ENV RAILS_ENV APP_ENV LYN_ENV LYN_SERVICE_SECRET].freeze
 
   API = <<~'LYNR'

@@ -136,6 +136,15 @@ class AdminSharedUiTest < Minitest::Test
 
   # --- Served pages ---------------------------------------------------------------------------------------------------
 
+  # An account's name can hold bytes that are not UTF-8: the page's script must not be left as `const LOGIN = ;`
+  def test_script_json_and_titles_survive_invalid_utf_8
+    [+"Zo\xEB", (+"Zo\xEB").b].each do |name|
+      assert_equal %({"name":"Zo\uFFFD"}), Lyn::PortInfo.script_json({ "name" => name })
+      assert_equal "Zo\uFFFD&lt;", Lyn::PortInfo.html_escape(name + "<")
+    end
+    assert_equal '{"n":null}', Lyn::PortInfo.script_json({ "n" => Float::NAN })
+  end
+
   def test_console_page_is_the_shared_file
     app = make_app
     res = get(app, "/_lyn/admin", admin: false)
@@ -160,8 +169,7 @@ class AdminSharedUiTest < Minitest::Test
 
   def test_title_defaults_to_the_project_name
     app = make_app("name" => "Acme")
-    config = app.project.config
-    skip "Lyn::Config#name not there yet" unless config.respond_to?(:name)
+    assert_equal "Acme", app.project.config.name
     assert_equal "Acme Admin", JSON.parse(get(app, "/_lyn/admin/api/schema").body_string)["title"]
     app.admin(guard: ->(_req) { true })
     assert_equal "Acme Admin", JSON.parse(get(app, "/_lyn/admin/api/schema").body_string)["title"]

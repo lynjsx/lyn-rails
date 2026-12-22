@@ -7,6 +7,7 @@ require "json"
 require "stringio"
 require "socket"
 require_relative "../lib/lyn_ruby"
+require_relative "../lib/lyn/cli"
 
 class CliLspStudioProjectCoverageTest < Minitest::Test
   def setup
