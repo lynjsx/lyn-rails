@@ -108,6 +108,7 @@ module DevApp
   def raw(port, *lines, body: nil, to: "127.0.0.1", reset: false)
     lines += ["Content-Type: application/json", "Content-Length: #{body.bytesize}"] if body
     sock = TCPSocket.new(to, port)
+    sock.timeout = 10 # (an open hot-reload stream never ends: a failure, not a test that hangs)
     sock.setsockopt(Socket::IPPROTO_TCP, Socket::TCP_NODELAY, 1)
     sock.write("#{lines.join("\r\n")}\r\n\r\n#{body}")
     return reset!(sock) if reset
