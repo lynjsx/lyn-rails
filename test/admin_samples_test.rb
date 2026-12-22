@@ -323,6 +323,24 @@ class AdminSamplesTest < Minitest::Test
     Lyn::Auth.configure(users_provider: -> { [{ "id" => 9, "name" => "All of them" }] })
     assert_equal [9], Lyn::Auth.impersonatable_accounts.map { |a| a["id"] }, "a provider without the limit"
 
+    # Activity: a channel, an event, a task and a mail
+    eval(code["liveEmpty"].first) # rubocop:disable Security/Eval
+    assert Lyn::Live.authorized?("orders", user: { "id" => 1 })
+    refute Lyn::Live.authorized?("orders", user: nil)
+    eval(code["liveEventsEmpty"].first) # rubocop:disable Security/Eval
+    assert_equal({ "id" => 1 }, Lyn::Live.recent_events.first["payload"].transform_keys(&:to_s))
+    cleaned = 0
+    define_singleton_method(:clean_up) { cleaned += 1 }
+    eval(code["schedulesEmpty"].first, binding) # rubocop:disable Security/Eval
+    assert_equal ["clean-up"], Lyn::Schedule.run_due!(Time.new(2026, 1, 1, 3, 0))
+    assert_equal 1, cleaned
+    %w[FileStore RedisStore].each { |store| assert Lyn::Cache.const_defined?(store) && code["schedulesNote"].join(" ").include?(store) }
+    assert_empty code["schedulesNote"].grep(/lynr /).map { |c| c.delete_prefix("lynr ") } - %w[schedule:work schedule:run]
+    sent = Lyn::Mail.use(Lyn::Mail::ArrayDriver.new)
+    eval(code["mailEmpty"].first.sub("to: ...", 'to: "a@example.com"').sub("subject: ...", 'subject: "Hi"').sub("html: ...", 'html: "<b>x</b>"')) # rubocop:disable Security/Eval
+    assert_equal ["Hi"], sent.sent.map(&:subject)
+    assert_respond_to Lyn::Mail, :queue
+
     bundle = JSON.parse(Lyn::PortInfo.studio_text["bundlePlaceholder"])
     assert_equal %w[lyn-ui/v1 MyCard], bundle.values_at("schema", "name")
   end

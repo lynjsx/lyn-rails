@@ -169,7 +169,7 @@ class StudioStoresTest < Minitest::Test
   def test_a_store_that_cannot_list_its_keys
     app = make_app
     Lyn::Cache.use(Object.new.tap { |o| def o.forget(_key) = true })
-    assert_equal ["Object", false, [], nil], cache_view(app).values_at("store", "listed", "entries", "error")
+    assert_equal ["custom", false, [], nil], cache_view(app).values_at("store", "listed", "entries", "error")
     assert_equal 3, Lyn::Cache.size_of(Float::NAN), "a value JSON has no form for counts as its text"
   end
 

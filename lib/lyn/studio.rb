@@ -750,7 +750,7 @@ module Lyn
     # --- Cache: the keys, never the values (those may be what one visitor saw) ---------------------------------------
 
     def cache_payload
-      out = { "store" => Lyn::Cache.store.class.name.split("::").last, "listed" => Lyn::Cache.listed?, "entries" => [],
+      out = { "store" => Text.name_of(Lyn::Cache.store), "listed" => Lyn::Cache.listed?, "entries" => [],
               "now" => Time.now.to_i, "error" => nil }
       begin
         out["entries"] = Lyn::Cache.entries(200) || []
