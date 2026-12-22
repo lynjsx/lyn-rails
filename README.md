@@ -69,6 +69,7 @@ Then pick the topics your app needs from the lists below.
 
 ### Getting Started
 - [Getting Started, Config & `.env`](docs/getting-started.md)
+- [Project Structure & lyn.json (same in every Lyn port; upgrading)](docs/project-structure.md)
 - [How Lyn Ruby Works (concepts & glossary)](docs/concepts.md)
 - [Common Snippets & Cookbook](docs/snippets.md)
 - [CLI Commands & Scaffolding](docs/cli.md)

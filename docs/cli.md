@@ -33,7 +33,7 @@ including in CI.
 
 | Command | Description |
 | --- | --- |
-| `lynr new <dir>` | Scaffold a ready-to-run `.lynr` app (`lyn.json`, `ui/pages/`, `public/`) |
+| `lynr new <dir> [--preset=minimal\|api\|saas]` | Scaffold a ready-to-run app in the [standard layout](project-structure.md) |
 | `lynr serve [dir] [--port 8080] [--host 127.0.0.1] [--no-hot]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
 | `lynr build [dir]` | Compile every file for a production start |
 | `lynr serve [dir] --prod` | Production: from the build, no hot reload, Studio or error details |
@@ -47,7 +47,7 @@ including in CI.
 | `lynr clear [dir]` | Remove `.lyn-cache/` |
 | `lynr migrate [dir]`, `migrate:rollback [--steps N]`, `migrate:status` | Run, undo and list [migrations](database.md#schema-migrations) |
 | `lynr make:migration <name>`, `make:page`, `make:component`, `make:model` | A new file to fill in |
-| `lynr make:crud <Model> [dir] [--fields=...]` | A page to list, edit and delete a table's rows |
+| `lynr make:crud <Model> [dir] [--fields=...] [--virtual]` | A page to list, edit and delete a table's rows (`--virtual`: every row in a VirtualList, and a form to add one) |
 | `lynr ui:list`, `ui:add <Component> [dir]` | The UI kit, and a copy of one of its components |
 | `lynr queue:status`, `queue:failed`, `queue:retry <id>\|--all` | Job counts, failed jobs, and another try |
 | `lynr schedule:work [dir]`, `schedule:list [dir]` | Run due tasks every minute; list them with their next run |
@@ -68,18 +68,21 @@ lynr new my_app
 ```
 
 ```text
-Created lyn-ruby app in /home/you/my_app
+Created lyn-ruby app in /home/you/my_app (preset: minimal)
 Run: lynr serve my_app
 ```
 
-It writes `lyn.json`, `public/style.css`, and three pages: `ui/pages/layout.lynr` (header and links),
+It writes the layout every Lyn port uses ([Project structure](project-structure.md)): `lyn.json` with every
+standard key, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.rb` (loads `.env`), `public/style.css`,
+`database/migrations/`, `ui/components/counter.lynr` and three pages: `ui/pages/layout.lynr` (header and links),
 `ui/pages/index.lynr` (a counter and a button that calls a Ruby method on the server) and `ui/pages/about.lynr` (a
-static page). It does not create `.env`, `.gitignore` or `bootstrap.rb`.
+static page). `--preset=api` adds `ui/api/health.lynr`; `--preset=saas` adds sign-in pages, a users migration,
+a dashboard, and the database, queue and live setup in `app/boot.rb`. The app's name comes from the folder.
 
 > If the folder already contains files with those names, `lynr new` keeps them and says so.
 > Run it on a new folder.
 
-`lynr new` without a folder name prints `Usage: lynr new <directory>` and exits with status 1.
+`lynr new` without a folder name prints `Usage: lynr new <directory> [--preset=minimal|api|saas]` and exits with status 1.
 
 ## `lynr make:crud` and the UI kit
 
@@ -90,7 +93,7 @@ lynr make:crud Task --ability=tasks.manage  # who may open it; --public asks for
 ```
 
 ```text
-Created /app/db/migrations/20261218101530_create_tasks.rb, and the table tasks
+Created /app/database/migrations/20261218101530_create_tasks.rb, and the table tasks
 Created /app/ui/pages/tasks.lynr: open /tasks
 It asks for sign-in (auth). Without sign-in in the app yet: lynr new --preset=saas shows one.
 ```

@@ -58,23 +58,34 @@ lynr new my_app
 ```
 
 ```text
-Created lyn-ruby app in /home/you/my_app
+Created lyn-ruby app in /home/you/my_app (preset: minimal)
 Run: lynr serve my_app
 ```
 
-`lynr new` creates these files:
+`lynr new` creates the standard layout every Lyn port uses (see [Project structure](project-structure.md)):
 
 ```text
 my_app/
-├── lyn.json              # App settings (where your files are, navigation mode)
+├── lyn.json              # App settings: name, folders, bootstrap, database, port
+├── .env                  # APP_ENV, APP_NAME, a random APP_KEY (never commit it)
+├── .gitignore            # .env, .lyn-cache/, database/*.sqlite
+├── app/
+│   └── boot.rb           # Runs first: loads .env; connect a database, queue jobs, live channels here
+├── database/
+│   └── migrations/       # lynr make:migration writes here; app.sqlite is created on first use
 ├── public/
 │   └── style.css         # Static files, served as-is at /style.css
 └── ui/
+    ├── components/
+    │   └── counter.lynr  # A component the home page uses
     └── pages/
         ├── layout.lynr   # Wraps every page: header with Home and About links
         ├── index.lynr    # The home page, GET /
         └── about.lynr    # GET /about
 ```
+
+`--preset=api` adds a JSON endpoint in `ui/api/`; `--preset=saas` adds sign-in pages, a users migration and a
+dashboard.
 
 Start the development server:
 
@@ -310,15 +321,20 @@ If a page you created is missing from this list, its component name probably doe
 
 ## Project Structure
 
-As an app grows, this layout works well. Only `lyn.json` and `ui/pages/` are required. `lynr new` does not create
-`.env`, `.gitignore`, `bootstrap.rb` or the other folders: add them when you need them.
+As an app grows, this layout works well. Only `lyn.json` and `ui/pages/` are required. Older apps keep
+`bootstrap.rb` next to `lyn.json` and `db/migrations`; that still works (see
+[Project structure](project-structure.md#compatibility)).
 
 ```text
 my_app/
 ├── .env                  # Local environment variables (keep it out of Git)
 ├── .gitignore            # List .env and .lyn-cache/ here
-├── lyn.json              # App config (sources, pages, navigation, public, bootstrap)
-├── bootstrap.rb          # Startup hook (Env, Db, Cache, Queue jobs, Schedule, live channels)
+├── lyn.json              # App config (name, pages, components, bootstrap, database, port)
+├── app/
+│   └── boot.rb           # Startup hook (Env, Db, Cache, Queue jobs, Schedule, live channels)
+├── database/
+│   ├── app.sqlite        # The default SQLite database (lyn.json "database")
+│   └── migrations/       # Migrations, run in file-name order
 ├── public/
 │   └── style.css         # Static assets served directly
 └── ui/
@@ -345,16 +361,20 @@ my_app/
 
 ## `lyn.json` Reference
 
-This is the file `lynr new` writes, plus the optional `bootstrap` key:
+This is the file `lynr new` writes (the same keys in every Lyn port):
 
 ```json
 {
-  "sources": ["ui"],
+  "name": "My App",
   "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "public": "public",
-  "bootstrap": "bootstrap.rb"
+  "bootstrap": "app/boot.rb",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }
 ```
 
@@ -366,6 +386,11 @@ This is the file `lynr new` writes, plus the optional `bootstrap` key:
 | `public` | `"public"` | Folder of static files served as they are. |
 | `bootstrap` | none | Ruby file loaded once when the app starts. Without this key, no bootstrap file is loaded. |
 | `cache` | `".lyn-cache"` | Folder that `lynr build` and `lynr cache` write compiled output to and `lynr clear` deletes. |
+| `name` | none | The app's name: the Admin Console's title (`<name> Admin`). |
+| `components` | `"ui/components"` | Where `lynr ui:add`, `lynr make:component` and Studio's UI kit put components. |
+| `database` | none | The default SQLite database, used when the bootstrap connects none. Opened on the first query. |
+| `migrations` | `"database/migrations"` | The migrations folder (`db/migrations` is still read when only that one exists). |
+| `port` | `8080` | The port `lynr serve` listens on unless `--port` is given. |
 
 All paths are relative to the folder that holds `lyn.json`. Other keys are ignored. In particular, there is no
 `lyn.json` switch for Lyn Studio: it is on whenever hot reload is on (`lynr serve` without `--no-hot`).
@@ -376,12 +401,12 @@ Settings that change between your laptop and production (ports, passwords, API k
 variables, not in code. Lyn includes `Lyn::Env` to read them and to load a `.env` file, with no `dotenv` gem
 required.
 
-First, make sure Lyn runs your startup file: add `"bootstrap": "bootstrap.rb"` to `lyn.json` (see above). Then
-load `.env` in `bootstrap.rb` (or in `config/initializers/lyn.rb` in a Rails app):
+`lynr new` already loads `.env` in `app/boot.rb`, the startup file lyn.json names in `"bootstrap"` (in a Rails
+app, use `config/initializers/lyn.rb`):
 
 ```ruby
-# bootstrap.rb
-Lyn::Env.load(File.expand_path(".env", __dir__))
+# app/boot.rb
+Lyn::Env.load(File.expand_path("../.env", __dir__))
 
 PORT      = Lyn::Env.int("PORT", 8080)
 DEBUG     = Lyn::Env.bool("LYN_DEBUG", false)

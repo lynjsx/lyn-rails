@@ -161,14 +161,14 @@ Differences on a native connection:
 ## Schema Migrations
 
 ```bash
-lynr make:migration create_posts      # db/migrations/20261218101530_create_posts.rb
+lynr make:migration create_posts      # database/migrations/20261218101530_create_posts.rb
 lynr migrate                          # run the ones this database hasn't had, as one batch
 lynr migrate:status
 lynr migrate:rollback --steps 1       # undo the last batch
 ```
 
 ```ruby
-# db/migrations/20261218101530_create_posts.rb
+# database/migrations/20261218101530_create_posts.rb
 Lyn::Db.migration do
   up do |schema, db|
     schema.create("users") do |t|
@@ -212,7 +212,7 @@ The builder writes the SQL of the connection's database (SQLite, PostgreSQL, MyS
 record commit together; never edit one that already ran somewhere, add a new one.
 
 ```sql
--- db/migrations/20261218101600_add_author.sql: plain SQL works too (lynr make:migration add_author --sql)
+-- database/migrations/20261218101600_add_author.sql: plain SQL works too (lynr make:migration add_author --sql)
 ALTER TABLE posts ADD COLUMN author TEXT NOT NULL DEFAULT 'anonymous';
 -- down
 ALTER TABLE posts DROP COLUMN author;
@@ -220,7 +220,7 @@ ALTER TABLE posts DROP COLUMN author;
 
 ```ruby
 # From Ruby: a folder, or a list of [name, SQL or callable]
-Lyn::Db::Migrator.new.run_dir("db/migrations")                          # => ["20261218101530_create_posts", ...]
+Lyn::Db::Migrator.new.run_dir("database/migrations")                          # => ["20261218101530_create_posts", ...]
 Lyn::Db::Migrator.new(Lyn::Db.connection(:analytics)).run([["001_hits", "CREATE TABLE hits (url TEXT);"]])
 ```
 

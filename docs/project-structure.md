@@ -1,0 +1,123 @@
+# Project structure and lyn.json
+
+Every Lyn port (PHP, Go, Python, Ruby, and the rest) uses the same project layout and the same `lyn.json`
+keys, so a Lyn app looks the same whatever language runs it. This page is the same in every port; only the
+code-entry file and the namespace syntax change. In lyn-ruby the code entry is `app/boot.rb`, and source
+folders have no namespace (Ruby components are found by name, across the whole app).
+
+## The layout
+
+`lynr new my-app` creates:
+
+```
+my-app/
+├── lyn.json              the project's settings (below)
+├── .env                  APP_ENV, APP_KEY (random), APP_NAME, DB settings; never committed
+├── .gitignore            .env, the cache, database/*.sqlite
+├── ui/
+│   ├── pages/            pages: ui/pages/index.lynr is /, ui/pages/layout.lynr wraps them
+│   └── components/       components the pages use
+├── public/               static files (images, CSS, favicon), served as they are
+├── database/
+│   ├── app.sqlite        the default SQLite database (created on first use, gitignored)
+│   └── migrations/       migrations, run in file-name order
+├── app/                  server code in Ruby, with the bootstrap (lyn-ruby: app/boot.rb)
+└── tests/                optional
+```
+
+lyn-ruby needs no Gemfile in a new app (the gem has no runtime dependencies); add one when the app uses other
+gems.
+
+Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
+`.lynr` file under a source folder belongs to the project.
+
+## lyn.json
+
+```json
+{
+  "name": "My App",
+  "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
+  "cache": ".lyn-cache",
+  "navigation": "spa",
+  "bootstrap": "app/boot.rb",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
+}
+```
+
+Every key may be left out; the default is used then. `lynr new` writes them all so they are easy to find and
+change. Paths are relative to the folder lyn.json is in (absolute paths work too).
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |
+| `sources` | The source folders. Ruby has no namespaces, so it is a list (`["ui"]`) | `["ui"]` |
+| `pages` | The pages folder; `false` for none (`route` lines still work) | `ui/pages` |
+| `components` | The components folder: where `lynr ui:add`, Studio's UI kit and the generators put components | `ui/components` |
+| `public` | Static files, served as they are (never dotfiles) | `public` |
+| `cache` | Compiled files and the cache's data | `.lyn-cache` |
+| `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
+| `bootstrap` | The code every entry point runs first: `.env`, the database, auth, context | none |
+| `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
+| `migrations` | The migrations folder: `lynr migrate`, `lynr make:migration`, Studio's Migrations tab | `database/migrations` |
+| `port` | The port `lynr serve` listens on unless `--port` is given | `8080` |
+
+lyn-ruby: any `navigation` value other than `"spa"` (such as `"mpa"` or `"ssr"`) means `"mpa"`. A
+`Lyn::Db.connect` in `app/boot.rb` can open another database (or `Lyn::Db.use_active_record` in a Rails app);
+`database` is the SQLite fallback.
+
+## Folder names and case
+
+The standard folders are lowercase: `ui/pages`, `ui/components`. A port may keep another case only where its
+language has a hard rule that requires it.
+
+**lyn-ruby has no such rule.** Folders are lowercase, and so are file names, as usual in Ruby:
+`ui/pages/index.lynr`, `ui/pages/users/show.lynr`, `ui/components/counter.lynr`. A page file's URL comes from
+its path, and its page component is the one named after the file (`index.lynr` → `def Index`,
+`not_found.lynr` → `def NotFound`). Components are found by name, so a component's name must be unique in the
+app; its file name doesn't matter.
+
+## Compatibility
+
+Projects made before this layout keep working unchanged:
+
+- lyn-ruby: every key it read before (`sources`, `pages`, `public`, `cache`, `navigation`, `bootstrap`) means
+  what it meant, and a `bootstrap.rb` at the project's root works as before when lyn.json names it. The old
+  migrations folder `db/migrations` is still read when `database/migrations` doesn't exist and lyn.json sets no
+  `migrations`; Lyn then prints one line naming the new folder:
+  `[lyn-ruby] lyn.json: the migrations folder is now database/migrations (still reading db/migrations; ...)`.
+  Set `LYN_QUIET_NOTICES=1` to hide it.
+- Other ports read their old keys and folders too (for example COBOL's `src/`, Lua's `sourceDir`, Java's and
+  OCaml's `title`, `data/`, `storage/`) and print one line naming the new key or folder, such as
+  `lyn.json: "title" is now "name"`.
+
+`lynr new` only writes the standard layout.
+
+## What `lynr new` writes
+
+Every preset (`--preset=minimal`, the default, `--preset=api` and `--preset=saas`) writes the same base:
+`lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.rb`,
+`public/style.css`, `ui/pages/`, `ui/components/`, `database/migrations/` (empty folders get a `.gitkeep`). The
+presets differ in what is in them:
+
+| Preset | ui/pages | ui/components | Other |
+| --- | --- | --- | --- |
+| `minimal` (default) | layout, index, about | counter | no database code (`database` still works) |
+| `api` | layout, index, about | counter | `ui/api/health.lynr` endpoint |
+| `saas` | default + auth/login, auth/signup, dashboard | counter | users migration, `ui/api/auth.lynr`, the database, queue and live setup in `app/boot.rb` |
+
+The app's name comes from its folder: `lynr new my-shop` names it "My Shop" in `lyn.json` and `.env`.
+
+## Upgrading an existing project
+
+Nothing has to change. To use the standard layout:
+
+1. Move `bootstrap.rb` to `app/boot.rb` and set `"bootstrap": "app/boot.rb"`. Paths in it that use `__dir__`
+   now start one folder lower: `File.expand_path(".env", __dir__)` becomes
+   `File.expand_path("../.env", __dir__)`.
+2. Move `db/migrations` to `database/migrations` (`git mv db/migrations database/migrations`), and SQLite files
+   to `database/` if you like (change the path in `Lyn::Db.connect`, or drop the connect and set `database`).
+3. Add the keys you want: `name`, `components`, `database`, `migrations`, `port`.

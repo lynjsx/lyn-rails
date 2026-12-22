@@ -7,7 +7,7 @@
 
 ```bash
 gem install lyn-ruby             # or in Gemfile: gem "lyn-ruby", "~> 0.9"
-lynr new my_app && cd my_app      # scaffold lyn.json, ui/pages/, public/
+lynr new my_app && cd my_app      # standard layout: lyn.json, .env, app/boot.rb, ui/pages, ui/components, public, database/
 lynr check --format=json          # Prism + JSX compile check (text|json|github; exit 0/1)
 lynr list --json                  # inspect discovered pages, endpoints, RPCs, components
 lynr serve --port 8080            # dev server + state-preserving HMR + Studio (/_lyn/studio) + Admin (/_lyn/admin)
@@ -18,7 +18,7 @@ lynr serve --split                # one process per `service "name"`; lynr split
 bundle exec rake test             # run Minitest / Lyn::Testing::AppTester suite
 ```
 
-Project config (`lyn.json`): `{"sources": ["ui"], "pages": "ui/pages", "cache": ".lyn-cache", "navigation": "spa", "public": "public", "bootstrap": "bootstrap.rb"}`. Set `"pages": false` to use explicit `route` declarations only; `"navigation": "mpa"` disables SPA navigation. `bootstrap.rb` runs once at startup (loaded by `serve`, `check`, `list`, `cache`, `queue:work`, `schedule:run`, and `AppTester`).
+Project config (`lyn.json`, the same keys in every Lyn port): `{"name": "My App", "pages": "ui/pages", "components": "ui/components", "public": "public", "cache": ".lyn-cache", "navigation": "spa", "bootstrap": "app/boot.rb", "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}` (`sources` defaults to `["ui"]`). Set `"pages": false` to use explicit `route` declarations only; `"navigation": "mpa"` disables SPA navigation. `database` is the SQLite database used when the bootstrap connects none. Older projects with a root `bootstrap.rb` and `db/migrations` keep working. The bootstrap (`app/boot.rb`) runs once at startup (loaded by `serve`, `check`, `list`, `cache`, `queue:work`, `schedule:run`, and `AppTester`).
 
 ## Writing `.lynr` Files
 
@@ -87,6 +87,7 @@ end
 Online docs: https://lynjsx.com/ruby/docs
 
 - [Getting Started, Config & .env](https://raw.githubusercontent.com/lynjsx/lyn-ruby/main/docs/getting-started.md): install, `lynr new`, `lyn.json`, `Lyn::Env`
+- [Project Structure & lyn.json](https://raw.githubusercontent.com/lynjsx/lyn-ruby/main/docs/project-structure.md): the layout and lyn.json keys every Lyn port shares, compatibility, upgrading
 - [How Lyn Ruby Works](https://raw.githubusercontent.com/lynjsx/lyn-ruby/main/docs/concepts.md): server vs browser execution model, islands, glossary
 - [Common Snippets & Cookbook](https://raw.githubusercontent.com/lynjsx/lyn-ruby/main/docs/snippets.md): copy-paste recipes for forms, search, modals, jobs, uploads, `live()`
 - [CLI Commands & Scaffolding](https://raw.githubusercontent.com/lynjsx/lyn-ruby/main/docs/cli.md): full `lynr` CLI reference
