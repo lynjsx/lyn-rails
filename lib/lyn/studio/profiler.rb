@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "cgi"
 require "json"
 require "securerandom"
 require "uri"
@@ -8,14 +9,19 @@ module Lyn
   # Lyn Studio's request profiler: the last requests of this process with their route, parameters, headers, user,
   # response and SQL (each statement, its bindings, rows and time). Secrets are redacted before an entry is kept:
   # cookies and authorization headers, values under keys such as password or token, server function arguments by
-  # their parameter names, and the SQL bindings that repeat them or look like a password hash. (lyn-php: Profiler)
+  # their parameter names, and the SQL bindings that go to such a column or look like a password hash. What can't be
+  # parsed (cut-off JSON, a URL, a page) is redacted as text, and a value redacted in one place is redacted wherever
+  # else the entry repeats it: the path, a header, an error message, SQL. (lyn-php: Profiler)
   class RequestProfiler
     MAX_ENTRIES = 100
     MAX_BODY_CHARS = 4096
     MASK = "••••••••"
     REDACT_HEADERS = %w[cookie set-cookie authorization x-csrf-token x-api-key proxy-authorization].freeze
-    REDACT_KEYS = %w[password password_confirmation passwd pwd passphrase secret token access_token refresh_token api_key
-                     apikey private_key credit_card cvv ssn].freeze
+    # (compared with a name's letters and digits only: apiKey, api_key and api-key are one)
+    REDACT_KEYS = %w[password passwd pwd passphrase secret token apikey privatekey credential authorization creditcard
+                     cardnumber cvv].freeze
+    # A password hash, or a signed token, says what it is wherever it is
+    HASH_OR_TOKEN = /\$(?:2[abxy]|argon2(?:id?|d))\$[^\s"'<>&]+|\bpbkdf2[_:$-][^\s"'<>&]+|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/
 
     def initialize
       @entries = []
@@ -26,43 +32,46 @@ module Lyn
     # param_names: a callable giving a server function's parameter names (nil when unknown)
     def record(req:, res:, duration_ms:, queries: [], route: nil, error: nil, user: nil, impersonating: false, param_names: nil)
       secrets = {}
+      collect_secrets(req.query, nil, secrets)
+      collect_secrets(route["params"], nil, secrets) if route
       body = extract_body(req, secrets)
       rpc = nil
       if body.is_a?(Hash) && (body.key?("fn") || body.key?("batch"))
         body = redact_rpc(body, secrets, param_names)
         rpc = body
       end
+      seen = method(:forget).curry[secrets]
       res_body = res.body.is_a?(Array) ? res.body.join : nil # (a stream is never read here)
       entry = {
         "id" => SecureRandom.hex(4),
         "time" => Time.now.strftime("%H:%M:%S"),
         "timestamp" => Time.now.to_f,
         "method" => req.method.to_s,
-        "uri" => req.query_string.to_s.empty? ? req.path.to_s : "#{req.path}?#{req.query_string}",
-        "path" => req.path.to_s,
+        "uri" => redact_text(req.query_string.to_s.empty? ? req.path.to_s : "#{req.path}?#{req.query_string}", secrets),
+        "path" => seen.(req.path.to_s),
         "ip" => req.remote_ip.to_s,
         "status" => res.status.to_i,
         "durationMs" => duration_ms.round(2),
         "memoryMb" => memory_mb,
-        "route" => route && sanitize(route),
+        "route" => route && seen.(sanitize(route)),
         "params" => {
-          "query" => sanitize(req.query),
-          "route" => sanitize(route ? route["params"] || {} : {}),
-          "body" => body,
-          "rpc" => rpc
+          "query" => seen.(sanitize(req.query)),
+          "route" => seen.(sanitize(route ? route["params"] || {} : {})),
+          "body" => body.is_a?(String) ? redact_text(body, secrets) : seen.(body),
+          "rpc" => seen.(rpc)
         },
-        "headers" => redact_headers(req.headers),
+        "headers" => redact_headers(req.headers, secrets),
         "context" => { "user" => user_summary(user), "isImpersonating" => impersonating, "values" => {} },
         "response" => {
           "status" => res.status.to_i,
           "size" => res_body ? res_body.bytesize : nil,
-          "headers" => redact_headers(res.headers),
-          "preview" => res_body && preview(res_body, res.headers["content-type"].to_s)
+          "headers" => redact_headers(res.headers, secrets),
+          "preview" => res_body && preview(res_body, res.headers["content-type"].to_s, secrets)
         },
         "queryCount" => queries.length,
         "totalSqlMs" => queries.sum { |q| q["durationMs"].to_f }.round(2),
         "queries" => queries.first(50).map { |q| redact_query(q, secrets) },
-        "error" => error
+        "error" => error && redact_text(error.to_s, secrets)
       }
       @mutex.synchronize do
         @entries.unshift(entry)
@@ -116,20 +125,66 @@ module Lyn
         return sanitize(form)
       end
       return "(multipart body, #{raw.bytesize} bytes)" if type.include?("multipart/")
-      text = raw.dup.force_encoding(Encoding::UTF_8).scrub
+      text = forget(secrets, utf8(raw)) # before the cut, which could leave half a secret
       text.length > MAX_BODY_CHARS ? "#{text[0, MAX_BODY_CHARS]}… (truncated)" : text
     rescue StandardError
       nil
     end
 
-    def preview(body, type)
+    def preview(body, type, secrets)
       return nil if body.empty?
-      if type.include?("json")
+      if type.include?("json") || body.lstrip.start_with?("{", "[")
         data = JSON.parse(body) rescue nil
-        return sanitize(data) if data.is_a?(Hash) || data.is_a?(Array)
+        return forget(secrets, sanitize(data)) if data.is_a?(Hash) || data.is_a?(Array)
       end
-      text = body.dup.force_encoding(Encoding::UTF_8).scrub
-      text.length > 512 ? "#{text[0, 512]}…" : text
+      text = forget(secrets, utf8(body))
+      redact_text(text.length > 512 ? "#{text[0, 512]}…" : text, secrets)
+    end
+
+    # Takes out the values redacted elsewhere in this request (not ones so short that they are in every text)
+    def forget(secrets, value)
+      case value
+      when Hash then value.to_h { |k, v| [k, forget(secrets, v)] }
+      when Array then value.map { |v| forget(secrets, v) }
+      when String
+        value = utf8(value).gsub(HASH_OR_TOKEN, MASK)
+        value = value.gsub(%r{(://[^/\s:@"]*:)[^/\s@"]+@}) { "#{$1}#{MASK}@" } # (a connection's URL in an error message)
+        forms = secrets.keys.select { |s| s.length >= 4 }.flat_map do |s|
+          [s, JSON.generate(s)[1...-1], URI.encode_www_form_component(s), URI.encode_uri_component(s), CGI.escapeHTML(s)]
+        end
+        forms.empty? ? value : value.gsub(Regexp.union(forms.uniq.sort_by { |s| -s.length }), MASK)
+      else value
+      end
+    end
+
+    # Redacts the values of sensitive names in text that isn't parsed: JSON that is cut off or broken, a hash as Ruby
+    # prints it, a form or a URL's query, a page's fields, and password hashes and signed tokens anywhere
+    def redact_text(text, secrets)
+      text = forget(secrets, utf8(text))
+      mask = ->(m) { sensitive?(decoded(m[:key])) ? "#{m[:before]}#{MASK}" : m[0] }
+      # "password": "abc or password: "abc, whose end may be missing
+      text = text.gsub(/(?<before>(?:"(?<key>(?:[^"\\]|\\.)*+)"\s*(?::|=>)|\b(?<key>\w+):)\s*)(?:"(?:[^"\\]|\\.)*+"?|[^\s,}\]"\[{:]+)/m) { mask.($~) }
+      # "tokens": [... or "args": [...: where it ends isn't known, and arguments go by position. All that follows goes
+      text.scan(/"(?:[^"\\]|\\.)*+"\s*(?::|=>)\s*[\[{]/m) do |list|
+        ends = $~.end(0)
+        key = list[/\A"((?:[^"\\]|\\.)*+)"/m, 1]
+        next unless key == "args" || sensitive?(key)
+        text = text[0, ends] + MASK
+        break
+      end
+      text = text.gsub(/(?<before>(?:\A|[?&;\s])(?<key>[^=&?;\s"<>]{1,200})=)[^&;\s"<>]+/) { mask.($~) }
+      text = text.gsub(/(?<before>\bname="(?<key>[^"]*)"[^<>]*?\s(?:value|content)=")[^"]+/) { mask.($~) }
+      text.gsub(/(?<before>\bname="(?<key>[^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--).)+/m) { mask.($~) } # (a part of a multipart body)
+    end
+
+    def decoded(name)
+      utf8(URI.decode_www_form_component(name))
+    rescue ArgumentError
+      name
+    end
+
+    def utf8(text)
+      text.dup.force_encoding(Encoding::UTF_8).scrub
     end
 
     # The browser sends a server function's arguments by position: they are redacted by the parameters' names
@@ -145,8 +200,8 @@ module Lyn
       redacted = args.each_with_index.map do |value, i|
         # A function that isn't known can't be matched by name: keep nothing that could be a secret
         name = names && (names[i] || names.last)
-        if names.nil? ? value.is_a?(String) : (name && sensitive?(name))
-          secrets[value] = true if value.is_a?(String) && !value.empty?
+        if names.nil? ? value.is_a?(String) || value.is_a?(Array) : (name && sensitive?(name))
+          remember_secret(value, secrets)
           MASK
         else
           value
@@ -156,14 +211,15 @@ module Lyn
     end
 
     def redact_query(query, secrets)
+      query = query.merge("sql" => forget(secrets, query["sql"].to_s))
       bindings = query["bindings"]
       return query unless bindings.is_a?(Array) && !bindings.empty?
       columns = placeholder_columns(query["sql"].to_s)
       redacted = bindings.each_with_index.map do |value, i|
         column = columns[i]
         hit = (column && sensitive?(column)) ||
-              (value.is_a?(String) && (secrets[value] || value.match?(/\A(?:\$(?:2[abxy]|argon2i|argon2id)\$|pbkdf2)/)))
-        hit ? MASK : value
+              ((value.is_a?(String) || value.is_a?(Numeric)) && secrets[utf8(value.to_s)])
+        hit ? MASK : forget(secrets, value)
       end
       query.merge("bindings" => redacted)
     end
@@ -198,12 +254,25 @@ module Lyn
       case value
       when Hash then value.each { |k, v| collect_secrets(v, k.to_s, secrets, depth + 1) }
       when Array then value.each { |v| collect_secrets(v, key, secrets, depth + 1) }
-      else secrets[value] = true if key && sensitive?(key) && value.is_a?(String) && !value.empty?
+      else remember_secret(value, secrets) if (key && sensitive?(key)) || (value.is_a?(String) && utf8(value).match?(HASH_OR_TOKEN))
       end
     end
 
-    def redact_headers(headers)
-      (headers || {}).to_h { |k, v| [k.to_s, REDACT_HEADERS.include?(k.to_s.downcase) ? MASK : (v.is_a?(Array) ? v.join(", ") : v.to_s)] }
+    def remember_secret(value, secrets)
+      case value
+      when Array then value.each { |v| remember_secret(v, secrets) }
+      when Hash then value.each_value { |v| remember_secret(v, secrets) }
+      when String then secrets[utf8(value)] = true unless value.empty? || value == MASK
+      when Numeric then secrets[value.to_s] = true if value.to_s.length >= 4
+      end
+    end
+
+    def redact_headers(headers, secrets)
+      (headers || {}).to_h do |k, v|
+        name = k.to_s
+        next [name, MASK] if REDACT_HEADERS.include?(name.downcase) || sensitive?(name)
+        [name, redact_text(v.is_a?(Array) ? v.join(", ") : v.to_s, secrets)] # (Referer and Location have URLs)
+      end
     end
 
     def sanitize(value, depth = 0)
@@ -227,8 +296,9 @@ module Lyn
     end
 
     def sensitive?(key)
-      lower = key.to_s.downcase
-      REDACT_KEYS.any? { |pat| lower.include?(pat) }
+      name = key.to_s
+      letters = name.downcase.gsub(/[^a-z0-9]+/, "")
+      REDACT_KEYS.any? { |pat| letters.include?(pat) } || name.match?(/(?:\A|[^a-z])ssn(?:\z|[^a-z])/i)
     end
   end
 end
