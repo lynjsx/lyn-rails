@@ -23,4 +23,5 @@ tmp/
 *.db
 storage/
 coverage/
+!/test/coverage/
 .lyn-test-*/

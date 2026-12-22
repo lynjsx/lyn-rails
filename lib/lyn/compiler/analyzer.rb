@@ -107,6 +107,24 @@ module Lyn
         @jsx_nodes.each { |n| walk.call(n) }
       end
 
+      # Where to show an operator with nothing after it (`total = 1 +` and then `end`): Prism names the token that can't
+      # follow it, at the start of a later line (or, before Prism 1.0, the end of the operator's line); the place to fix
+      # is the operator
+      def dangling_operator_at(src, message, line, col)
+        return [line, col] unless message.include?("expected an expression after the operator")
+        lines = src.split("\n", -1)
+        target = line
+        if lines[line - 1].to_s[0, col].to_s.strip.empty?
+          target -= 1
+          target -= 1 while target >= 1 && lines[target - 1].to_s.match?(/\A\s*(#.*)?\z/)
+          return [line, col] if target < 1
+        end
+        code = lines[target - 1].to_s.rstrip
+        code = code.sub(/\s+#[^"'`]*\z/, "") unless code.match?(%r{[-+*/%&|^<>=!~,.]\z|\b(and|or|not)\z})
+        return [line, col] if target == line && col < code.length
+        [target, [code.length - 1, 0].max]
+      end
+
       def initialize(source, file: "<eval>")
         @raw = source.to_s
         @file = file
@@ -119,12 +137,8 @@ module Lyn
         if prism_res.failure?
           err = prism_res.errors.first
           loc = err.location
-          raise CompileError.new(
-            err.message,
-            file: @file,
-            line: loc.start_line,
-            col: loc.start_column + 1
-          )
+          line, col = dangling_operator_at(parsed_jsx.ruby_source, err.message, loc.start_line, loc.start_column)
+          raise CompileError.new(err.message, file: @file, line: line, col: col + 1)
         end
 
         @ruby_src = parsed_jsx.ruby_source
