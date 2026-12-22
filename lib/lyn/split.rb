@@ -9,6 +9,7 @@ module Lyn
   # `lynr serve --split`: one process for each `service "name"` of the app, on this machine, and the app itself in front
   # of them. A service that stops is started again; all of them stop with the app.
   class Split
+    class Error < Lyn::Error; end
     EXE = File.expand_path("../../exe/lynr", __dir__)
 
     Node = Struct.new(:service, :port, :pid, :watcher, keyword_init: true) do
