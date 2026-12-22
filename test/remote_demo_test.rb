@@ -108,6 +108,25 @@ class RemoteDemoTest < Minitest::Test
     assert_empty processes_with(marker)
   end
 
+  # One in a session of its own isn't in the group that is stopped. The answer doesn't wait for it either, nor does the
+  # time limit when the demo itself never answers
+  def test_a_process_that_leaves_the_group_does_not_hold_studio
+    escaped = File.join(@dir, "escaped")
+    leave = "fork { Process.setsid; File.write('#{escaped}', Process.pid.to_s); sleep 60 }; sleep 0.05 until File.size?('#{escaped}')"
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_includes page(shows("#{leave}; 'shown'")), "<pre>shown</pre>"
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 15
+    Process.kill(:KILL, File.read(escaped).to_i)
+    File.delete(escaped)
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    assert_match(/longer than 3 seconds/, assert_raises(Lyn::RemoteDemo::Error) { page(shows("#{leave}; sleep"), time_limit: 3) }.message)
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 10
+    Process.kill(:KILL, File.read(escaped).to_i)
+    File.delete(escaped)
+  ensure
+    Process.kill(:KILL, File.read(escaped).to_i) if File.size?(escaped)
+  end
+
   def test_too_much_output_is_refused
     e = assert_raises(Lyn::RemoteDemo::Error) { page(shows("'x' * 300_000"), max_output: 100 * 1024) }
     assert_match(/larger than 100 KB/, e.message)

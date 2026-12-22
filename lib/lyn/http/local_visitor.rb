@@ -76,7 +76,7 @@ module Lyn
       # Whether a Host header names this computer: localhost, *.localhost, 127.0.0.1 or [::1], with any port
       def local_host?(host)
         name = host_name(host)
-        name == "localhost" || name.end_with?(".localhost") || loopback?(name)
+        name.end_with?(".localhost") || loopback?(name) # ("localhost" too)
       end
 
       # The name in a Host header, lowercased, without its port or IPv6 brackets; "" when it names none

@@ -170,7 +170,7 @@ module Lyn
       # RPC calls and JSON bodies get the smaller config.max_json_bytes; anything else (uploads) max_body_bytes
       def body_limit_for(env)
         cfg = @project.config
-        media = env["CONTENT_TYPE"].to_s.split(";").first.to_s.strip.downcase
+        media = env["CONTENT_TYPE"].to_s.scrub.split(";").first.to_s.strip.downcase
         json = env["PATH_INFO"].to_s == cfg.rpc_path || media == "application/json" || media.end_with?("+json")
         limits = [cfg.max_body_bytes, (cfg.max_json_bytes if json)].compact
         limits.min

@@ -31,6 +31,8 @@ module Lyn
     HEADER = "x-lyn-admin"
     HOSTS_ENV = "LYN_ADMIN_HOSTS"
     COOKIE_NAME = "_lyn_admin_session"
+    GUARD_HEADERS = %w[Host Origin Sec-Fetch-Site].freeze
+    private_constant :GUARD_HEADERS
     MAX_LOGIN_ATTEMPTS = 10
     LOGIN_WINDOW_SECS = 60
     MAX_LOGIN_BUCKETS = 4096
@@ -207,6 +209,10 @@ module Lyn
       @project.refresh! if @project.config.hot_reload
       sub = request.path.delete_prefix(@prefix)
       is_api = sub.start_with?("/api/")
+
+      if (name = GUARD_HEADERS.find { |header| request.unreadable_header?(header) })
+        return with_security_headers(Http::Response.json({ "ok" => false, "error" => "The #{name} header isn't readable text" }, status: 403))
+      end
 
       # Always enforce Host allow-list (and loopback peer in unauthenticated dev mode)
       if (host_err = host_error(request))
@@ -1359,6 +1365,11 @@ module Lyn
       quick_login_offered? && request.from_this_machine?
     end
 
+    # The developer, but at a name such as myapp.test: the login page says that the quick sign-in works at localhost
+    def developer_at_another_name?(request)
+      quick_login_offered? && request.local_visitor? && !request.from_this_machine? && has_db_users_table?
+    end
+
     def quick_login_offered?
       @allow_loopback_dev && !Lyn::Auth.production? && !access_configured?
     end
@@ -1737,6 +1748,7 @@ module Lyn
         "studioUrl" => studio_href.is_a?(String) && !studio_href.empty? ? studio_href : nil,
         "devAccounts" => accounts
       }
+      login["openAtLocalhost"] = true if request && developer_at_another_name?(request)
       render_page("admin-login.html", "__LOGIN_JSON__" => Lyn::PortInfo.script_json(login))
     end
 

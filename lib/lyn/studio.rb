@@ -60,13 +60,17 @@ module Lyn
     # - the visitor must be local (Http::LocalVisitor): the connection comes from this machine, and no header says that
     #   a tunnel or proxy passed it on for somebody elsewhere
     def access_refusal(req)
+      if (name = GUARD_HEADERS.find { |header| req.unreadable_header?(header) })
+        return error_json("The #{name} header isn't readable text", 403)
+      end
       host = req.host_name
       unless req.header("host").to_s.strip.empty? || allowed_host?(host)
         return error_json("Lyn Studio doesn't answer to the host name '#{host}': only to localhost, *.localhost, this " \
                           "machine's addresses and the names you allow, so that a page on another site can't reach it " \
                           "through DNS rebinding. To open Studio at this name, add #{HOSTS_ENV}=#{host} to .env.", 403)
       end
-      if req.header("sec-fetch-site").to_s.strip.downcase == "cross-site"
+      # ("cross-site", or a value that no browser has)
+      unless ["", "same-origin", "same-site", "none"].include?(req.header("sec-fetch-site").to_s.strip.downcase)
         return error_json("Lyn dev tools do not answer requests from other sites. Open the URL directly.", 403)
       end
       if (err = cross_origin_error(req))
@@ -79,6 +83,9 @@ module Lyn
     end
 
     private
+
+    GUARD_HEADERS = %w[Host Origin Sec-Fetch-Site].freeze
+    private_constant :GUARD_HEADERS
 
     def allowed_host?(host)
       return true if Http::LocalVisitor.local_host?(host)
@@ -189,7 +196,10 @@ module Lyn
       when "ui/export" then mutation(req) { ui_export(req) }
       when "ui/install" then mutation(req) { ui_install(req) }
       when "diagnostics" then json(diagnostics_payload)
+      when "diagnostics/files" then json({ "files" => compiled_files_payload })
       # lyn-ruby's Live Hub monitor (not on the shared page)
+      when "database" then json(connections_payload)
+      when "database/table" then connection_rows(req)
       when "live" then json(live_payload)
       when "live/notify" then mutation(req) { live_notify(req) }
       else error_json("Unknown studio endpoint", 404)
@@ -541,7 +551,7 @@ module Lyn
       return error_json("Database is not connected", 400) unless Db.connected?
       data = body(req)
       sql = data["sql"].is_a?(String) ? data["sql"].strip : data.text("sql")
-      write = data.flag("allowWrite")
+      write = data.flag("allowWrite") && data["allowWrite"] == true # (not 1 or "1": nothing but the switch turns writing on)
       return error_json("SQL query is required", 400) if sql.empty?
       conn = Db.connection
       problem = SqlGuard.problem(sql, SqlGuard.driver_of(conn))
@@ -586,6 +596,57 @@ module Lyn
       json({ "ok" => true, "rolledBack" => undone, "migrations" => migration_rows })
     rescue StandardError => e
       error_json(e.message, 422)
+    end
+
+    # --- Every connection ----------------------------------------------------------------------------------------------
+    # What Studio showed before the page it shares with the other ports, which has the default connection only: the
+    # tables of each connection, and a table's rows as text
+
+    def connections_payload
+      dir = @project.config.migrations_path
+      # (a folder is only there in an app that uses Lyn's migrations: the list makes their table)
+      ran = Db.connected? && Dir.exist?(dir) ? Db::Migrator.new.status(dir) : []
+      { "connections" => Db.connection_names.map { |name| connection_row(name) },
+        "migrations" => ran.map { |name, at, batch| { "name" => name, "ranAt" => at, "batch" => batch } } }
+    rescue StandardError, ScriptError => e
+      { "connections" => [], "migrations" => [], "error" => e.message }
+    end
+
+    def connection_row(name)
+      conn = Db.connection(name)
+      tables = conn.tables.map { |t| table_row(conn, t).then { |row| row.merge("columns" => row["columns"].map { |c| c["name"] }) } }
+      { "name" => name.to_s, "dialect" => conn.dialect.to_s, "tables" => tables }
+    rescue StandardError => e
+      { "name" => name.to_s, "error" => e.message, "tables" => [] }
+    end
+
+    ROWS_PER_PAGE = 50
+    MAX_CELL = 300
+
+    # One page of a table's rows, as text: secrets hidden, long values cut
+    def connection_rows(req)
+      name = Db.connection_names.find { |n| n.to_s == req.query["connection"].to_s }
+      conn = Db.connection(name) if name
+      table = req.query["table"].to_s
+      return error_json("No such table", 404) unless conn&.tables&.include?(table)
+      page = req.query["page"].to_i.clamp(1, 10**12)
+      columns = conn.columns(table)
+      from = "FROM #{conn.quote_name(table)}"
+      total = conn.query_one("SELECT COUNT(*) AS n #{from}").fetch("n").to_i
+      order = columns.include?("id") ? " ORDER BY #{conn.quote_name('id')} DESC" : ""
+      rows = conn.query("SELECT * #{from}#{order} LIMIT #{ROWS_PER_PAGE} OFFSET #{(page - 1) * ROWS_PER_PAGE}")
+      json({ "ok" => true, "columns" => columns, "rows" => rows.map { |row| columns.map { |c| cell_text(c, row[c]) } },
+             "page" => page, "pages" => [(total + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE, 1].max })
+    rescue Lyn::Db::Error => e
+      error_json(e.message, 422)
+    end
+
+    def cell_text(column, value)
+      return nil if value.nil?
+      return "••••••••" if SECRET_COLUMN_RE.match?(column)
+      text = value.to_s.dup.force_encoding(Encoding::UTF_8)
+      return "(#{text.bytesize} bytes)" unless text.valid_encoding?
+      text.length > MAX_CELL ? "#{text[0, MAX_CELL]}…" : text
     end
 
     # --- Queue (Lyn::Queue: memory, a folder or the _lyn_jobs table; one queue, "default") -----------------------------
@@ -873,6 +934,18 @@ module Lyn
         "files" => @project.compiled_files.size,
         "problems" => config + errors.map { |e| { "message" => e.raw_message, "file" => rel_path(e.file), "line" => e.line.to_i, "column" => e.col.to_i } }
       }
+    end
+
+    # Each compiled file: its components, and what its script needs
+    def compiled_files_payload
+      @project.check!
+      @project.compiled_files.values.map do |cf|
+        { "file" => rel_path(cf.file), "jsBytes" => cf.js_code.bytesize, "modules" => cf.used_modules, "rbHelpers" => cf.used_rb,
+          "components" => cf.components.map do |c|
+            { "name" => c.name, "interactive" => c.is_interactive, "stateVars" => c.state_vars.map(&:name),
+              "liveVars" => c.live_vars.map(&:name), "callCount" => c.call_specs.size, "line" => c.line }
+          end }
+      end
     end
 
     def live_payload

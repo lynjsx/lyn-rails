@@ -40,6 +40,36 @@ class AdminDevSignInTest < Minitest::Test
     end
   end
 
+  # The developer at a name such as myapp.test reads where the quick sign-in works; nobody else does
+  def test_the_login_page_at_another_name
+    told = lambda do |host, headers = {}, ip: "127.0.0.1"|
+      html = admin(@app, "GET", "/login", host: host, headers: headers, ip: ip).body_string
+      refute_includes html, "maya@example.com", host if html.include?('"openAtLocalhost":true')
+      html.include?('"openAtLocalhost":true')
+    end
+    ENV["LYN_ADMIN_HOSTS"] = "myapp.test,#{TUNNEL}"
+    @app = make_app
+    assert told.("myapp.test")
+    refute told.(LOCAL), "the accounts are there"
+    refute told.(TUNNEL, { "X-Forwarded-For" => "203.0.113.9" })
+    refute told.("myapp.test", ip: "192.168.1.20")
+    refute told.("evil.test"), "not an allowed name"
+    ENV["LYN_ADMIN_PASSWORD"] = "a-real-password"
+    refute told.("myapp.test"), "with a password there is no quick sign-in"
+    ENV.delete("LYN_ADMIN_PASSWORD")
+    Lyn::Db.connection.execute("DROP TABLE users")
+    refute told.("myapp.test"), "nobody to sign in as"
+  end
+
+  # Every browser and tunnel sends Host: a request without one is a program's on this computer
+  def test_without_a_host
+    app = make_app
+    res = app.handle(Lyn::Http::Request.build(method: "POST", path: "/_lyn/admin/api/dev-login", body: JSON.generate("id" => "1"),
+                                              headers: { "X-Lyn-Admin" => "1", "Content-Type" => "application/json" }))
+    assert_equal 200, res.status, res.body_string
+    assert_equal 403, dev_login(app, host: ":80").status, "a Host that names none"
+  end
+
   # Host, X-Forwarded-For and Origin as a tunnel's visitor sends them, in each configuration of the app
   def test_a_tunnels_visitor_may_not
     attack = { "X-Forwarded-For" => "203.0.113.9", "X-Forwarded-Proto" => "https", "Origin" => "https://#{TUNNEL}",
@@ -78,7 +108,7 @@ class AdminDevSignInTest < Minitest::Test
     ENV["LYN_ADMIN_HOSTS"] = "myapp.test,box.example.com"
     app = make_app
     ["myapp.test", "myapp.test:8080", "box.example.com", "localhost.evil.com", "notlocalhost", "127.0.0.1.nip.io",
-     "192.168.1.20:8080", "10.0.0.1", "0.0.0.0", "[fe80::1]", "[::]", "", " ", nil].each do |host|
+     "192.168.1.20:8080", "10.0.0.1", "0.0.0.0", "[fe80::1]", "[::]", "", " "].each do |host|
       assert_refused(app, "Host #{host.inspect}", host: host)
     end
     assert_equal 200, admin(app, "GET", "/login", host: "myapp.test").status, "an allowed name still gets the login page"

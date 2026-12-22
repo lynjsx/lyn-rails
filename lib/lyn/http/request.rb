@@ -79,6 +79,13 @@ module Lyn
         header("content-type").to_s
       end
 
+      # Whether a header holds what no browser sends: bytes that aren't UTF-8, or a NUL. Code that reads the name of a
+      # host or site in it could see another one than the next program does.
+      def unreadable_header?(name)
+        value = @env["HTTP_#{name.upcase.tr('-', '_')}"].to_s.dup.force_encoding(Encoding::UTF_8) # (header() has it repaired)
+        !value.valid_encoding? || value.include?("\0")
+      end
+
       # The client's IP. X-Forwarded-For is anyone's to write, so it is believed only when the peer is a trusted
       # proxy, and then the right-most hop that isn't one is the client (earlier entries came from the client too).
       # Inside Rails, ActionDispatch::RemoteIp has already done this with the app's own proxy settings.
@@ -137,9 +144,10 @@ module Lyn
       end
 
       # A local visitor who used a name of this computer (localhost, *.localhost, 127.0.0.1, [::1]). A page on a domain
-      # that resolves to 127.0.0.1 (DNS rebinding) has its own name as Host, and so has a tunnel.
+      # that resolves to 127.0.0.1 (DNS rebinding) has its own name as Host, and so has a tunnel. (All of them send
+      # one: a request without Host is a local program's.)
       def from_this_machine?
-        local_visitor? && LocalVisitor.local_host?(header("host"))
+        local_visitor? && (header("host").nil? || LocalVisitor.local_host?(header("host")))
       end
 
       # Host header without the port ("localhost", "127.0.0.1", "::1"), lowercased; "" when it names none

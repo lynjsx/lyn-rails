@@ -120,7 +120,10 @@ when it starts:
   so this is where to look when every page shows the error.
 
 `live()` channels have no tab: `GET /_lyn/studio/api/live` lists them with the latest events, and
-`POST /_lyn/studio/api/live/notify` sends one (see [live()](live.md#other-places-that-publish-for-you)).
+`POST /_lyn/studio/api/live/notify` sends one (see [live()](live.md#other-places-that-publish-for-you)). Two more
+answers that no tab shows: `GET /_lyn/studio/api/database` lists the tables of every connection
+(`Lyn::Db.connect(..., name: :reports)`), with their rows at `database/table?connection=reports&table=orders&page=1`,
+and `GET /_lyn/studio/api/diagnostics/files` lists each compiled file with its components and the size of its script.
 
 ### A component from GitHub is someone else's code
 

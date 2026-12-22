@@ -220,6 +220,68 @@ class StudioDataTest < Minitest::Test
     end
   end
 
+  # Only true, what the page's switch sends: anything else leaves the guard on
+  def test_only_true_allows_writing
+    conn = connect!
+    conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY)")
+    app = make_app
+    [false, nil, 0, 1, "", "0", "1"].each do |value|
+      assert_equal 403, query(app, "INSERT INTO t VALUES (1)", allowWrite: value)[0], value.inspect
+      assert_equal 200, query(app, "SELECT * FROM t", allowWrite: value)[0], value.inspect
+    end
+    [2, 1.0, "true", "yes", "on", [1], [true], [], {}, { "a" => true }].each do |value|
+      assert_includes [403, 422], query(app, "INSERT INTO t VALUES (1)", allowWrite: value)[0], value.inspect
+    end
+    assert_empty conn.query("SELECT * FROM t")
+    assert_equal 200, query(app, "INSERT INTO t VALUES (1)", allowWrite: true)[0]
+  end
+
+  # Studio's page shows the default connection; what listed all of them before it still answers
+  def test_every_connection
+    app = make_app
+    assert_equal [200, { "connections" => [], "migrations" => [] }], studio(app, "database")
+    conn = connect!
+    conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, password_hash TEXT, photo BLOB)")
+    60.times { |i| conn.execute("INSERT INTO users VALUES (?, ?, ?, ?)", [i + 1, i.zero? ? "x" * 400 : "<b>U#{i}</b>", "hash#{i}", nil]) }
+    reports = Lyn::Db.connect(File.join(@dir, "reports.sqlite3"), name: :reports)
+    odd_tables!(reports)
+    reports.execute("CREATE TABLE files (body BLOB); INSERT INTO files VALUES (X'FF00')")
+    Lyn::Db.register(:down) { raise Lyn::Db::Error, "no route to the server" }
+    assert_equal [200, { "name" => "down", "error" => "no route to the server", "tables" => [] }], studio(app, "database").then { |s, d| [s, d["connections"].last] }
+    refute_includes conn.tables, "_lyn_migrations", "looking creates no table"
+
+    write("database/migrations/001_tags.rb", "Lyn::Db.migration do\n  up { |s| s.create(\"tags\") { |t| t.id } }\nend\n")
+    data = studio(app, "database")[1]
+    assert_equal [{ "name" => "001_tags", "ranAt" => nil, "batch" => nil }], data["migrations"]
+    by_name = data["connections"].to_h { |c| [c["name"], c] }
+    assert_includes by_name["default"]["tables"], { "name" => "users", "rows" => 60, "columns" => %w[id name password_hash photo] }
+    assert_equal ["sqlite", (ODD_NAMES + ["files"]).sort], [by_name["reports"]["dialect"], by_name["reports"]["tables"].map { |t| t["name"] }.sort]
+
+    rows = ->(**query) { studio(app, "database/table?#{URI.encode_www_form(query)}") }
+    status, data = rows.(connection: "default", table: "users", page: 2)
+    assert_equal [200, true, 2, 2, 10], [status, *data.values_at("ok", "page", "pages"), data["rows"].length]
+    assert_equal ["1", "#{'x' * 300}…", "••••••••", nil], data["rows"].last
+    ODD_NAMES.each { |name| assert_equal [[ODD_NAMES.index(name).to_s, name]], rows.(connection: "reports", table: name)[1]["rows"], name }
+    assert_equal [["(2 bytes)"]], rows.(connection: "reports", table: "files")[1]["rows"]
+    assert_equal [[], 1], rows.(connection: "default", table: "users", page: 10**30)[1].then { |d| [d["rows"], d["page"] / 10**12] }
+    [{ connection: "x", table: "users" }, { connection: "reports", table: "users" }, { connection: "default", table: "users\";DROP" }, { table: "users" }, {}].each do |query|
+      assert_equal 404, rows.(**query)[0], query.inspect
+    end
+  end
+
+  def test_the_files_behind_the_diagnostics
+    app = make_app({ "ui/components/Tap.lynr" => "def Tap(n: 1)\n  count = state(n)\n  <button onClick={-> { count += 1 }}>{count}</button>\nend\n" })
+    status, data = studio(app, "diagnostics/files")
+    assert_equal 200, status
+    assert_equal ["ui/components/Tap.lynr", "ui/pages/index.lynr"], data["files"].map { |f| f["file"] }.sort
+    tap = data["files"].find { |f| f["file"].end_with?("Tap.lynr") }
+    assert_operator tap["jsBytes"], :>, 0
+    assert_equal [{ "name" => "Tap", "interactive" => true, "stateVars" => ["count"], "liveVars" => [], "callCount" => 0, "line" => 1 }], tap["components"]
+    assert_equal data["files"].length, studio(app, "diagnostics")[1]["files"]
+    write("ui/pages/broken.lynr", "def Broken\n  <p>\nend\n")
+    assert_equal 200, studio(app, "diagnostics/files")[0], "one that doesn't compile is only left out"
+  end
+
   # Each of these writes, or does more than read, and is refused while "Allow write queries" is off
   def test_the_read_guard_has_no_way_around
     conn = connect!

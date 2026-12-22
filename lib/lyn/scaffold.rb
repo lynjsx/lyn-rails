@@ -27,7 +27,8 @@ module Lyn
       end
     end
 
-    Crud = Struct.new(:model, :table, :fields, :component, :title, :noun, :list_fn, :save_fn, :delete_fn, :file, :route, keyword_init: true)
+    # id: how a new row gets its id (see id_of)
+    Crud = Struct.new(:model, :table, :id, :fields, :component, :title, :noun, :list_fn, :save_fn, :delete_fn, :file, :route, keyword_init: true)
 
     class << self
       # "title:string,price:float:nullable,status:enum(open|closed)" => [Field, ...]
@@ -98,7 +99,8 @@ module Lyn
           "LABELS" => crud.fields.map { |f| "#{f.name.dump} => #{f.label.dump}" }.join(", "),
           "ROW" => crud.fields.map { |f| "    #{f.name.dump} => #{stored(f)}" }.join(",\n"),
           "BLANK" => crud.fields.map { |f| "#{f.name.dump} => #{f.type == 'boolean' ? 'false' : f.type == 'enum' && f.required ? f.options.first.dump : '""'}" }.join(", "),
-          "INPUTS" => crud.fields.map { |f| input(f) }.join("\n")
+          "INPUTS" => crud.fields.map { |f| input(f) }.join("\n"),
+          "INSERT" => insert_code(crud, "  ")
         }
         VIRTUAL_TEMPLATE.gsub(/__([A-Z_]+?)__/) { subs.fetch(Regexp.last_match(1)) }
       end
@@ -139,7 +141,10 @@ module Lyn
           "INPUTS" => crud.fields.map { |f| input(f) }.join("\n"),
           "HEADERS" => crud.fields.map { |f| header(f) }.join("\n"),
           "CELLS" => crud.fields.map { |f| cell(f) }.join("\n"),
-          "SPAN" => (crud.fields.length + 1).to_s
+          "SPAN" => (crud.fields.length + 1).to_s,
+          "INSERT" => insert_code(crud, "    "),
+          **(%i[text default].include?(crud.id) ? { "ID" => "id.to_s", "HAS_ID" => 'id.to_s != ""', "NONE" => '""', "EDITING" => 'editing != ""' }
+                                                : { "ID" => "id.to_i", "HAS_ID" => "id.to_i > 0", "NONE" => "0", "EDITING" => "editing > 0" })
         }
         TEMPLATE.gsub(/__([A-Z_]+?)__/) { subs.fetch(Regexp.last_match(1)) }
       end
@@ -164,6 +169,7 @@ module Lyn
         clash = [crud.list_fn, crud.save_fn, crud.delete_fn] & taken
         raise Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
 
+        crud.id = Db.table_exists?(crud.table) ? id_of(crud.table) : :auto
         crud.fields, left_out = fields_of(crud.table, fields)
         code = virtual ? virtual_page(crud, guard: guard) : page(crud, guard: guard)
         Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
@@ -226,15 +232,51 @@ module Lyn
       RESERVED = %w[Layout NotFound Index].freeze
       private_constant :RESERVED
 
+      # The lines that insert a row, for each way it gets an id
+      def insert_code(crud, indent)
+        insert = %(Db.table("#{crud.table}").insert)
+        lines = case crud.id
+                when :auto then ["#{insert}(row)"]
+                when :default then ["#{insert}(row)", "true"]
+                when :number
+                  ["# (the table doesn't number its rows by itself)", %(new_id = Db.table("#{crud.table}").max("id").to_i + 1),
+                   %(#{insert}({ "id" => new_id }.merge(row))), "new_id"]
+                else
+                  ["# (its ids are text: write your own form of them here)", "new_id = SecureRandom.uuid",
+                   %(#{insert}({ "id" => new_id }.merge(row))), "new_id"]
+                end
+        lines.map { |line| "#{indent}#{line}" }.join("\n")
+      end
+
+      # How a new row of the table gets its id: :auto (the database numbers the rows), :number (whole numbers that
+      # nobody counts), :default (text, with a default of the column's own) or :text
+      def id_of(table)
+        conn = Db.connection
+        id = column_infos(conn, table).find { |c| c[:name] == "id" }
+        raise Error, "The table #{table} has no id column: the page shows, changes and deletes rows by it" unless id
+        key = conn.column_details(table).select { |c| c["pk"] }.map { |c| c["name"] }
+        raise Error, "Rows of #{table} can have the same id (its key is #{key.join(', ')}): the page changes and deletes rows by it" if key.length > 1 && key.include?("id")
+        case id[:sql]
+        when /blob|binary|bytea/i then nil
+        when /int|serial/i then return id[:default] || numbers_rows?(conn, table, id, key) ? :auto : :number
+        when /char|text|clob|string|uuid/i then return id[:default] ? :default : :text
+        end
+        raise Error, "The id of #{table} is neither a whole number nor text (#{id[:sql].empty? ? 'it has no type' : id[:sql]}): the page needs one of them"
+      end
+
+      # SQLite does it only for a column that is exactly INTEGER PRIMARY KEY, in a table that isn't WITHOUT ROWID
+      def numbers_rows?(conn, table, id, key)
+        return true unless conn.dialect == :sqlite
+        made = conn.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND lower(name) = lower(?)", [table]).first
+        id[:sql].casecmp?("INTEGER") && key == ["id"] && !made.to_h["sql"].to_s[/\)[^)]*\z/].to_s.match?(/\bWITHOUT\s+ROWID\b/i)
+      end
+
       # [fields, columns left out]
       def fields_of(table, fields)
         unless Db.table_exists?(table)
           raise Error, "There is no table #{table}: say what it holds with --fields (Studio: Fields), e.g. title:string,done:boolean" unless fields
           return [fields, []]
         end
-        id = column_infos(Db.connection, table).find { |c| c[:name] == "id" }
-        raise Error, "The table #{table} has no id column: the page shows, changes and deletes rows by it" unless id
-        raise Error, "The id of #{table} is not a whole number (#{id[:sql]}): the page needs one" unless id[:sql].match?(/int|serial/i)
         left_out = []
         if fields
           missing = fields.map(&:name) - Db.columns(table)
@@ -277,13 +319,16 @@ module Lyn
         text.split("_").map(&:capitalize).join
       end
 
-      # [{ name:, sql: type, required: }], for SQLite and ActiveRecord connections
+      # [{ name:, sql: type, required:, default: }], for SQLite and ActiveRecord connections. default: whether it has one
       def column_infos(conn, table)
         if conn.native.respond_to?(:columns)
-          return conn.native.columns(table).map { |c| { name: c.name.to_s, sql: c.type.to_s, required: !c.null && c.default.nil? } }
+          return conn.native.columns(table).map do |c|
+            default = !c.default.nil? || !!(c.respond_to?(:default_function) && c.default_function)
+            { name: c.name.to_s, sql: c.type.to_s, required: !c.null && !default, default: default }
+          end
         end
         conn.query("PRAGMA table_info(#{conn.quote_name(table)})").map do |c|
-          { name: c["name"].to_s, sql: c["type"].to_s, required: c["notnull"].to_i == 1 && c["dflt_value"].nil? }
+          { name: c["name"].to_s, sql: c["type"].to_s, required: c["notnull"].to_i == 1 && c["dflt_value"].nil?, default: !c["dflt_value"].nil? }
         end
       end
 
@@ -379,9 +424,10 @@ module Lyn
         clean = validate(input, {
       __RULES__
         })
-        Db.table("__TABLE__").insert({
+        row = {
       __ROW__
-        })
+        }
+      __INSERT__
       end
 
       __GUARD__def __COMPONENT__
@@ -452,17 +498,17 @@ module Lyn
         row = {
       __ROW__
         }
-        if id.to_i > 0
-          Db.table("__TABLE__").where("id", id.to_i).update(row)
-          id.to_i
+        if __HAS_ID__
+          Db.table("__TABLE__").where("id", __ID__).update(row)
+          __ID__
         else
-          Db.table("__TABLE__").insert(row)
+      __INSERT__
         end
       end
 
       __GUARD__rate_limit max: 60, per: 60
       def __DELETE__(id)
-        Db.table("__TABLE__").where("id", id.to_i).delete
+        Db.table("__TABLE__").where("id", __ID__).delete
         true
       end
 
@@ -478,9 +524,9 @@ module Lyn
         dir = state("desc")
         blank = state({ __BLANK__ })
         draft = state(nil)      # the form's values, nil while it is closed
-        editing = state(0)      # the id of the row being edited, 0 for a new one
+        editing = state(__NONE__)      # the id of the row being edited, __NONE__ for a new one
         problems = state([])
-        confirming = state(0)   # the row whose Delete was clicked once
+        confirming = state(__NONE__)   # the row whose Delete was clicked once
 
         reload = ->(to) do
           found = __LIST__(search, sort, dir, to)
@@ -521,12 +567,12 @@ module Lyn
             "}</style>
             <header>
               <h1>__TITLE__</h1>__SEARCH_BOX__
-              <button class="main" onClick={-> { editing = 0; problems = []; draft = blank }}>New __NOUN__</button>
+              <button class="main" onClick={-> { editing = __NONE__; problems = []; draft = blank }}>New __NOUN__</button>
             </header>
 
             {draft ? (
               <form onSubmit={save}>
-                <strong>{editing > 0 ? "Edit __NOUN__ #" + editing.to_s : "New __NOUN__"}</strong>
+                <strong>{__EDITING__ ? "Edit __NOUN__ #" + editing.to_s : "New __NOUN__"}</strong>
                 {problems.map { |p| <p class="problem" key={p}>{p}</p> }}
       __INPUTS__
                 <div>
@@ -551,7 +597,7 @@ module Lyn
                       <button onClick={-> { editing = row["id"]; problems = []; draft = blank.merge(row) }}>Edit</button>
                       <button onClick={-> {
                         if confirming == row["id"]
-                          confirming = 0
+                          confirming = __NONE__
                           __DELETE__(row["id"])
                           reload.call(page)
                         else

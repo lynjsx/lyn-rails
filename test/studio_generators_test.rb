@@ -100,11 +100,12 @@ class StudioGeneratorsTest < Minitest::Test
   end
 
   def test_tables_that_a_page_cannot_be_made_for
-    app = app_with("CREATE TABLE no_id (code TEXT, name TEXT)", "CREATE TABLE text_id (id TEXT PRIMARY KEY, name TEXT)", 'CREATE TABLE "order items" (id INTEGER PRIMARY KEY, name TEXT)',
+    app = app_with("CREATE TABLE no_id (code TEXT, name TEXT)", "CREATE TABLE blob_id (id BLOB PRIMARY KEY, name TEXT)", "CREATE TABLE typeless (id PRIMARY KEY, name TEXT)",
+                   "CREATE TABLE texts (id INTEGER, lang TEXT, name TEXT, PRIMARY KEY (id, lang))", 'CREATE TABLE "order items" (id INTEGER PRIMARY KEY, name TEXT)',
                    'CREATE TABLE "日本" (id INTEGER PRIMARY KEY, name TEXT)', %(CREATE TABLE "x""; DROP TABLE tasks; --" (id INTEGER PRIMARY KEY, name TEXT)),
                    "CREATE TABLE only_id (id INTEGER PRIMARY KEY)", "CREATE TABLE tasks (id INTEGER PRIMARY KEY, name TEXT)")
     before = tree
-    { "no_id" => "no id column", "text_id" => "not a whole number (TEXT)", "order items" => "can't name", "日本" => "can't name", 'x"; DROP TABLE tasks; --' => "can't name",
+    { "no_id" => "no id column", "blob_id" => "neither a whole number nor text (BLOB)", "typeless" => "(it has no type)", "texts" => "can have the same id (its key is id, lang)", "order items" => "can't name", "日本" => "can't name", 'x"; DROP TABLE tasks; --' => "can't name",
       "only_id" => "no columns to show", "missing_one" => "There is no table missing_one", "Missing" => "There is no table missings", "../x" => "CamelCase",
       "Task\nputs 1" => "CamelCase", "sqlite master" => "CamelCase" }.each do |model, message|
       status, res = crud(app, { model: model })
@@ -113,6 +114,62 @@ class StudioGeneratorsTest < Minitest::Test
     end
     assert_equal before, tree
     assert_includes Lyn::Db.connection.tables, "tasks"
+  end
+
+  # A new row gets an id in each kind of table: the database's, the next number, the column's default, or a UUID
+  def test_ids_of_every_kind
+    tables = { "counted" => "(id INTEGER PRIMARY KEY, name TEXT)", "uncounted" => "(id INT PRIMARY KEY, name TEXT)",
+               "no_rowids" => "(id INTEGER PRIMARY KEY, name TEXT) WITHOUT ROWID", "text_ids" => "(id TEXT PRIMARY KEY, name TEXT)",
+               "text_no_rowids" => "(id VARCHAR(36) NOT NULL, name TEXT, PRIMARY KEY (id)) without rowid",
+               "own_ids" => "(id TEXT PRIMARY KEY DEFAULT ('n-' || lower(hex(randomblob(4)))), name TEXT)" }
+    app = app_with(*tables.map { |name, rest| "CREATE TABLE #{name} #{rest}" })
+    uuid = /\A\h{8}-\h{4}-4\h{3}-[89ab]\h{3}-\h{12}\z/
+    given = { "counted" => [1, 2], "uncounted" => [1, 2], "no_rowids" => [1, 2], "text_ids" => [uuid] * 2, "text_no_rowids" => [uuid] * 2, "own_ids" => [/\An-\h{8}\z/] * 2 }
+    tables.each_key do |table|
+      one = Lyn::Db.singular(table)
+      status, res = crud(app, { model: table })
+      assert_equal 200, status, res.to_s
+      none = given[table][0] == 1 ? 0 : ""
+      %w[Ann Bo].each { |name| assert_equal 200, rpc(app, "save_#{one}", none, { "name" => name })[0], table }
+      rows = Lyn::Db.table(table).order_by("name").get
+      given[table].zip(rows) { |id, row| assert_operator id, :===, row["id"], table }
+      assert_equal %w[Ann Bo], rows.map { |r| r["name"] }
+
+      ids = rows.map { |r| r["id"] }
+      assert_equal 200, rpc(app, "save_#{one}", ids[1], { "name" => "Bea" })[0]
+      assert_equal %w[Ann Bea], Lyn::Db.table(table).order_by("name").get.map { |r| r["name"] }, table
+      assert_equal 200, rpc(app, "delete_#{one}", ids[0])[0]
+      [none, "missing", nil, { "a" => 1 }].each { |id| rpc(app, "delete_#{one}", id) }
+      assert_equal [[ids[1], "Bea"]], rpc(app, "list_#{table}", "Be")[1]["result"]["items"].map { |r| r.values_at("id", "name") }, table
+
+      status, res = crud(app, { model: table, virtual: true, force: true })
+      assert_equal 200, status, res.to_s
+      assert_equal 200, rpc(app, "save_#{one}", { "name" => "Cy" })[0], table
+      assert_equal 2, Lyn::Db.table(table).get.map { |r| r["id"] }.compact.uniq.length, table
+      assert_empty app.project.check!
+    end
+    assert_empty tree.grep(/migrations/), "no migration for a table that is there"
+  end
+
+  # The same in the browser: New, Edit and Delete of rows whose ids are text
+  def test_text_ids_in_the_page
+    skip "node not found" unless system("node", "--version", out: File::NULL, err: File::NULL)
+    app = app_with("CREATE TABLE tags (id TEXT PRIMARY KEY, name TEXT NOT NULL)", "INSERT INTO tags VALUES ('it''s \"a\" </b>', 'Old'), ('0', 'Zero')")
+    assert_equal 200, crud(app, { model: "tags" })[0]
+    browser = Lyn::Testing::Browser.new(app, "/tags")
+    names = -> { Lyn::Db.table("tags").order_by("name").get.map { |r| r["name"] } }
+    browser.click("New tag").assert_see("New tag").fill("form input", "Fresh").click("Save").assert_see("Fresh")
+    assert_equal %w[Fresh Old Zero], names.call
+    [["it's \"a\" </b>", "Old", "Older"], ["0", "Zero", "Nil"]].each do |id, was, now|
+      row = browser.all("tbody tr").index { |tr| tr.text.include?(was) }
+      browser.click("tbody tr button", text: "Edit", index: row).assert_see("Edit tag ##{id}").fill("form input", now).click("Save").assert_see(now)
+      assert_equal now, Lyn::Db.table("tags").where("id", id).first["name"]
+    end
+    row = browser.all("tbody tr").index { |tr| tr.text.include?("Nil") }
+    browser.click("tbody tr button", text: "Delete", index: row).click("Really delete?")
+    assert_equal %w[Fresh Older], names.call
+  ensure
+    browser&.close
   end
 
   def test_a_name_that_is_taken_or_means_something_gets_a_page_of_its_own

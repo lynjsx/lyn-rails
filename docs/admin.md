@@ -313,7 +313,7 @@ In development the login screen shows a **Localhost Dev — Quick Admin Sign-In*
 It is only for you, on the machine the app runs on, so all of these must hold:
 
 - the app is not in production, and none of `LYN_ADMIN_PASSWORD`, `LYN_ADMIN_PASSWORD_HASH`, `ability:`, `guard:` and `authenticate:` is configured. Once you configure one, sign in with it; sessions made without a password end;
-- the connection comes from this machine, and the address bar shows a name of this machine: `localhost`, `*.localhost` or a loopback address (`127.0.0.1`, `[::1]`). A name that is only allowed (`allowed_hosts:`, `LYN_ADMIN_HOSTS`), such as a tunnel's, does not count;
+- the connection comes from this machine, and the address bar shows a name of this machine: `localhost`, `*.localhost` or a loopback address (`127.0.0.1`, `[::1]`). A name that is only allowed (`allowed_hosts:`, `LYN_ADMIN_HOSTS`), such as a tunnel's, does not count. When you open the console at such a name on this machine (`myapp.test`), the login page tells you to open it at `localhost` instead;
 - no header says that a proxy or tunnel passed the request on for somebody elsewhere: the addresses in `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`, `X-Cluster-Client-IP` and `Fly-Client-IP` are loopback addresses, `X-Forwarded-Host` is a local name or the same as `Host`, and nothing was passed on without an address.
 
 A session made this way works only from this machine and ends when you configure a login.

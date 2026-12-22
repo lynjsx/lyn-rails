@@ -104,6 +104,10 @@ from then on. Made from an existing table, it leaves out passwords, tokens and r
 Field types: `string` `text` `integer` `float` `boolean` `email` `date` `datetime` `enum(a|b)`, each with `:nullable`
 when it may stay empty. It needs a database connected in `app/boot.rb`.
 
+A table that is there needs an `id` column that is a whole number or text, and is the whole key. New rows get their id
+from the database when it numbers them or the column has a default. Otherwise the page gives the next number, or a UUID
+in a text column: change that line in the page if your ids have another form.
+
 ```bash
 lynr ui:list                # DataTable, Pagination, VirtualList
 lynr ui:add DataTable       # ui/components/DataTable.lynr
