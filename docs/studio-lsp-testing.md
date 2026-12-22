@@ -61,7 +61,8 @@ HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn 
 
 HMR is strictly a local development feature:
 
-- Passing `--no-hot` to `lynr serve` or running with `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`
+- Passing `--no-hot` to `lynr serve` or running with `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`,
+  also when only `.env` says so,
   omits `<meta name="lyn-hmr">` and `hmr.js`, keeps static pages at **0 bytes of JS**, and returns `404` for
   `/_lyn/hmr`.
 - Even in development, `/_lyn/hmr` enforces the exact same loopback peer and `Host` checks as Lyn Studio (`403`
@@ -93,8 +94,8 @@ when it starts:
   is hidden too. For a value from a `.env` file, **Unmask** and **Copy** fetch it from
   `POST /_lyn/studio/api/env/reveal`, which never gives values set only in the process environment. The **Cache**
   card lists the keys in `Lyn::Cache` (memory, file or Redis store; never the values) with **Forget** and **Flush**.
-- **Routes & RPC**: every page, endpoint and server function with its file, line, signature, `auth` and
-  `rate_limit` lines and the components that call it; the services of a split app; and the **RPC Playground**,
+- **Routes & RPC**: every page, endpoint and server function with its parameters, `auth` and `rate_limit` lines, the
+  file and line of a server function and the components that call it; the services of a split app; and the **RPC Playground**,
   which calls a server function through the real `POST /_lyn/rpc`, so `auth` and validation apply.
 - **Components**: the component graph (below).
 - **Auth & Middleware**: who you are, and **impersonation**: pick an account from the `users` table and Studio
@@ -109,12 +110,25 @@ when it starts:
   with "Not run, because ...". Tick **Allow write queries** to run a write.
 - **UI & Generator**: the UI kit (**Add** copies `DataTable`, `Pagination` or `VirtualList` to `ui/components/`),
   the components in lynjsx/ruby-components on GitHub (a preview, a live demo, and **Install**, pinned to the commit
-  you looked at and written to `lyn-ui.lock.json`), the CRUD generator (`lynr make:crud` with a form: a paginated
+  you looked at and written to `lyn-ui.lock.json`; see [below](#a-component-from-github-is-someone-elses-code)), the
+  CRUD generator (`lynr make:crud` with a form: a paginated
   table, or a VirtualList of every row), and **Export**/**Install** of a component as a `.lyn-ui.json` bundle.
 - **Profiler**: the latest page, endpoint and RPC requests: method, path, status, time, memory, the route and its
   handler, params, headers, the user, the response and the SQL queries with their times. Secrets in params,
   headers and cookies are masked. Studio's own requests, hot-reload polls and assets are left out.
-- **Diagnostics**: the result of `lynr check`, with file, line and column.
+- **Diagnostics**: the result of `lynr check`, with file, line and column. Studio opens while a file doesn't compile,
+  so this is where to look when every page shows the error.
+
+`live()` channels have no tab: `GET /_lyn/studio/api/live` lists them with the latest events, and
+`POST /_lyn/studio/api/live/notify` sends one (see [live()](live.md#other-places-that-publish-for-you)).
+
+### A component from GitHub is someone else's code
+
+A live demo runs it on your machine. Studio starts a process of its own for it, with none of your app's environment
+(no `.env`, keys or tokens), database or folder, stops it after 20 seconds, and shows the result in a sandboxed frame
+that can't reach Studio or your cookies. For a repository other than lynjsx/ruby-components it asks first. The process
+still runs as you and could read files that you can read, so look at the source before you run the demo of a repository
+you don't know, and before you install a component: then it is code of your app.
 
 Each tab reads a JSON API you can also call from a terminal (on the same machine). Its shapes and guards are the
 same in every port, and are listed in lyn-php's
@@ -124,7 +138,7 @@ same in every port, and are listed in lyn-php's
 ```bash
 curl -s http://127.0.0.1:8080/_lyn/studio/api/overview    # counts, framework, features, env, the last compile
 curl -s http://127.0.0.1:8080/_lyn/studio/api/db/tables
-# {"connected":true,"driver":"sqlite","tables":[{"name":"co_maker_requests","rows":3,"columns":[{"name":"id"}, ...]}, ...]}
+# {"connected":true,"driver":"sqlite","tables":[{"name":"co_maker_requests","rows":3,"columns":[{"name":"id","type":"INTEGER","nullable":false,"default":null,"pk":true}, ...]}, ...]}
 curl -s http://127.0.0.1:8080/_lyn/studio/api/diagnostics
 # {"files":8,"problems":[]}
 
@@ -542,5 +556,5 @@ at the start of the test, as test 4 does.
 - [CLI, LSP and testing](cli-lsp-testing.md): every `lynr` command, and how errors and backtraces point at your
   `.lynr` lines.
 - [CLI reference](cli.md): all commands and flags in detail.
-- [Realtime `live()`](live.md) and [queue and schedule](queue-and-schedule.md): what Studio's Live Hub and Jobs
+- [Realtime `live()`](live.md) and [queue and schedule](queue-and-schedule.md): what Studio's queue and `api/live`
   tabs show.

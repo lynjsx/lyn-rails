@@ -37,7 +37,6 @@ POSTs the `X-Lyn-Studio: 1` header its own UI sends. Shares the unified Lyn Stud
 
 - **Overview**: Ruby version, `lyn-ruby` version, static vs interactive component counts, pages/endpoints/RPCs, and the `.env` and runtime environment variables (the middle of secrets hidden, with **Unmask** and **Copy** for values from `.env` files).
 - **Routes & RPC Playground**: browse all `.lynr` pages and endpoints, select any Ruby server function, pass JSON arguments, and invoke live RPCs with timing & formatted output.
-- **Live Hub**: inspect authorized `Lyn::Live` channels, monotonic cursor, recent event log, and broadcast test notifications.
 - **Jobs & Queue**: queued, running, completed and failed jobs with their percent and errors.
 - **Request Profiler**: live ring buffer of HTTP & RPC requests with status badges, durations (ms), and error filtering.
 - **Diagnostics & Bundles**: live Prism + JSX `lynr check` results plus exact emitted JS byte counts, runtime modules, and tree-shaken `rb` helpers per `.lynr` file.

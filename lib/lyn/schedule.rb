@@ -43,7 +43,8 @@ module Lyn
         t = Time.at((from.to_i / 60 + 1) * 60)
         out = []
         (8 * 24 * 60).times do
-          out << t if matches?(task.expression, in_zone(t, task.timezone))
+          local = in_zone(t, task.timezone)
+          out << local if matches?(task.expression, local)
           break if out.length >= count
           t += 60
         end

@@ -128,16 +128,18 @@ class RemoteDemoTest < Minitest::Test
     { "Broken" => /could not be shown/, "Raises" => /no such thing <b>/, "None" => /no component/, "Exit" => /ended the process/,
       "Abort" => /stopped before it was rendered/, "Dies" => /It said: last words/, "Deep" => /could not be shown/ }.each do |name, why|
       res = demo(app, file: "b/Badge.lynr", demo: "b/#{name}.lynr")
-      assert_equal 422, res.status, name
+      assert_equal 500, res.status, name
       assert_match why, res.body_string, name
       assert_equal "text/plain; charset=utf-8", res.headers["content-type"], "never HTML: the text is the demo's"
       assert_match(/sandbox/, res.headers["content-security-policy"])
     end
     res = demo(app, file: "b/Badge.lynr", demo: "b/Missing.lynr")
-    assert_equal 422, res.status
+    assert_equal 500, res.status
     assert_match(/HTTP 404/, res.body_string)
-    assert_equal 400, app.handle(request("GET", "/_lyn/studio/api/ui/remote/demo?file=b/Badge.lynr", headers: FRAME)).status
-    ["../../etc/passwd", "/etc/passwd.lynr/..", "a%5C..%5Cb.lynr"].each { |f| assert_equal 422, demo(app, file: f).status, f }
+    res = app.handle(request("GET", "/_lyn/studio/api/ui/remote/demo?file=b/Badge.lynr", headers: FRAME))
+    assert_equal 400, res.status
+    Lyn::RemoteDemo::HEADERS.each { |name, value| assert_equal value, res.headers[name], "on errors too" }
+    ["../../etc/passwd", "/etc/passwd.lynr/..", "a%5C..%5Cb.lynr"].each { |f| assert_equal 500, demo(app, file: f).status, f }
   end
 
   def test_one_run_at_a_time_of_the_same_demo

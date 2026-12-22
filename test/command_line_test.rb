@@ -62,9 +62,8 @@ class CommandLineTest < Minitest::Test
     Lyn::Schedule.cron("nightly report", "30 2 * * *", timezone: "+09:00", without_overlapping: true) { nil }
     Lyn::Schedule.cron("never", "0 0 30 2 *") { nil }
     list = lynr("schedule:list", @dir)[1].lines
-    # (shown in the zone of the machine: 02:30 at +09:00 is 17:30 UTC)
-    at = Time.now.getutc.then { |t| Time.utc(t.year, t.month, t.day, 17, 30) }.getlocal.strftime("%H:%M")
-    assert_match(/\Anightly report {11}30 2 \* \* \* {6} next \d{4}-\d\d-\d\d #{at}  \(tz \+09:00, no overlap\)$/, list[0])
+    # (in the task's own time zone, which is named after it)
+    assert_match(/\Anightly report {11}30 2 \* \* \* {6} next \d{4}-\d\d-\d\d 02:30  \(tz \+09:00, no overlap\)$/, list[0])
     assert_match(/\Anever .* next -$/, list[1], "the 30th of February doesn't come")
 
     # schedule:work runs what is due once a minute, until it is stopped

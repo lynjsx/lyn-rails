@@ -1,5 +1,5 @@
 # What every Studio and Admin Console action answers, in every Lyn port: the `shapes` blocks of lyn-php's
-# docs/studio-api.md as they are in its commit 24d2edd (read by studio_contract_test.rb; copy them again when they change)
+# docs/studio-api.md as they are in its commit 45aed82 (read by studio_contract_test.rb; copy them again when they change)
 #
 # name: type; name? may be missing; A|B is one of both; [T] a list; {<name>: T} an object with any names; "text" is
 # that text. A number is a JSON number, never a text of digits.
@@ -147,11 +147,11 @@ ui/catalog = {
   componentsDir: string, componentsNamespace: string, tables: [string], files: [string]
 }
 ui/remote = {
-  repo: string, branch: string, commit: string, source: string, empty: bool, cached: bool,
+  repo: string, branch: string, commit: string|null, source: string, empty: bool, cached: bool,
   categories: [string], tags: [string],
   items: [{
     name: string, version: string, description: string, category: string, author: string, website: string|null,
-    contributedAt: string|null, tags: [string], file: string, demo: string|null, docs: string|null, faq: string|null,
+    contributedAt: string, tags: [string], file: string, demo: string|null, docs: string|null, faq: string|null,
     image: string|null, imageUrl: string|null, kind: string, installed: bool
   }],
   componentsDir: string, componentsNamespace: string

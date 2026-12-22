@@ -155,7 +155,8 @@ refresh needed:
   other hosts/machines). `app/boot.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
   when changing startup configuration.
 
-What changes with `--no-hot` (or in production when `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`):
+What changes with `--no-hot` (or in production when `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`, in the
+environment or in the `.env` that `app/boot.rb` loads):
 
 ```bash
 lynr serve --no-hot

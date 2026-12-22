@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative "support/parity_app"
+require_relative "support/api_shapes"
 require_relative "../lib/lyn/cli"
 
 # Studio's CRUD generator and UI kit write into the developer's project: what they write must work there, whatever the
@@ -317,6 +318,53 @@ class StudioGeneratorsTest < Minitest::Test
       github(works.merge("registry.json" => ok(body)))
       assert_equal [200, []], explore(app).then { |s, r| [s, r["items"]] }, body
     end
+  end
+
+  # Whatever a repository holds, a listing has the fields of the contract, each of its type
+  def test_every_kind_of_listing_has_the_same_fields
+    app = make_app
+    file = { "file" => "a/Odd.lynr" }
+    junk = [{ "a" => 1 }, [[1]], true, nil].map { |v| file.merge(%w[name version description category author website date tags demo docs faq image contributor].to_h { |k| [k, v] }) }
+    blobs = ["Loose.lynr", "widgets/Clock.lynr", "widgets/Kit.lyn-ui.json", "components/Data/Badge/component/Badge.lynr", "components/Data/Badge/preview/a.png"]
+    [works.merge("registry.json" => ok({ "components" => junk + [file.merge("name" => 5, "tags" => ["a", { "b" => 1 }, 2026, nil, ""])] })),
+     works.merge("/git/trees/" => ok({ "tree" => blobs.map { |f| { "path" => f, "type" => "blob" } } })),
+     works.merge("/git/trees/" => ok({ "tree" => "x" })), works.merge("/git/trees/" => ok("7")),
+     works.merge("/commits/main" => { status: 404, body: "" })].each_with_index do |answers, i|
+      Lyn::UiRemote.reset! # (a branch's commit is remembered for a while)
+      github(answers)
+      status, res = explore(app)
+      assert_equal 200, status, res.to_s
+      assert_nil ApiShapes.problem(ApiShapes.all.fetch("ui/remote"), res, "ui/remote"), "listing #{i}"
+      assert_equal [5, 4, 0, 0, 0][i], res["items"].length, "listing #{i}"
+      next unless i.zero?
+      assert_equal [["Odd", "1.0.0", "", "General", "lynjsx", nil, "", []]], res["items"].first(4).map { |c| c.values_at("name", "version", "description", "category", "author", "website", "contributedAt", "tags") }.uniq
+      assert_equal ["5", %w[a 2026]], res["items"].last.values_at("name", "tags")
+      assert_equal %w[2026 a], res["tags"]
+    end
+  end
+
+  # Compiling takes hundreds of times the memory of the text, and a name is in a page dozens of times
+  def test_what_is_far_too_large_is_refused_at_once
+    app = app_with
+    before = tree
+    large = "def Big\n#{"  a = 1\n" * 30_000}  <b>{a}</b>\nend\n"
+    install = ->(name, source) { studio(app, "ui/install", { "bundle" => JSON.generate({ "schema" => "lyn-ui/v1", "name" => name, "source" => source }) }) }
+    assert_equal [422, "Big is larger than 200000 bytes, the most a component to install may have"], install.call("Big", large).then { |s, r| [s, r["error"]] }
+    assert_equal [422, "A component name of 6000 characters: 128 is the most"], install.call("B" * 6000, BADGE).then { |s, r| [s, r["error"]] }
+    github(works.merge("Badge.lynr" => ok(large)))
+    assert_equal [422, "Badge is larger than 200000 bytes, the most a component to install may have"],
+                 studio(app, "ui/remote/install", { "file" => "components/Data/Badge/component/Badge.lynr" }).then { |s, r| [s, r["error"]] }
+
+    [["B" * 6000, "title", "A model or table name of 6000 characters: 128 is the most"],
+     ["Task", "t" * 100_000, "A field name of 100000 characters: 128 is the most"],
+     ["Task", (1..201).map { |i| "f#{i}" }.join(","), "A page for 201 fields: 200 is the most"]].each do |model, fields, why|
+      assert_equal [422, why], crud(app, { "model" => model, "fields" => fields }).then { |s, r| [s, r["error"]] }
+    end
+    assert_equal before, tree, "nothing was written"
+
+    assert_equal 200, install.call("B" * 128, BADGE)[0]
+    status, res = crud(app, { "model" => "T#{'a' * 119}", "fields" => (1..200).map { |i| "#{'f' * 124}#{i}" }.join(",") })
+    assert_equal 200, status, res.to_s
   end
 
   def test_what_is_asked_of_github

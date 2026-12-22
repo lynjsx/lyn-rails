@@ -537,6 +537,17 @@ module Lyn
         edits.empty? ? code : apply_edits(code, 0, code.bytesize, edits)
       end
 
+      # The Ruby of a markup node, for the middle of a line: a comment at its end (`{total # of all rows` and the } on the
+      # next line) gets the end of its line, or it would take the generated code after it; one alone is nil
+      def markup_ruby(owner)
+        ruby = replace_jsx_in_ruby(markup_code(owner), nil)
+        source = source_of(owner)
+        return ruby unless source.include?("#")
+        parsed = Prism.parse(source)
+        return ruby unless parsed.comments.any? { |c| c.location.end_offset >= source.rstrip.bytesize }
+        "#{'nil ' if parsed.value.statements.body.empty?}#{ruby}\n"
+      end
+
       # The placeholder spans the JSX's lines ("(__lyn_jsx__(3)\n\n)"); the compiled JSX is padded back to its end
       # line so the code after it stays on its own line
       def replace_jsx_in_ruby(code, plan, is_root: false)
@@ -633,7 +644,7 @@ module Lyn
               el_id ||= next_el_id
               plan.attrs << { el: el_id, attr: "html", code: attr.value, line: attr.line, base: attr.code_line || attr.line, **binding_at(attr) }
             end
-            raw_html_expr = attr.kind == :string ? JSON.generate(attr.value) : "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(markup_code(attr), nil)})"
+            raw_html_expr = attr.kind == :string ? JSON.generate(attr.value) : "(#{pad(attr.code_line || attr.line)}#{markup_ruby(attr)})"
             next
           end
 
@@ -656,7 +667,7 @@ module Lyn
               el_id ||= next_el_id
               plan.attrs << { el: el_id, attr: attr.name, code: attr.value, line: attr.line, base: attr.code_line || attr.line, **binding_at(attr) }
             end
-            ruby_val = replace_jsx_in_ruby(markup_code(attr), nil)
+            ruby_val = markup_ruby(attr)
             attr_parts << "::Lyn::Runtime::RawHtml.attr(#{html_name.inspect}, (#{pad(attr.code_line || attr.line)}#{ruby_val}))"
           end
         end
@@ -696,7 +707,7 @@ module Lyn
       def permission_attr_ruby(attr)
         case attr.kind
         when :string then JSON.generate(attr.value)
-        when :expr then "(#{pad(attr.code_line || attr.line)}#{replace_jsx_in_ruby(markup_code(attr), nil)})"
+        when :expr then "(#{pad(attr.code_line || attr.line)}#{markup_ruby(attr)})"
         else '""'
         end
       end
@@ -711,17 +722,17 @@ module Lyn
           slot = next_block_id
           plan.blocks << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line, **binding_at(expr_node) }
           plan.component.uses_blocks = true
-          ssr_expr = replace_jsx_in_ruby(markup_code(expr_node), nil)
+          ssr_expr = markup_ruby(expr_node)
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:b:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:b:#{slot}-->\")"
         elsif reactive
           # Reactive text slot! The closing marker keeps the slot its own text node: static text after it would
           # otherwise merge into it in the browser's DOM and be overwritten by the first update.
           slot = next_text_id
           plan.texts << { slot: slot, code: code, line: expr_node.line, base: expr_node.code_line || expr_node.line, **binding_at(expr_node) }
-          ssr_expr = replace_jsx_in_ruby(markup_code(expr_node), nil)
+          ssr_expr = markup_ruby(expr_node)
           "::Lyn::Runtime::RawHtml.new(\"<!--pe:t:#{slot}-->\" + ::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}) + \"<!--/pe:t:#{slot}-->\")"
         else
-          ssr_expr = replace_jsx_in_ruby(markup_code(expr_node), nil)
+          ssr_expr = markup_ruby(expr_node)
           "::Lyn::Runtime::RawHtml.new(::Lyn::Runtime::RawHtml.render_value(#{pad(expr_node.code_line || expr_node.line)}#{ssr_expr}))"
         end
       end
@@ -756,7 +767,7 @@ module Lyn
           val_ruby = case a.kind
                      when :string then JSON.generate(a.value)
                      when :bool then "true"
-                     when :expr then "(#{pad(a.code_line || a.line)}#{replace_jsx_in_ruby(markup_code(a), nil)})"
+                     when :expr then "(#{pad(a.code_line || a.line)}#{markup_ruby(a)})"
                      end
           kw_parts << "#{a.name}: #{val_ruby}"
         end

@@ -771,7 +771,9 @@ module Lyn
     def ui_remote_demo(req)
       file = req.query["file"].to_s.strip
       demo = req.query["demo"].to_s.strip
-      return Http::Response.text("Both file and demo parameters are required", status: 400) if file.empty? || demo.empty?
+      if file.empty? || demo.empty?
+        return Http::Response.text("Both file and demo parameters are required", status: 400, headers: RemoteDemo::HEADERS)
+      end
       repo, branch = remote_args(req.query)
       comp = UiRemote.preview(file, repo, branch)
       demo_src = UiRemote.preview(demo, repo, comp["commit"])
@@ -780,7 +782,7 @@ module Lyn
                              key: [repo, comp["commit"], file, demo])
       Http::Response.html(html, headers: RemoteDemo::HEADERS)
     rescue UiRemote::Error, UiKit::Error, RemoteDemo::Error => e
-      Http::Response.text(e.message, status: 422, headers: RemoteDemo::HEADERS)
+      Http::Response.text(e.message, status: 500, headers: RemoteDemo::HEADERS)
     end
 
     def ui_remote_install(req)

@@ -14,6 +14,9 @@ module Lyn
     ALIASES = { "int" => "integer", "bool" => "boolean", "number" => "float", "decimal" => "float" }.freeze
     NAME = /\A[a-z_][a-z0-9_]*\z/
     COLUMN = /\A[A-Za-z_][A-Za-z0-9_]*\z/ # a column of a table that is there: fullName too
+    # The longest name of a table or column (databases allow fewer), and the most fields that --fields can list
+    MAX_NAME = 128
+    MAX_FIELDS = 200
     AUTOMATIC = %w[id created_at updated_at deleted_at].freeze
     # Left out of a page made from a table: secrets, and what decides who may do what. --fields can name them.
     SENSITIVE = /password|passwd|secret|token|api_?key|salt|otp|\Aroles?\z|\Ais_(?:admin|staff|superuser)\z|\Aadmin\z|permissions?\z/
@@ -49,6 +52,9 @@ module Lyn
           raise Error, "#{name} needs its options: #{name}:enum(open|closed)" if type == "enum" && options.nil?
           Field.new(name: name, type: type, required: flag.nil? && type != "boolean", options: options)
         end
+        long = fields.map(&:name).find { |n| n.length > MAX_NAME }
+        raise Error, "A field name of #{long.length} characters: #{MAX_NAME} is the most" if long
+        raise Error, "A page for #{fields.length} fields: #{MAX_FIELDS} is the most" if fields.length > MAX_FIELDS
         twice = fields.map(&:name).tally.find { |_, n| n > 1 }
         raise Error, "Field #{twice.first} is listed twice" if twice
         fields
@@ -141,6 +147,8 @@ module Lyn
       private
 
       def write_crud(project, model, fields: nil, guard: "auth", force: false, virtual: false, table_names: false)
+        # (the name is in the page dozens of times)
+        raise Error, "A model or table name of #{model.length} characters: #{MAX_NAME} is the most" if model.length > MAX_NAME
         fields = fields.to_s.strip.empty? ? nil : parse_fields(fields)
         connected = Db.connected?
         crud = crud_of(model, connected ? Db.connection.tables.map(&:to_s) : [], table_names)

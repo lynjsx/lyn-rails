@@ -387,8 +387,14 @@ The badge on the open dashboard changes from "0 orders today, revenue $0.00" to 
   `"<table>:<id>"` (see [Rails integration](rails-integration.md#4-realtime-activerecord-subscriptions-livemodel)).
 - **Background jobs** publish their progress on `"job:<id>"` and a summary on `"jobs"` (see
   [queue and schedule](queue-and-schedule.md#live-progress-bar-in-ui-components)).
-- **Lyn Studio** has a Live Hub tab where you can send a test event to any channel by hand (see
-  [Studio](studio-lsp-testing.md#unified-lyn-studio-_lynstudio)).
+- **By hand**, while you develop: Studio's API sends a test event to a channel, and lists the channels and the latest
+  events:
+
+  ```bash
+  curl -s -X POST -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
+    -d '{"channel":"orders","payload":{"action":"created"}}' http://127.0.0.1:8080/_lyn/studio/api/live/notify
+  curl -s http://127.0.0.1:8080/_lyn/studio/api/live
+  ```
 
 ### What to put in the payload
 

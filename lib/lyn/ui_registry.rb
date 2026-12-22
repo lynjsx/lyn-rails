@@ -23,6 +23,11 @@ module Lyn
       "VirtualList" => { "category" => "Data", "tags" => %w[virtual list performance scroll] }
     }.freeze
 
+    # The most bytes of a component to install (compiling a megabyte takes ten seconds and most of a gigabyte), and the
+    # longest name; the kit's own have a few thousand bytes
+    MAX_SOURCE = 200_000
+    MAX_NAME = 128
+
     module_function
 
     # [{name, version, category, description, tags, file}]
@@ -79,7 +84,7 @@ module Lyn
       name = sanitize_name(bundle["name"].to_s)
       source = bundle["source"].to_s
       raise Error, "UI bundle is missing component source" if source.empty?
-      compile!(source, "#{name}.lynr")
+      check_new!(source, name)
       missing = have ? Array(bundle["requires"]).grep(String).reject { |needed| have.call(needed) } : []
       raise Error, "#{name} needs #{missing.join(', ')}, which this app doesn't have: install that first" if missing.any?
       path = File.join(dest_dir, "#{name}.lynr")
@@ -93,6 +98,12 @@ module Lyn
       cf.components.map(&:name)
     rescue CompileError, SyntaxError => e
       raise Error, "It doesn't compile: #{e.message}"
+    end
+
+    # What someone else wrote, before it goes into the app
+    def check_new!(source, name)
+      raise Error, "#{name} is larger than #{MAX_SOURCE} bytes, the most a component to install may have" if source.bytesize > MAX_SOURCE
+      compile!(source, "#{name}.lynr")
     end
 
     # Never through a symbolic link: that would change a file outside the folder the component goes to
@@ -126,6 +137,7 @@ module Lyn
       raise Error, "Invalid component name: '#{name}'" if name.include?("/") || name.include?("\\") || name.include?("..")
       clean = name.gsub(/[^A-Za-z0-9_]/, "")
       raise Error, "Invalid component name: '#{name}'" if clean.empty? || !clean[0].match?(/[A-Za-z]/)
+      raise Error, "A component name of #{clean.length} characters: #{MAX_NAME} is the most" if clean.length > MAX_NAME
       clean[0].upcase + clean[1..]
     end
   end
@@ -231,7 +243,7 @@ module Lyn
                  UiKit.install(pv["bundle"] ? JSON.generate(pv["bundle"]) : pv["source"], dest_dir, overwrite: overwrite, have: have)
                else
                  name = UiKit.sanitize_name(File.basename(file, EXT))
-                 UiKit.compile!(pv["source"], "#{name}#{EXT}")
+                 UiKit.check_new!(pv["source"], name)
                  target = File.join(dest_dir, "#{name}#{EXT}")
                  UiKit.write_new(target, pv["source"], overwrite)
                  target
@@ -295,6 +307,11 @@ module Lyn
         finalize(repo, branch, "github-tree", tree_items(blobs, repo, commit), commit)
       end
 
+      # What a registry says as text; anything that isn't text or a number is as if it weren't there
+      def text(value, default = "")
+        value.is_a?(String) || value.is_a?(Numeric) ? value.to_s : default
+      end
+
       def registry_item(entry, repo, commit)
         return nil unless entry.is_a?(Hash) && entry["file"].is_a?(String)
         file = entry["file"].delete_prefix("/")
@@ -303,14 +320,14 @@ module Lyn
         image = pick.call("image", :image_file?)
         contrib = entry["contributor"].is_a?(Hash) ? entry["contributor"] : {}
         {
-          "name" => (entry["name"] || File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(EXT)).to_s,
-          "version" => (entry["version"] || "1.0.0").to_s,
-          "description" => entry["description"].to_s,
-          "category" => (entry["category"] || "General").to_s,
-          "author" => (contrib["name"] || entry["author"] || repo.split("/").first).to_s,
-          "website" => http_url(contrib["website"] || entry["website"]),
-          "contributedAt" => (contrib["date"] || entry["contributedAt"] || entry["date"])&.to_s,
-          "tags" => Array(entry["tags"]).map(&:to_s),
+          "name" => text(entry["name"], File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(EXT)),
+          "version" => text(entry["version"], "1.0.0"),
+          "description" => text(entry["description"]),
+          "category" => text(entry["category"], "General"),
+          "author" => text(contrib["name"] || entry["author"], repo.split("/").first),
+          "website" => http_url(text(contrib["website"] || entry["website"])),
+          "contributedAt" => text(contrib["date"] || entry["contributedAt"] || entry["date"]),
+          "tags" => (entry["tags"].is_a?(Array) ? entry["tags"] : []).map { |t| text(t) }.reject(&:empty?),
           "file" => file, "demo" => pick.call("demo", :asset_file?), "docs" => pick.call("docs", :asset_file?),
           "faq" => pick.call("faq", :asset_file?), "image" => image,
           "imageUrl" => image && raw_url(repo, commit, image),
@@ -363,8 +380,9 @@ module Lyn
           category = dir == "." ? "General" : File.basename(dir).capitalize
           items << { "name" => File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(EXT), "version" => "1.0.0",
                      "description" => "Component from #{repo} (#{file})", "category" => category, "author" => owner,
+                     "website" => "https://github.com/#{owner}", "contributedAt" => "",
                      "tags" => [category.downcase, bundle ? "bundle" : "lyn"], "file" => file, "demo" => nil,
-                     "docs" => nil, "faq" => nil, "kind" => bundle ? "bundle" : "lyn" }
+                     "docs" => nil, "faq" => nil, "image" => nil, "imageUrl" => nil, "kind" => bundle ? "bundle" : "lyn" }
         end
         items
       end
