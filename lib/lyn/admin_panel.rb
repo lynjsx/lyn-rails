@@ -1340,7 +1340,7 @@ module Lyn
 
     # A changed password ends the sessions made with the old one: someone who had it is signed out.
     # One without a password ends when a password is needed, and doesn't count when its cookie comes from elsewhere.
-    # Tokens that don't say how they were made are from before 0.10.1, which gave them to a tunnel's visitors too.
+    # Tokens that don't say how they were made are from before 0.11.1, which gave them to a tunnel's visitors too.
     def refresh_session_user(data, here:)
       made_with = data.delete("_pwf").to_s
       quick = data.delete(QUICK_KEY)
