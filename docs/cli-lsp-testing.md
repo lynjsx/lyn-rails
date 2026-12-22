@@ -155,7 +155,10 @@ see what Lyn generated.
 
 `lynr lsp` implements LSP 3.17 over stdio. Any editor that can start a language server for a file type can use it
 (Neovim, Helix, Zed, VS Code with a generic LSP client extension, RubyMine with LSP support):
-- Live `.lynr` syntax & JSX diagnostics on open/change
+- Live `.lynr` syntax & JSX diagnostics on open/change, for the text in the editor
+- What Ruby itself says about the module the file compiles to, at the `.lynr` line: syntax errors (an `Invalid break`
+  too) and the warnings `ruby -wc` prints, such as `assigned but unused variable - clean` (a misspelled local shows up
+  this way: Ruby can't know that a bare name is undefined, as it may be a method)
 - Document symbols (`textDocument/documentSymbol`) distinguishing static (0 JS) components, interactive components, server RPCs, helpers, and endpoints
 - Completions & hover docs for `state`, `context`, `live`, `call`, `Page.*` (`title`, `head`, `path`, `redirect`), `navigate`, `z_index*`, `validate`, `route`, `auth`
 
