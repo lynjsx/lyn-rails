@@ -199,7 +199,7 @@ Each retry runs the **whole block again** from the start. Write jobs so that run
 A job that used all its attempts keeps status `"failed"`, with the last error in `"error"`. In production,
 `job_progress` and live events show browsers only that the job failed; the real error (which may hold paths or SQL) is in
 `Lyn::Queue.failed_jobs`. List them with
-`Lyn::Queue.failed_jobs` (full job records), or open **Lyn Studio → Jobs & Queue → Failed**.
+`Lyn::Queue.failed_jobs` (full job records), or open **Lyn Studio → Database → Queue & Jobs**.
 
 Lyn has no "retry this failed job" command. To try again, dispatch a new job with the same name and payload; the
 old record stays in the failed list as history. This admin page shows the counts live and offers a Retry button:
@@ -464,7 +464,7 @@ jobs that other processes (your web server) dispatch while it runs.
 
 ### Watching the queue
 
-**Lyn Studio → Jobs & Queue** (`/_lyn/studio`, development only) lists recent jobs with their status and percent,
+**Lyn Studio → Database → Queue & Jobs** (`/_lyn/studio`, development only) lists recent jobs with their status and percent,
 and the failed ones. The same data is available as JSON (real output after the examples above):
 
 ```bash
@@ -550,12 +550,13 @@ The five fields of a cron expression are `minute hour day-of-month month day-of-
 | hour | 0-23 | `3` |
 | day of month | 1-31 | `1` |
 | month | 1-12 | `12` |
-| day of week | 0-6, Sunday is 0 | `1-5` (Monday to Friday) |
+| day of week | 0-7, Sunday is 0 and 7 | `1-5` (Monday to Friday) |
 
-Each field may be `*` (any), a number, a range `a-b`, a step `*/n` ("every n"), or a comma list of those
-(`0,30`). Lyn's matcher does **not** understand names (`MON`, `JAN`), `7` for Sunday, steps inside ranges
-(`1-30/5` is read as `1-30`), or shortcuts like `@daily`; an expression it can't read never matches. Use
-`Lyn::Schedule.matches?` to check one:
+Each field may be `*` (any), a number, a range `a-b`, a step `*/n` ("every n") or `a-b/n` ("every n in this range"), or a
+comma list of those (`0,30`). Names (`MON`, `JAN`) and shortcuts like `@daily` can't be read. **A task whose expression has
+a part that can't be read never runs**: Lyn prints a warning when it is registered, and `Lyn::Schedule.problem(expression)`
+and Studio's list say which part it is. (Up to 0.11.1 such a part counted as a number, mostly 0: `0 9 * * MON` ran on
+Sundays, `1-30/5` was `1-30`, and `7` never came.) Use `Lyn::Schedule.matches?` to check one:
 
 ```ruby
 Lyn::Schedule.matches?("0 9 * * 1-5", Time.new(2026, 12, 18, 9, 0))   # => true  (a Friday)
@@ -579,6 +580,16 @@ anyway, as in Vixie cron: when clocks go back, `daily_at("...", "01:30")` runs a
 the repeated one; when clocks go forward and skip 02:00-02:59, a 02:30 task runs at 03:00 instead. Tasks whose minute
 or hour starts with `*` follow the real clock: `hourly` runs in both copies of a repeated hour, and not in a
 skipped one.
+
+### Seeing and running tasks in Studio
+
+**Lyn Studio → Activity → Schedules** (development only) lists the tasks with their next and last run, and why the last one
+failed. **Run now** runs one, now and in a process of its own, whatever its timetable says; the scheduler still runs it at
+its time. A task with `without_overlapping: true` isn't started twice, also across processes when they share a cache
+(`Lyn::Cache::FileStore` or `RedisStore`). See
+[Activity](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail).
+
+A task that raises an error doesn't stop the others. `lynr schedule:run` prints it and goes on.
 
 ### Testing a schedule without waiting
 
@@ -694,4 +705,4 @@ lines, two servers with the same crontab). Run it from one place only.
 - [Mail](mail.md): SMTP and test drivers for the emails your jobs send.
 - [Uploads and storage](uploads-and-storage.md): upload the CSV file instead of pasting it.
 - [Microservices](microservices.md): run billing or reporting work on its own node and react to domain events.
-- [Studio, LSP and testing](studio-lsp-testing.md): Jobs & Queue in Studio, and testing with `AppTester`.
+- [Studio, LSP and testing](studio-lsp-testing.md): Queue & Jobs in Studio, and testing with `AppTester`.

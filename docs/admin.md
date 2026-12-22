@@ -170,7 +170,7 @@ When properties are omitted on convention-discovered items:
 | `columns:` | `Array<String>` | `[]` | Preferred table column order for `TABLE`, or CSV template header columns for `IMPORT` |
 | `confirm:` | `String, nil` | `nil` | Inline amber confirmation prompt required before executing |
 | `danger:` | `Boolean` | `false` | Renders the action/submit button in destructive red styling |
-| `auto_load:` | `Boolean, nil` | `nil` | Override automatic loading on tab open (`nil` uses type default) |
+| `auto_load:` | `Boolean, nil` | `nil` | Override automatic loading on tab open for `table`, `stats`, `log`, `detail` and `chart` (`nil` uses type default). A `form`, `action`, `import` or `custom` item never loads by itself: Refresh would run it again |
 | `submit_label:` | `String, nil` | `nil` | Custom submit button text |
 | `hidden:` | `Boolean` | `false` | Exclude from `/_lyn/admin` even if auto-discovery matches |
 

@@ -128,3 +128,23 @@ Nothing has to change. To use the standard layout:
 2. Move `db/migrations` to `database/migrations` (`git mv db/migrations database/migrations`), and SQLite files
    to `database/` if you like (change the path in `Lyn::Db.connect`, or drop the connect and set `database`).
 3. Add the keys you want: `name`, `components`, `database`, `migrations`, `port`.
+
+### After 0.11.1: Studio's Activity tab and what goes with it
+
+- **Scheduled tasks are read more strictly.** An expression with a part Lyn can't read (`MON`, `61`, an empty item) never
+  runs, and a warning says so. Before, the part counted as a number. `7` is Sunday now, and `1-30/5` every fifth
+  minute. Look for `will not run` in the output of `lynr schedule:run` once after the update.
+- **A mail driver of your own whose `deliver` returns `false`** still raises nothing, but Studio shows the mail as failed.
+- **Admin items of type `form`, `action`, `import` and `custom` no longer load by themselves**, also with
+  `auto_load: true`.
+- **`Lyn::Http::Response.redirect` and `Page.redirect` refuse an address with a NUL or another control character that
+  would lead to another site** (`/`, NUL, `/other.example`). They raise `ArgumentError`, as for every other address
+  that isn't on this site.
+- **Studio's API**: `live/notify` is `live/send` (its `payload` is JSON in a text), `database` and `database/table` are
+  `db/tables` and `db/rows` with `?connection=`, and `diagnostics/files` is `checked` in `diagnostics`. The old names
+  answer 404.
+- **Component demos** don't run on Windows any more, and on Linux only on x86-64 and ARM64: see
+  [why](studio-lsp-testing.md#a-component-from-github-is-someone-elses-code).
+- Development keeps mails and last runs in `.lyn-cache/studio/`
+  ([what and how long](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail)). Keep `.lyn-cache/` in
+  `.gitignore`, where `lynr new` puts it.

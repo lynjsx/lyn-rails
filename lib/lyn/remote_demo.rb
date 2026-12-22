@@ -186,8 +186,8 @@ module Lyn
     end
 
     # macOS has no limit on memory that it keeps to: asked four times a second
-    def too_big?(pid)
-      return false unless RUBY_PLATFORM.include?("darwin") && now - @asked.to_f > 0.25
+    def too_big?(pid, platform = RUBY_PLATFORM)
+      return false unless platform.include?("darwin") && now - @asked.to_f > 0.25
       @asked = now
       IO.popen(["/bin/ps", "-o", "rss=", "-p", pid.to_s], err: File::NULL, &:read).to_i * 1024 > MAX_MEMORY
     end

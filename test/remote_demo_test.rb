@@ -205,6 +205,23 @@ class RemoteDemoTest < Minitest::Test
     silently { Lyn::RemoteDemo.define_singleton_method(:kept_in_by, asked) } if asked
   end
 
+  # macOS's profile as text (on macOS the tests above show what it does)
+  def test_the_profile_allows_what_is_listed
+    demo = Lyn::RemoteDemo.new(time_limit: 1, max_output: 1)
+    odd = FileUtils.mkdir_p(File.join(@dir, 'a "b" \\c')).first
+    rules = demo.send(:sandbox_profile, odd).lines.map(&:strip)
+    assert_equal ["(version 1)", "(deny default)"], rules.first(2)
+    assert_equal %w[process-exec* signal sysctl-read file-read-metadata file-read* file-write-data], rules.drop(2).map { |r| r[/\A\(allow (\S+?)\)?(?: |\z)/, 1] }
+    assert_includes rules[-2], 'a \"b\" \\\\c"', "a name ends no text of the profile"
+    readable = rules[-2].scan(/\(subpath "(.*?)"\)/).flatten
+    assert_empty readable & ["/", Dir.home, File.dirname(odd), File.expand_path("..", __dir__), "/etc", "/private/etc", "/Users", "/home"]
+    assert_equal '(allow file-write-data (literal "/dev/null"))', rules.last
+
+    refute demo.send(:too_big?, Process.pid, "darwin")
+    refute demo.send(:too_big?, 0, "darwin"), "asked a moment ago"
+    ["", "x", "[1]", "null", "{"].each { |line| assert_nil demo.send(:parse, line) }
+  end
+
   # Linux's filter as data (on Linux the tests above show what it does)
   def test_the_filter_lists_what_may_go_on
     filter = Lyn::RemoteDemoFilter

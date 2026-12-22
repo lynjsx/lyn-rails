@@ -102,12 +102,19 @@ when it starts:
   signs you in as that user in this browser (a separate signed cookie, never in production), with **Stop**. The
   route matrix shows each page, endpoint and server function with its `auth`/`rate_limit` lines; then the global
   middlewares (`app.use`) and the built-in ones.
-- **Database**: the tables of the default connection and their rows (25 a page; passwords, tokens and secrets
+- **Database**: the tables and their rows (25 a page; passwords, tokens and secrets
   masked); the **SQL runner**; the migrations in lyn.json's `migrations` folder with **Run** and **Rollback**; and the
   queue (counts, jobs, failed jobs with **Retry** and **Forget**, progress, and **Work** to run some jobs now).
+  With several connections (`Lyn::Db.connect(..., name: :reports)`) you choose one above the tables, the SQL and the
+  migrations. A connection that isn't the default one shows no row counts: it may be a very large database. While
+  migrations run on it, `Lyn::Db.connection` and `Lyn::Db.table` in them mean that connection, so the default one isn't
+  touched.
   The SQL runner runs a read (`SELECT`, `WITH`, `EXPLAIN`, `PRAGMA name`) in a read-only transaction and refuses
   anything else, or anything it can't be sure of (several statements, comments that MySQL runs, `load_extension`),
   with "Not run, because ...". Tick **Allow write queries** to run a write.
+- **Activity**: what the app does when nobody looks ([below](#activity-live-events-scheduled-tasks-and-mail)):
+  `live()` channels with their latest events and a form that sends one, the scheduled tasks with **Run now**, and the
+  mail the app sent.
 - **UI & Generator**: the UI kit (**Add** copies `DataTable`, `Pagination` or `VirtualList` to `ui/components/`),
   the components in lynjsx/ruby-components on GitHub (a preview, a live demo, and **Install**, pinned to the commit
   you looked at and written to `lyn-ui.lock.json`; see [below](#a-component-from-github-is-someone-elses-code)), the
@@ -116,22 +123,54 @@ when it starts:
 - **Profiler**: the latest page, endpoint and RPC requests: method, path, status, time, memory, the route and its
   handler, params, headers, the user, the response and the SQL queries with their times. Secrets in params,
   headers and cookies are masked. Studio's own requests, hot-reload polls and assets are left out.
-- **Diagnostics**: the result of `lynr check`, with file, line and column. Studio opens while a file doesn't compile,
+- **Diagnostics**: the result of `lynr check`, with file, line and column, and every file that was checked. Studio opens while a file doesn't compile,
   so this is where to look when every page shows the error.
 
-`live()` channels have no tab: `GET /_lyn/studio/api/live` lists them with the latest events, and
-`POST /_lyn/studio/api/live/notify` sends one (see [live()](live.md#other-places-that-publish-for-you)). Two more
-answers that no tab shows: `GET /_lyn/studio/api/database` lists the tables of every connection
-(`Lyn::Db.connect(..., name: :reports)`), with their rows at `database/table?connection=reports&table=orders&page=1`,
-and `GET /_lyn/studio/api/diagnostics/files` lists each compiled file with its components and the size of its script.
+### Activity: live events, scheduled tasks and mail
+
+- **Live Hub** lists the channels of `Lyn::Live.channel` and those that had an event, with the latest 50 events (each
+  payload up to 8 KB). The form publishes to a channel as `Lyn::Live.notify` does, so open pages react. With the hub in
+  memory you see this server process only, and it says so; with `Lyn::Live.use_database` you see every process. How many
+  browsers follow a channel is shown under `lynr serve`; a server such as Puma may have more processes than this one,
+  so there it isn't.
+- **Schedules** lists the tasks of `Lyn::Schedule` with their next and last run. An expression the scheduler can't read is
+  shown as an error: that task never runs. **Run now** starts the task once in a process of its own
+  (`lynr schedule:run` with that task), so a task that crashes, calls `exit` or takes long doesn't take the server
+  with it. Nobody is signed in there. Studio waits up to 30 seconds and then says that it is still running. The task's
+  output goes to the server's log. It needs a `lyn.json` whose `"bootstrap"` file registers the task.
+- **Mail** shows each message given to the mail driver, what became of it, its text and headers, and its HTML in a frame
+  that runs no scripts and loads nothing.
+
+**Mail and last runs are kept in files**, so that you also see what `lynr queue:work`, `lynr schedule:work`,
+`lynr schedule:run` and Puma's workers (each from its first request on) did. They are in the cache folder's `studio/` (`.lyn-cache/studio/`; Rails:
+`tmp/cache/lyn/studio/`), which only you can open: the last 50 mails (at most 8 MB, a mail's text and HTML up to 256 KB
+each), for 24 hours. Mails can hold links that sign somebody in: **Clear Mail** deletes them.
+Nothing is kept in production, in a test run, on another computer than the one where Studio was opened, or when Studio
+hasn't been used for a day.
+
+**In a Rails app** these pages are about Lyn's own hub, scheduler, queue and mailer. What goes through Action Mailer,
+Active Job, Action Cable, or the recurring jobs of Solid Queue, Sidekiq or cron isn't listed, and the pages say so.
 
 ### A component from GitHub is someone else's code
 
-A live demo runs it on your machine. Studio starts a process of its own for it, with none of your app's environment
-(no `.env`, keys or tokens), database or folder, stops it after 20 seconds, and shows the result in a sandboxed frame
-that can't reach Studio or your cookies. For a repository other than lynjsx/ruby-components it asks first. The process
-still runs as you and could read files that you can read, so look at the source before you run the demo of a repository
-you don't know, and before you install a component: then it is code of your app.
+A live demo runs it on your machine, so Studio starts a process of its own for it and the operating system keeps that
+process in. Ruby can't do that itself: whatever a list of forbidden methods leaves out, another method reaches.
+
+| | macOS | Linux (x86-64, ARM64) | Windows and others |
+| --- | --- | --- | --- |
+| How | `sandbox-exec` with a profile that allows only what is listed | a system call filter (seccomp), put on before the demo's first line runs | the demo isn't run: Studio says so |
+| Files | reads Ruby, Lyn and the demo; of yours, nothing | opens none | |
+| Writing | none | none | |
+| Network, also this computer's | none | none | |
+| Other programs and processes | none | none | |
+| What can still be seen | that a path of the folders above Ruby's exists; `/etc/hosts`, `/etc/resolv.conf`, the time zone | the process's own id and folder; memory and load of the machine | |
+
+On both it gets none of your environment (no `.env`, keys or tokens), 10 seconds, 1 GB of memory and 2 MB of output,
+which is read from a pipe. The page is shown in a sandboxed frame that can't reach Studio or your cookies. For a
+repository other than lynjsx/ruby-components Studio asks first. A sandbox can have holes that nobody knows of yet, and
+the filter on Linux doesn't hide what the process has in memory: Ruby and Lyn, nothing of your app. So still look at the
+source of a repository you don't know, above all before you install a component: then it is code of your app, with no
+sandbox.
 
 An install writes one new file in the components folder (an existing one only when you say to overwrite it), after checking that it
 compiles, that it is at most 200,000 bytes, and that the app has the components it uses: an exported bundle lists
@@ -146,10 +185,12 @@ same in every port, and are listed in lyn-php's
 curl -s http://127.0.0.1:8080/_lyn/studio/api/overview    # counts, framework, features, env, the last compile
 curl -s http://127.0.0.1:8080/_lyn/studio/api/db/tables
 # {"connected":true,"driver":"sqlite","tables":[{"name":"co_maker_requests","rows":3,"columns":[{"name":"id","type":"INTEGER","nullable":false,"default":null,"pk":true}, ...]}, ...]}
+curl -s 'http://127.0.0.1:8080/_lyn/studio/api/db/tables?connection=reports'   # one that isn't the default
 curl -s http://127.0.0.1:8080/_lyn/studio/api/diagnostics
-# {"files":8,"problems":[]}
+# {"files":8,"checked":[{"file":"ui/pages/index.lynr","errors":0,"warnings":0}, ...],"problems":[]}
 
-# Actions that change something are POST, with the X-Lyn-Studio header
+# Actions that change something are POST, with the X-Lyn-Studio header. live, mail and mail/message want it too
+curl -s -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/mail
 curl -s -X POST -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
   -d '{"sql":"SELECT count(*) AS n FROM members"}' http://127.0.0.1:8080/_lyn/studio/api/db/query
 # {"type":"select","rows":[{"n":4}],"count":1,"durationMs":0.17}
@@ -184,7 +225,7 @@ security configuration.
 
 ### Why Studio only answers this machine
 
-Studio shows your routes, file paths and environment, and it can publish live events. That must never be open to
+Studio shows your routes, file paths, environment and mail, and it can publish live events and run tasks. That must never be open to
 the internet or to other websites, so Studio answers only when all of these are true:
 
 1. **The request comes from loopback**, and no header says that a tunnel or proxy on this machine passed it on for

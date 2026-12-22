@@ -83,3 +83,24 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Tests, with their coverage
         run: rake coverage
+
+  # What keeps a component demo in is each system's own: Linux's in the jobs above, macOS's sandbox here. And Run now,
+  # mail and last runs, whose locks and process ends are the system's too
+  macos:
+    name: macOS, Ruby 4.0
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '4.0'
+      - name: rake and minitest
+        run: |
+          ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
+      - name: Demos, Activity and connections
+        run: |
+          ruby test/remote_demo_test.rb
+          ruby test/studio_activity_test.rb
+          ruby test/studio_connections_test.rb

@@ -562,12 +562,17 @@ so pass plain values (Strings, numbers), not objects.
 
 ## Previewing emails in development
 
-Three ways to look at an email before a real user does:
+Four ways to look at an email before a real user does:
 
-**1. Save emails as files.** With the [`FileMailDriver`](#your-own-driver) above, every email lands in `tmp/mail/`
+**1. Lyn Studio → Activity → Mail** lists what the app sent, whichever driver it uses, with the HTML, text and headers of
+each message, or why it failed. It also has what `lynr queue:work` and scheduled tasks sent. In development only; see
+[what is kept](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail). This works with
+a driver of your own too; when its `deliver` returns `false`, the mail counts as not sent.
+
+**2. Save emails as files.** With the [`FileMailDriver`](#your-own-driver) above, every email lands in `tmp/mail/`
 as an `.html` file. Open it in your browser.
 
-**2. A preview URL.** An endpoint can return the rendered component as a web page. Put it in the same file as the
+**3. A preview URL.** An endpoint can return the rendered component as a web page. Put it in the same file as the
 component, and switch it off in production:
 
 ```ruby
@@ -584,7 +589,7 @@ end
 
 Edit the component, save, and reload the page: `lynr serve` picks up the change.
 
-**3. A fake inbox (Mailpit).** [Mailpit](https://mailpit.axllent.org/) is a small SMTP server that keeps every
+**4. A fake inbox (Mailpit).** [Mailpit](https://mailpit.axllent.org/) is a small SMTP server that keeps every
 email and shows them in a web inbox, including how they look in HTML and plain text. Run it with Docker:
 
 ```bash
