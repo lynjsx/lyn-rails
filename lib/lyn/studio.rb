@@ -11,6 +11,7 @@ require_relative "scaffold"
 require_relative "ui_registry"
 require_relative "remote_demo"
 require_relative "http/response"
+require_relative "http/json_body"
 require_relative "runtime/live_hub"
 require_relative "studio/sql_guard"
 require_relative "studio/profiler"
@@ -31,11 +32,13 @@ module Lyn
     HOSTS_ENV = "LYN_STUDIO_HOSTS"
     LOOPBACK_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
 
-    # global_middlewares: a callable listing the app's middleware (App#use and lyn.json "middleware") by name
-    def initialize(project, profiler, global_middlewares: nil)
+    # global_middlewares: a callable listing the app's middleware (App#use and lyn.json "middleware") by name.
+    # signed_in: a callable giving the user of a request, whoever Studio signed in as aside
+    def initialize(project, profiler, global_middlewares: nil, signed_in: nil)
       @project = project
       @profiler = profiler
       @global_middlewares = global_middlewares
+      @signed_in = signed_in || ->(req) { Lyn::Auth.user_from_request(req) }
     end
 
     def handle(req)
@@ -147,6 +150,10 @@ module Lyn
       end
       return Http::Response.text("Not Found", status: 404) unless sub.start_with?("/api/")
       api(sub.delete_prefix("/api/"), req)
+    rescue Lyn::RpcError => e
+      error_json(e.message, e.status)
+    rescue Errno::EACCES, Errno::EPERM, Errno::EROFS => e
+      error_json("The file system doesn't allow it: #{e.message}", 422)
     rescue StandardError, ScriptError => e
       error_json(e.message, 500)
     end
@@ -201,14 +208,7 @@ module Lyn
     end
 
     def body(req)
-      data = req.json
-      data.is_a?(Hash) ? data : {}
-    rescue StandardError
-      {}
-    end
-
-    def truthy?(value)
-      [true, 1, "1", "true", "on", "yes"].include?(value)
+      Http::JsonBody.of(req)
     end
 
     def rel_path(file)
@@ -278,8 +278,7 @@ module Lyn
     end
 
     def env_reveal(req)
-      key = body(req)["key"]
-      key = "" unless key.is_a?(String)
+      key = body(req).text("key")
       value = key.empty? ? nil : Lyn::Env.loaded(key)
       return error_json("Unknown .env variable", 404) if value.nil?
       json({ "key" => key, "value" => value })
@@ -435,16 +434,21 @@ module Lyn
     # --- Impersonation ------------------------------------------------------------------------------------------------
 
     def real_user(req)
-      @project.config.auth_resolver ? @project.config.auth_resolver.call(req) : Lyn::Auth.user_from_request(req)
+      @signed_in.call(req)
     rescue StandardError
       nil
+    end
+
+    # What Studio shows of a user: never a password hash. An app's own user object: only these fields
+    def shown_user(user)
+      return Lyn::Auth.public_user(user.transform_keys(&:to_s)) if user.is_a?(Hash)
+      user && %w[id name email role].filter_map { |k| [k, user.public_send(k)] if user.respond_to?(k) }.to_h
     end
 
     # imp: {user:, by:} or nil; :request reads it from the request's cookie
     def impersonation_state(req, imp = :request)
       imp = Lyn::Auth.impersonation(req) if imp == :request
-      user = imp ? imp[:user] : real_user(req)
-      { "currentUser" => user.is_a?(Hash) ? Lyn::Auth.public_user(user) : user,
+      { "currentUser" => shown_user(imp ? imp[:user] : real_user(req)),
         "isImpersonating" => !imp.nil?, "impersonatorId" => imp && imp[:by] }
     end
 
@@ -454,24 +458,27 @@ module Lyn
 
     def impersonate_start(req)
       data = body(req)
-      id = data["id"].nil? ? "" : data["id"].to_s
-      email = data["email"].nil? ? "" : data["email"].to_s
+      id = data.id.to_s
+      email = data.text("email")
       return error_json("Specify an account id or email to impersonate", 400) if id.empty? && email.empty?
-      id_col = Lyn::Auth.id_column.to_s
-      target = Lyn::Auth.impersonatable_accounts(100).find do |acc|
-        (!id.empty? && (acc.key?(id_col) ? acc[id_col] : acc["id"]).to_s == id) ||
-          (!email.empty? && acc["email"].to_s.casecmp?(email))
-      end
+      target = Lyn::Auth.account(id: id, email: email)
       return error_json("No account with that id or email", 404) unless target
-      by = real_user(req)
-      by_id = by.is_a?(Hash) ? (by[id_col] || by["id"]) : nil
+      by_id = shown_user(real_user(req))&.then { |u| u[Lyn::Auth.id_column.to_s] || u["id"] }
       res = json({ "ok" => true }.merge(impersonation_state(req, { user: target, by: by_id })))
       res.add_header("set-cookie", Lyn::Auth.impersonation_cookie(target, by: by_id))
       res
     end
 
+    # Back to who was signed in before; without an impersonation (the page has one button for both), signs out
     def impersonate_stop(req)
-      res = json({ "ok" => true }.merge(impersonation_state(req, nil)))
+      if Lyn::Auth.impersonation(req).nil?
+        Lyn::Auth.logout
+        # (config.auth_resolver decides who is signed in: Studio can't end that)
+        user = @project.config.auth_resolver ? shown_user(real_user(req)) : nil
+        res = json({ "ok" => true, "currentUser" => user, "isImpersonating" => false, "impersonatorId" => nil })
+      else
+        res = json({ "ok" => true }.merge(impersonation_state(req, nil)))
+      end
       res.add_header("set-cookie", Lyn::Auth.stop_impersonation_cookie)
       res
     end
@@ -481,8 +488,15 @@ module Lyn
     def db_tables
       return json({ "connected" => false, "tables" => [] }) unless Db.connected?
       conn = Db.connection
-      json({ "connected" => true, "driver" => SqlGuard.driver_of(conn),
-             "tables" => conn.tables.map { |t| { "name" => t, "rows" => conn.table(t).count, "columns" => conn.columns(t).map { |c| { "name" => c } } } } })
+      json({ "connected" => true, "driver" => SqlGuard.driver_of(conn), "tables" => conn.tables.map { |t| table_row(conn, t) } })
+    end
+
+    # One table that can't be read (a virtual one whose module is missing) says so, and the others are still listed
+    def table_row(conn, table)
+      { "name" => table, "rows" => conn.query_one("SELECT COUNT(*) AS n FROM #{conn.quote_name(table)}").fetch("n").to_i,
+        "columns" => conn.columns(table).map { |c| { "name" => c } } }
+    rescue StandardError => e
+      { "name" => table, "rows" => nil, "columns" => [], "error" => e.message }
     end
 
     SECRET_COLUMN_RE = /passw|secret|token|api_?key|salt|otp/i
@@ -492,35 +506,45 @@ module Lyn
       conn = Db.connection
       table = req.query["table"].to_s
       return error_json("Unknown table", 404) if table.empty? || !conn.tables.include?(table)
-      page = [req.query["page"].to_i, 1].max
+      page = req.query["page"].to_i.clamp(1, 10**12)
       per_page = (req.query["perPage"] || 25).to_i.clamp(1, 100)
-      total = conn.table(table).count
       cols = conn.columns(table)
-      q = conn.table(table)
-      q = q.order_by("id", :desc) if cols.include?("id")
+      from = "FROM #{conn.quote_name(table)}"
+      total = conn.query_one("SELECT COUNT(*) AS n #{from}").fetch("n").to_i
+      order = cols.include?("id") ? " ORDER BY #{conn.quote_name('id')} DESC" : ""
+      rows = conn.query("SELECT * #{from}#{order} LIMIT #{per_page} OFFSET #{(page - 1) * per_page}")
       # (a password hash or token stays hidden; the SQL runner shows it to whoever asks for it)
-      items = q.limit(per_page).offset((page - 1) * per_page).get.map do |row|
+      items = shown_rows(rows).map do |row|
         row.to_h { |k, v| [k, SECRET_COLUMN_RE.match?(k.to_s) && !v.nil? ? "••••••••" : v] }
       end
       json({ "items" => items, "total" => total, "page" => page, "perPage" => per_page,
              "lastPage" => [(total + per_page - 1) / per_page, 1].max, "columns" => cols.map { |c| { "name" => c } } })
+    rescue Lyn::Db::Error => e
+      error_json(e.message, 422)
+    end
+
+    # JavaScript would round a whole number beyond 2**53: those go as text
+    SAFE_INTEGERS = (-(2**53 - 1)..(2**53 - 1)).freeze
+
+    def shown_rows(rows)
+      rows.map { |row| row.transform_values { |v| v.is_a?(Integer) && !SAFE_INTEGERS.cover?(v) ? v.to_s : v } }
     end
 
     def db_query(req)
       return error_json("Database is not connected", 400) unless Db.connected?
       data = body(req)
-      sql = data["sql"].to_s.strip
+      sql = data["sql"].is_a?(String) ? data["sql"].strip : data.text("sql")
       return error_json("SQL query is required", 400) if sql.empty?
       conn = Db.connection
       problem = SqlGuard.problem(sql, SqlGuard.driver_of(conn))
-      if problem && !truthy?(data["allowWrite"])
+      if problem && !data.flag("allowWrite")
         return error_json("Not run, because #{problem}. To run it anyway, enable \"Allow write queries\"", 403)
       end
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       if problem.nil?
-        rows = conn.read_only_query(sql)
+        rows, count = conn.read_only_query(sql, keep: 200)
         ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
-        return json({ "type" => "select", "rows" => rows.first(200), "count" => rows.length, "durationMs" => ms })
+        return json({ "type" => "select", "rows" => shown_rows(rows), "count" => count, "durationMs" => ms })
       end
       affected = conn.write_statement(sql)
       ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2)
@@ -572,8 +596,9 @@ module Lyn
       }
     end
 
-    def iso(time)
-      time ? Time.at(time.to_f).utc.strftime("%Y-%m-%dT%H:%M:%SZ") : nil
+    # Unix seconds, as every time in the contract
+    def unix(time)
+      time&.to_f&.round(3)
     end
 
     def queue_payload
@@ -586,37 +611,42 @@ module Lyn
         "jobs" => active.map do |j|
           { "id" => Lyn::Queue.numeric_id(j["id"]), "jobId" => j["id"], "queue" => "default", "name" => j["name"],
             "payload" => j["payload"], "attempts" => j["attempts"], "maxAttempts" => j["max_attempts"],
-            "priority" => j["priority"], "availableAt" => iso(j["available_at"]),
-            "reservedAt" => nil, "reservedBy" => nil, "leaseUntil" => iso(j["lease_until"]),
-            "uniqueKey" => j["unique_key"], "lastError" => j["error"], "createdAt" => iso(j["created_at"]) }
+            "priority" => j["priority"], "availableAt" => unix(j["available_at"]),
+            "reservedAt" => j["status"] == "running" ? unix(j["reserved_at"] || j["created_at"]) : nil,
+            "reservedBy" => j["status"] == "running" ? j["worker"] : nil, "leaseUntil" => unix(j["lease_until"]),
+            "uniqueKey" => j["unique_key"], "lastError" => j["error"], "createdAt" => unix(j["created_at"]) }
         end,
         "failed" => failed.map do |j|
           { "id" => Lyn::Queue.numeric_id(j["id"]), "jobId" => j["id"], "queue" => "default", "name" => j["name"],
-            "payload" => j["payload"], "exception_class" => "StandardError", "error_message" => j["error"].to_s,
-            "attempts" => j["attempts"], "created_at" => iso(j["created_at"]) }
+            "payload" => JSON.generate(j["payload"]), "exception_class" => j["error_class"].to_s, "error_message" => j["error"].to_s,
+            "attempts" => j["attempts"], "created_at" => unix(j["created_at"]), "failed_at" => unix(j["updated_at"]) }
         end,
         "progress" => jobs.reject { |j| j["status"] == "queued" && j["percent"].to_i.zero? }.last(25).reverse.map do |j|
           { "jobId" => j["id"], "queue" => "default", "name" => j["name"], "status" => j["status"], "progress" => j["percent"],
-            "message" => j["message"], "error" => j["error"], "updatedAt" => nil }
+            "message" => j["message"], "error" => j["error"], "updatedAt" => unix(j["updated_at"] || j["created_at"]) }
         end
       }
     end
 
     def queue_work(req)
-      max = (body(req)["maxJobs"] || 25).to_i.clamp(1, 100)
+      data = body(req)
+      max = data.number("maxJobs", 25, 1..100)
+      # (there is one queue, "default": another name has no jobs)
+      max = 0 unless ["", "default"].include?(data.text("queue"))
       processed = 0
       processed += 1 while processed < max && Lyn::Queue.work_next
       json({ "ok" => true, "processed" => processed, "stats" => queue_stats })
     end
 
+    # A job's id as the page was given it (a number) or as the app knows it ("job_...")
     def job_id_of(value)
-      Lyn::Queue.job_id(value) || (value.is_a?(String) && value.match?(/\Ajob_[0-9a-f]{12}\z/) ? value : nil)
+      value.to_s.match?(/\Ajob_[0-9a-f]{12}\z/) ? value : Lyn::Queue.job_id(value)
     end
 
     def queue_retry(req)
       data = body(req)
-      return json({ "ok" => true, "retried" => Lyn::Queue.retry_all, "stats" => queue_stats }) if truthy?(data["all"])
-      id = job_id_of(data["id"])
+      return json({ "ok" => true, "retried" => Lyn::Queue.retry_all, "stats" => queue_stats }) if data.flag("all")
+      id = job_id_of(data.id)
       return error_json("Specify a failed job id or all=true", 400) unless id
       new_id = Lyn::Queue.retry(id)
       return error_json("No failed job #{data['id']}", 404) unless new_id
@@ -625,8 +655,8 @@ module Lyn
 
     def queue_forget(req)
       data = body(req)
-      return json({ "ok" => true, "removed" => Lyn::Queue.flush_failed, "stats" => queue_stats }) if truthy?(data["all"])
-      id = job_id_of(data["id"])
+      return json({ "ok" => true, "removed" => Lyn::Queue.flush_failed, "stats" => queue_stats }) if data.flag("all")
+      id = job_id_of(data.id)
       return error_json("Specify a failed job id or all=true", 400) unless id
       removed = Lyn::Queue.forget(id)
       json({ "ok" => removed, "removed" => removed ? 1 : 0, "stats" => queue_stats })
@@ -647,7 +677,7 @@ module Lyn
 
     def cache_forget(req)
       key = body(req)["key"]
-      return error_json("Missing key", 422) unless key.is_a?(String) && !key.empty?
+      return error_json("Missing key", 422) unless key.is_a?(String) && !key.empty? # (a key may have spaces around it)
       json({ "ok" => !!Lyn::Cache.forget(key) })
     end
 
@@ -672,9 +702,9 @@ module Lyn
       }
     end
 
+    # params: a query (its values are text) or a JsonBody
     def remote_args(params)
-      repo = params["repo"].to_s.strip
-      branch = params["branch"].to_s.strip
+      repo, branch = %w[repo branch].map { |k| params.is_a?(Http::JsonBody) ? params.text(k) : params[k].to_s.strip }
       [repo.empty? ? UiRemote::DEFAULT_REPO : repo, branch.empty? ? UiRemote::DEFAULT_BRANCH : branch]
     end
 
@@ -717,13 +747,14 @@ module Lyn
 
     def ui_remote_install(req)
       data = body(req)
-      file = data["file"].to_s.strip
+      file = data.text("file")
       return error_json("Component file is required", 400) if file.empty?
       repo, branch = remote_args(data)
       # Install the commit the user looked at, not whatever the branch points to by now
-      commit = data["commit"].is_a?(String) && data["commit"].match?(/\A(?:[0-9a-f]{40}|[0-9a-f]{64})\z/) ? data["commit"] : nil
-      res = UiRemote.install_pinned(file, components_dir, repo: repo, branch: branch, overwrite: truthy?(data["force"]),
-                                                          commit: commit)
+      commit = data.text("commit")
+      return error_json("\"commit\" must be a full commit SHA", 422) unless commit.empty? || UiRemote.commit_sha?(commit)
+      res = UiRemote.install_pinned(file, components_dir, repo: repo, branch: branch, overwrite: data.flag("force"),
+                                                          commit: commit.empty? ? nil : commit)
       @project.refresh!
       json({ "ok" => true, "path" => rel_path(res["path"]), "namespace" => nil, "commit" => res["commit"], "sha256" => res["sha256"] })
     rescue UiRemote::Error, UiKit::Error => e
@@ -732,9 +763,9 @@ module Lyn
 
     def ui_add(req)
       data = body(req)
-      name = data["name"].to_s.strip
+      name = data.text("name")
       return error_json("Component name is required", 400) if name.empty?
-      path = UiKit.add(name, components_dir, overwrite: truthy?(data["force"]))
+      path = UiKit.add(name, components_dir, overwrite: data.flag("force"))
       @project.refresh!
       json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
     rescue UiKit::Error => e
@@ -743,10 +774,10 @@ module Lyn
 
     def ui_crud(req)
       data = body(req)
-      model = data["model"].to_s.strip
+      model = data.text("model")
       return error_json("Model or table name is required", 400) if model.empty?
-      res = Scaffold.generate(@project, model, fields: data["fields"], guard: truthy?(data["auth"]) ? "auth" : "",
-                                               force: truthy?(data["force"]), virtual: truthy?(data["virtual"]),
+      res = Scaffold.generate(@project, model, fields: data.text("fields"), guard: data.flag("auth") ? "auth" : "",
+                                               force: data.flag("force"), virtual: data.flag("virtual"),
                                                table_names: true)
       @project.refresh!(force: true)
       json({ "ok" => true, "path" => rel_path(res[:path]), "component" => res[:component], "table" => res[:table],
@@ -757,7 +788,7 @@ module Lyn
 
     def ui_export(req)
       data = body(req)
-      rel = data["file"].to_s.strip.delete_prefix("/")
+      rel = data.text("file").delete_prefix("/")
       return error_json("Valid project .lynr file is required", 400) if rel.empty? || rel.include?("..")
       root = File.realpath(@project.config.root)
       abs = begin
@@ -769,7 +800,7 @@ module Lyn
       unless abs && abs.end_with?(".lynr") && abs.start_with?(root + File::SEPARATOR) && known.include?(abs)
         return error_json("Only .lynr files inside the project's source folders can be exported", 404)
       end
-      meta = %w[name version author description].to_h { |k| [k, data[k].to_s.strip] }
+      meta = %w[name version author description].to_h { |k| [k, data.text(k)] }
       json({ "ok" => true, "bundle" => UiKit.export(abs, meta) })
     rescue UiKit::Error => e
       error_json(e.message, 422)
@@ -777,9 +808,9 @@ module Lyn
 
     def ui_install(req)
       data = body(req)
-      raw = data["bundle"].to_s.strip
+      raw = data.text("bundle")
       return error_json("Paste a .lyn-ui.json bundle to install", 400) if raw.empty?
-      path = UiKit.install(raw, components_dir, overwrite: truthy?(data["force"]))
+      path = UiKit.install(raw, components_dir, overwrite: data.flag("force"))
       @project.refresh!
       json({ "ok" => true, "path" => rel_path(path), "namespace" => nil })
     rescue UiKit::Error => e
@@ -803,7 +834,7 @@ module Lyn
 
     def live_notify(req)
       data = body(req)
-      ch = data["channel"].to_s.strip
+      ch = data.text("channel")
       return error_json("Channel required", 400) if ch.empty?
       ev = Runtime::LiveHub.notify(ch, data["payload"])
       json({ "ok" => true, "event" => { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts } })

@@ -177,6 +177,8 @@ module Lyn
               expired = rec
             else
               rec["status"] = "running"
+              rec["reserved_at"] = now
+              rec["worker"] = "process #{Process.pid}"
               rec["attempts"] += 1
               rec["lease_until"] = now + lease_for(rec)
               save(rec)
@@ -206,7 +208,7 @@ module Lyn
           publish_progress(rec)
           rec
         rescue StandardError => e
-          fail_job(rec, e.message)
+          fail_job(rec, e.message, e.class.name)
         end
       end
 
@@ -287,13 +289,14 @@ module Lyn
         nil
       end
 
-      def fail_job(rec, err_msg)
+      def fail_job(rec, err_msg, error_class = nil)
         # The message goes to browsers that follow the job (progress, live events). In production what went wrong (paths,
         # host names, SQL) stays on the server, in failed_jobs and the job's record
         shown = Lyn::Config.production? ? "the job raised an error" : err_msg
         @mutex.synchronize do
           rec = load(rec["id"]) || rec
           rec["error"] = err_msg
+          rec["error_class"] = error_class
           rec["lease_until"] = nil
           if rec["attempts"] < rec["max_attempts"]
             rec["status"] = "queued"
@@ -351,6 +354,7 @@ module Lyn
       private
 
       def save(rec, new: false)
+        rec["updated_at"] = Time.now.to_f
         @jobs[rec["id"]] = rec
         @order << rec["id"] if new
         persist!(rec)
@@ -427,7 +431,7 @@ module Lyn
         return false if changed == @dir_seen
         # A folder changed within the last second may change again within the same clock tick: look again next time
         @dir_seen = Time.now.to_r - changed > 1 ? changed : nil
-        Dir.glob(File.join(@storage_dir, "job_*.json")).sort.each { |f| read_job!(File.basename(f, ".json")) }
+        Dir.glob("job_*.json", base: @storage_dir).sort.each { |f| read_job!(File.basename(f, ".json")) }
         true
       end
 
@@ -487,6 +491,7 @@ module Lyn
 
       def save(rec, new: false)
         ensure_table!
+        rec["updated_at"] = Time.now.to_f
         if new
           conn.table(TABLE).insert(columns_of(rec).merge("id" => rec["id"]))
         else
@@ -584,7 +589,7 @@ module Lyn
       end
 
       def job_id(number)
-        n = Integer(number, exception: false) || (number.is_a?(Numeric) ? number.to_i : nil)
+        n = number.is_a?(Integer) ? number : (number.to_s[/\A\d{1,15}\z/]&.to_i if number.is_a?(String))
         n && n.positive? && n < 2**48 ? format("job_%012x", n) : nil
       end
       def owner_of(id) = manager.owner_of(id)

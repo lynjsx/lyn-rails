@@ -351,7 +351,7 @@ module Lyn
         files = project.compiled_files.keys.dup
         project.config.source_paths.each do |dir|
           next unless Dir.exist?(dir)
-          Dir.glob(File.join(dir, "**", "*.lynr")).sort.each { |f| files << File.expand_path(f) }
+          Dir.glob("**/*.lynr", base: dir).sort.each { |f| files << File.expand_path(File.join(dir, f)) }
         end
 
         files.uniq.each do |abs_path|

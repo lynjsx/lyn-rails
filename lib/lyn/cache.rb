@@ -137,14 +137,14 @@ module Lyn
       end
 
       def flush
-        Dir.glob(File.join(@dir, "*.cache")).each { |f| File.delete(f) rescue nil }
+        Dir.glob("*.cache", base: @dir).each { |f| File.delete(File.join(@dir, f)) rescue nil }
         true
       end
 
       # As MemoryStore#entries. A file names its key from this version on; older ones are left out.
       def entries(limit = 200)
         now = Time.now.to_f
-        Dir.glob(File.join(@dir, "*.cache")).sort.each_with_object([]) do |path, out|
+        Dir.glob("*.cache", base: @dir).sort.map { |f| File.join(@dir, f) }.each_with_object([]) do |path, out|
           break out if out.length >= limit
           begin
             data = JSON.parse(File.read(path, encoding: "UTF-8"))

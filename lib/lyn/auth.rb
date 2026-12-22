@@ -278,6 +278,37 @@ module Lyn
         nil
       end
 
+      # The account Studio signed in as for this request, in place of the user the app found (signed_in), or signed_in
+      # when there is none. An app whose auth_resolver returns objects of its own gets one of them: what
+      # config.impersonation_resolver makes of the account, else a record of the same class (ActiveRecord's find_by).
+      def impersonated(req, signed_in, config)
+        return signed_in unless config.studio_enabled? && (info = impersonation(req))
+        mark_impersonation(info)
+        account = info[:user]
+        if config.impersonation_resolver
+          config.impersonation_resolver.call(account)
+        elsif signed_in && !signed_in.is_a?(Hash) && signed_in.class.respond_to?(:find_by)
+          signed_in.class.find_by(id_column => account[id_column.to_s] || account["id"])
+        else
+          account
+        end
+      end
+
+      # The account with this id or email, without its password, or nil
+      def account(id: "", email: "")
+        id = id.to_s
+        if @users_provider.nil? && users_table?
+          rows = Lyn::Db.table(table_name)
+          row = rows.where(id_column, id).first unless id.empty?
+          row ||= rows.where("email", email).first if !email.empty? && Lyn::Db.columns(table_name).include?("email")
+          return public_user(row) if row && (id.empty? || row[id_column.to_s].to_s == id)
+        end
+        impersonatable_accounts(1000).find do |acc|
+          (!id.empty? && (acc.key?(id_column.to_s) ? acc[id_column.to_s] : acc["id"]).to_s == id) ||
+            (id.empty? && !email.empty? && acc["email"].to_s.casecmp?(email))
+        end
+      end
+
       # Whether this request runs as an impersonated account (set by the app as it reads the request)
       def impersonating?
         !!Thread.current[:lyn_impersonating]

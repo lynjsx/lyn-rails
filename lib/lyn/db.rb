@@ -130,17 +130,23 @@ module Lyn
 
       # Lyn Studio's SQL runner: runs one statement Studio::SqlGuard took for a read so that the database refuses any
       # write (SQLite's query_only; a read-only transaction that is rolled back on MySQL and PostgreSQL).
-      def read_only_query(sql)
+      # [the first `keep` rows, how many there are]. SQLite in this process stops after `seconds`.
+      def read_only_query(sql, keep: 200, seconds: 30)
         if @ffi
-          return connection_lock do
-            run_ffi("PRAGMA query_only = ON")
+          return with_runner_connection(sql) do |db|
+            db.run("PRAGMA query_only = ON")
             begin
-              run_ffi(sql)
+              db.within(seconds) { db.run(sql, [], keep: keep) }
             ensure
-              run_ffi("PRAGMA query_only = OFF")
+              db.run("PRAGMA query_only = OFF")
             end
           end
         end
+        rows = read_only_rows(sql)
+        [rows.first(keep), rows.length]
+      end
+
+      def read_only_rows(sql)
         if @driver == :sqlite_cli
           raw = run_sqlite_cli("PRAGMA query_only = ON;\n#{sql}", json: true)
           return raw.strip.empty? ? [] : JSON.parse(raw)
@@ -166,14 +172,22 @@ module Lyn
           rows
         end
       end
+      private :read_only_rows
 
       # Lyn Studio's SQL runner with "Allow write queries": runs sql as it is. The rows it changed, or nil when the
-      # connection can't say.
-      def write_statement(sql)
+      # connection can't say. A transaction it leaves open is rolled back, and is an error.
+      def write_statement(sql, seconds: 120)
         if @ffi
-          return connection_lock do
-            run_ffi(sql)
-            run_ffi("SELECT changes() AS n").first&.fetch("n", nil)
+          return with_runner_connection(sql) do |db|
+            open_before = db.in_transaction?
+            before = db.run("SELECT total_changes() AS n").first["n"]
+            begin
+              db.within(seconds) { db.run(sql) }
+              raise Error, "it began a transaction and didn't end it, so nothing was changed. Send COMMIT along" if db.in_transaction? && !open_before
+            ensure
+              db.run("ROLLBACK") if db.in_transaction? && !open_before
+            end
+            db.run("SELECT total_changes() AS n").first["n"] - before
           end
         end
         if @driver == :sqlite_cli
@@ -288,9 +302,18 @@ module Lyn
       def columns(name)
         t = name.to_s
         return @native.columns(t).map(&:name) if @native && @native.respond_to?(:columns)
-        query("PRAGMA table_info(#{quote_ident(t)});").map { |r| r["name"].to_s }
+        query("PRAGMA table_info(#{quote_name(t)});").map { |r| r["name"].to_s }
       rescue StandardError
         []
+      end
+
+      # A table's or column's name exactly as the database has it (order-items, a name with quotes or spaces), quoted.
+      # quote_ident is for names that come from code or a request: it drops everything but letters, digits and _.
+      def quote_name(name)
+        text = name.to_s
+        raise Error, "A name can't hold a NUL byte" if text.include?("\0")
+        return @native.quote_column_name(text) if @native.respond_to?(:quote_column_name)
+        %("#{text.gsub('"', '""')}")
       end
 
       def quote_ident(name)
@@ -415,7 +438,7 @@ module Lyn
       end
 
       def checkout_ffi
-        return @ffi if @path == ":memory:" || @path.empty? || @path.start_with?("file::memory:")
+        return @ffi if in_memory?
         @pool_lock ||= Mutex.new
         @pool_lock.synchronize { (@pool ||= []).pop } ||
           open_ffi.tap { |d| apply_wal(d) }
@@ -424,6 +447,23 @@ module Lyn
       def open_ffi
         on_open = @foreign_keys ? ["PRAGMA foreign_keys = ON"] : []
         SqliteFfi::Database.new(@path, busy_timeout_ms: BUSY_TIMEOUT_MS, on_open: on_open)
+      end
+
+      # The connection Studio's SQL runner uses: one of its own, closed afterwards, so that nothing a statement leaves
+      # behind (a PRAGMA, an open transaction) or takes long to do reaches the app's. An in-memory database has only
+      # the one connection.
+      def with_runner_connection(sql)
+        ensure_wal!
+        db = in_memory? ? @ffi : open_ffi
+        db.lock.synchronize { yield db }
+      rescue Error => e
+        raise Error, "SQLite error: #{e.message.lines.first.to_s.strip} (SQL: #{sql})"
+      ensure
+        db.close if db && !db.equal?(@ffi)
+      end
+
+      def in_memory?
+        @path == ":memory:" || @path.empty? || @path.start_with?("file::memory:")
       end
 
       def checkin_ffi(db)

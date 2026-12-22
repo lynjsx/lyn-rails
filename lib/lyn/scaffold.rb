@@ -203,7 +203,7 @@ module Lyn
         if conn.native.respond_to?(:columns)
           return conn.native.columns(table).map { |c| { name: c.name.to_s, sql: c.type.to_s, required: !c.null && c.default.nil? } }
         end
-        conn.query("PRAGMA table_info(#{conn.quote_ident(table)})").map do |c|
+        conn.query("PRAGMA table_info(#{conn.quote_name(table)})").map do |c|
           { name: c["name"].to_s, sql: c["type"].to_s, required: c["notnull"].to_i == 1 && c["dflt_value"].nil? }
         end
       end

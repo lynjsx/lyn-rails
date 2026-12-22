@@ -81,7 +81,7 @@ module Lyn
       code_files = []
       @config.source_paths.each do |dir|
         next unless Dir.exist?(dir)
-        Dir.glob(File.join(dir, "**", "*.lynr")).each { |f| code_files << File.expand_path(f) }
+        Dir.glob("**/*.lynr", base: dir).each { |f| code_files << File.expand_path(File.join(dir, f)) }
       end
 
       lyn_json = File.join(root, "lyn.json")
@@ -95,13 +95,13 @@ module Lyn
       rb_dirs = (@config.source_paths + %w[ui app lib].map { |d| File.expand_path(d, root) }).uniq
       rb_dirs.each do |dir|
         next unless Dir.exist?(dir)
-        Dir.glob(File.join(dir, "**", "*.rb")).each { |f| code_files << File.expand_path(f) }
+        Dir.glob("**/*.rb", base: dir).each { |f| code_files << File.expand_path(File.join(dir, f)) }
       end
 
       css_files = []
       pub = @config.public_path
       if Dir.exist?(pub)
-        Dir.glob(File.join(pub, "**", "*.css")).each { |f| css_files << File.expand_path(f) }
+        Dir.glob("**/*.css", base: pub).each { |f| css_files << File.expand_path(File.join(pub, f)) }
       end
 
       code_hash = fingerprint_files(code_files, root_prefix)
@@ -364,7 +364,7 @@ module Lyn
       found = []
       @config.source_paths.each do |dir|
         next unless Dir.exist?(dir)
-        Dir.glob(File.join(dir, "**", "*.lynr")).sort.each { |f| found << File.expand_path(f) }
+        Dir.glob("**/*.lynr", base: dir).sort.each { |f| found << File.expand_path(File.join(dir, f)) }
       end
       found.uniq
     end

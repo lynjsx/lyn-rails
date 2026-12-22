@@ -45,7 +45,8 @@ module Lyn
         @project = project
         @middlewares = []
         @profiler = Lyn::RequestProfiler.new
-        @studio = Lyn::Studio.new(project, @profiler, global_middlewares: -> { global_middleware_names })
+        @studio = Lyn::Studio.new(project, @profiler, global_middlewares: -> { global_middleware_names },
+                                                         signed_in: ->(req) { signed_in_user(req) })
         @admin_panel = nil
         if project.config.admin_enabled?
           @admin_panel = Lyn::AdminPanel.new(
@@ -398,18 +399,18 @@ module Lyn
       # The signed-in user. With config.auth_resolver, its answer is final: nil means signed out, even if a
       # middleware found a still-valid cookie for a user the resolver no longer knows (deleted, banned).
       # Without one: what a middleware put on req.user, else the Lyn Admin session, else Lyn::Auth.current_user.
+      # Lyn Studio's "Sign in as" (development only: Studio is never on in production) comes before all of them.
       def resolve_user(req)
-        return req.user = @project.config.auth_resolver.call(req) if @project.config.auth_resolver
+        req.user = Lyn::Auth.impersonated(req, signed_in_user(req), @project.config)
+      end
+
+      def signed_in_user(req)
+        return @project.config.auth_resolver.call(req) if @project.config.auth_resolver
         user = req.user
         user = @admin_panel.session_user(req) if user.nil? && @admin_panel
         user = Lyn::Auth.user_from_request(req) if user.nil?
         user = Lyn::Auth.current_user if user.nil?
-        # Lyn Studio's "Sign in as" (development only: Studio is never on in production)
-        if @project.config.studio_enabled? && (imp = Lyn::Auth.impersonation(req))
-          Lyn::Auth.mark_impersonation(imp)
-          user = imp[:user]
-        end
-        req.user = user
+        user
       end
 
       def cross_site_refusal(req)

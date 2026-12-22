@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "time"
+require "monitor"
 
 module Lyn
   module Db
@@ -9,6 +10,9 @@ module Lyn
     # .sql, whose part after a line "-- down" undoes it.
     class Migrator
       DOWN = /^--\s*down\s*$/i
+      TABLE = "_lyn_migrations"
+      # One run at a time in this process (Studio's button clicked twice); between processes, #applied? decides
+      LOCK = Monitor.new
 
       def initialize(conn = Db.connection)
         @conn = conn
@@ -16,26 +20,27 @@ module Lyn
 
       # migrations: [[name, step], ...], a step being SQL or a callable given (schema, connection)
       def run(migrations)
-        ensure_table!
-        applied = applied_names
-        batch = next_batch
-        ran = []
-        migrations.each do |name, up|
-          next if applied.include?(name.to_s)
-          # The migration and its record together: one that fails partway leaves neither
-          @conn.transaction do
-            step(up)
-            @conn.execute("INSERT INTO _lyn_migrations (name, applied_at, batch) VALUES (?, ?, ?);",
-                          [name.to_s, Time.now.utc.iso8601, batch])
+        LOCK.synchronize do
+          ensure_table!
+          applied = applied_names
+          batch = next_batch
+          migrations.filter_map do |name, up|
+            next if applied.include?(name.to_s)
+            # The migration and its record together: one that fails partway leaves neither
+            @conn.transaction do
+              next if applied?(name) # by another process, while this one waited for the database
+              step(up)
+              @conn.execute("INSERT INTO #{TABLE} (name, applied_at, batch) VALUES (?, ?, ?);",
+                            [name.to_s, Time.now.utc.iso8601, batch])
+              name.to_s
+            end
           end
-          ran << name.to_s
         end
-        ran
       end
 
       # The migrations of a folder, in file-name order: [[name, up, down]] (SQL text, or blocks for .rb files)
       def self.files(dir)
-        Dir.glob(File.join(dir.to_s, "*.{sql,rb}")).sort_by { |f| File.basename(f) }.map do |f|
+        Dir.glob("*.{sql,rb}", base: dir.to_s).sort.map { |f| File.join(dir.to_s, f) }.map do |f|
           name = File.basename(f, File.extname(f))
           if f.end_with?(".rb")
             m = load_ruby(f)
@@ -64,6 +69,20 @@ module Lyn
 
       # Undoes the last batch (or `steps` batches) with the files' down parts; returns the names undone
       def rollback(dir, steps: 1)
+        LOCK.synchronize { rollback_batches(dir, steps) }
+      end
+
+      # [[name, applied_at or nil, batch or nil]] for every file, then applied migrations without a file. Only reads:
+      # a database without the table has applied none.
+      def status(dir)
+        rows = recorded.to_h { |r| [r["name"], r] }
+        list = self.class.files(dir).map { |name, _up, _down| [name, rows[name]&.fetch("applied_at"), rows.delete(name)&.fetch("batch", 1)] }
+        list + rows.values.map { |r| [r["name"], r["applied_at"], r["batch"] || 1] }
+      end
+
+      private
+
+      def rollback_batches(dir, steps)
         ensure_table!
         downs = self.class.files(dir).to_h { |name, _up, down| [name, down] }
         batches = @conn.query("SELECT DISTINCT batch FROM _lyn_migrations ORDER BY batch DESC").map { |r| r["batch"].to_i }
@@ -83,15 +102,16 @@ module Lyn
         undone
       end
 
-      # [[name, applied_at or nil, batch or nil]] for every file, then applied migrations without a file
-      def status(dir)
-        ensure_table!
-        rows = @conn.query("SELECT name, applied_at, batch FROM _lyn_migrations").to_h { |r| [r["name"], r] }
-        list = self.class.files(dir).map { |name, _up, _down| [name, rows[name]&.fetch("applied_at"), rows.delete(name)&.fetch("batch")] }
-        list + rows.values.map { |r| [r["name"], r["applied_at"], r["batch"]] }
+      def recorded
+        @conn.table_exists?(TABLE) ? @conn.query("SELECT * FROM #{TABLE} ORDER BY name") : []
       end
 
-      private
+      # (The sqlite3 command-line driver can't read inside a transaction: there the table's primary key refuses a
+      # migration that was applied meanwhile, and nothing of it stays)
+      def applied?(name)
+        return false if @conn.driver == :sqlite_cli
+        !@conn.query("SELECT name FROM #{TABLE} WHERE name = ?", [name.to_s]).empty?
+      end
 
       def step(work)
         work.respond_to?(:call) ? work.call(Schema.new(@conn), @conn) : @conn.execute(work)

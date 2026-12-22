@@ -46,7 +46,7 @@ module Lyn
       def list(prefix = "")
         base = safe_path(prefix)
         return [] unless File.directory?(base)
-        Dir.glob(File.join(base, "**", "*")).select { |p| File.file?(p) }.map do |p|
+        Dir.glob("**/*", base: base).map { |f| File.join(base, f) }.select { |p| File.file?(p) }.map do |p|
           p.delete_prefix("#{@root}/")
         end.sort
       end

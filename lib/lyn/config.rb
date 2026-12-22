@@ -7,7 +7,7 @@ module Lyn
     attr_accessor :root, :sources, :pages_dir, :cache_dir, :navigation,
                   :bootstrap, :public_dir, :rpc_path, :live_path, :assets_path,
                   :hot_reload, :studio, :studio_path, :admin, :admin_path,
-                  :csrf_verifier, :auth_resolver, :rpc_guard,
+                  :csrf_verifier, :auth_resolver, :impersonation_resolver, :rpc_guard,
                   :studio_hosts, :allowed_origins, :trusted_proxies, :max_body_bytes, :login_path,
                   :security_headers, :error_logger, :require_service_signature, :max_json_bytes, :hsts,
                   :migrations_dir, :middleware, :name, :components_dir, :database, :port
@@ -41,6 +41,7 @@ module Lyn
       @admin_path = "/_lyn/admin"
       @csrf_verifier = nil
       @auth_resolver = nil
+      @impersonation_resolver = nil # ->(account) { user }: the user object of an account Studio signs in as
       @rpc_guard = nil
       @studio_hosts = []          # extra Host names Studio answers to, besides localhost / 127.0.0.1 / [::1]
       @allowed_origins = []       # origins (https://app.example.com) allowed to send unsafe cross-site requests
