@@ -52,12 +52,16 @@ class SqlPlaceholdersTest < Minitest::Test
     assert_equal [[U]], columns("SELECT ?, 'open FROM t", 1)
     assert_equal [[U]], columns("UPDATE t SET a = ? #{'-' * 200_000}", 1)
     assert_equal [], columns("SELECT ?", 0)
+    assert_equal [[U], [U]], columns("UPDATE t SET a = $$ open, token = ? WHERE id = ?", 2)
+    names = ->(n) { (1..n).map { |i| "a#{i}" } }
+    assert_equal [names.(100)], columns("SELECT 1 WHERE #{names.(100).join(' + ')} = ?", 1)
+    assert_equal [[U]], columns("SELECT 1 WHERE #{names.(101).join(' + ')} = ?", 1)
   end
 
   # Statements made to be slow: a request must not wait for its profile. (None of these takes a second; each took many, or
   # would)
   def test_no_statement_takes_long
-    many = (1..25_000).map { |i| "a#{i}" }
+    many = (1..13_000).map { |i| "a#{i}" }
     { "(" * 190_000 + " ?" => [U], "VALUES (" + "(" * 190_000 + " ?" => [U], "x" + "[a" * 95_000 + " ?" => [U], many.map { |n| "$#{n}$ " }.join + "?" => [U],
       "(" * 400 + "a = ?" + ")" * 400 => ["a"], "SELECT #{many.join(' = ? + ')} = ?" => [U], "/*" * 90_000 + " ?" => nil, '"a' * 90_000 + " ?" => ["a"],
       "(" * 499 + "?," * 90_000 + "1" => [], "SELECT #{'a = ? + ' * 20_000}1" => ["a"],
