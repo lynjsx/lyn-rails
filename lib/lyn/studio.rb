@@ -3,13 +3,13 @@
 require "json"
 require "ipaddr"
 require "uri"
-require "digest"
 require "fileutils"
 require_relative "version"
 require_relative "env"
 require_relative "port_info"
 require_relative "scaffold"
 require_relative "ui_registry"
+require_relative "remote_demo"
 require_relative "http/response"
 require_relative "runtime/live_hub"
 require_relative "studio/sql_guard"
@@ -698,8 +698,8 @@ module Lyn
       error_json(e.message, 422)
     end
 
-    # The remote component and its demo (a component named Demo), compiled as a project of their own and rendered for
-    # Studio's iframe. It runs the fetched code, so the frame guard comes first.
+    # The remote component and its demo (a component named Demo) as a page for an iframe. Other people's code: compiled
+    # and rendered in a process of its own, and shown in an origin of its own (see RemoteDemo)
     def ui_remote_demo(req)
       file = req.query["file"].to_s.strip
       demo = req.query["demo"].to_s.strip
@@ -707,25 +707,12 @@ module Lyn
       repo, branch = remote_args(req.query)
       comp = UiRemote.preview(file, repo, branch)
       demo_src = UiRemote.preview(demo, repo, comp["commit"])
-      key = Digest::SHA256.hexdigest("#{repo}@#{comp['commit']}:#{file}:#{demo}")[0, 16]
-      dir = File.join(@project.config.cache_path, "studio-demos", key)
-      FileUtils.mkdir_p(File.join(dir, "components"))
-      FileUtils.mkdir_p(File.join(dir, "pages"))
-      File.write(File.join(dir, "lyn.json"), JSON.generate({ "sources" => %w[components pages], "pages" => "pages",
-                                                             "navigation" => "mpa", "cache" => ".cache" }))
       name = UiKit.sanitize_name(File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(".lynr"))
-      File.write(File.join(dir, "components", "#{name}.lynr"), comp["source"])
-      File.write(File.join(dir, "pages", "demo.lynr"), demo_src["source"])
-      cfg = Config.load_file(dir)
-      cfg.assets_path = @project.config.assets_path
-      demo_project = Project.new(cfg)
-      route = demo_project.page_routes.find { |r| r.comp_def.name == "Demo" } || demo_project.page_routes.first
-      return Http::Response.text("The demo file has no Demo component", status: 422) unless route
-      html = demo_project.render_page_route(route, request_path: route.pattern)[:html].to_s
-      html = html.sub("<body>", '<body style="margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif">')
-      Http::Response.html(html, headers: { "x-frame-options" => "SAMEORIGIN" })
-    rescue UiRemote::Error, UiKit::Error, CompileError => e
-      Http::Response.text(e.message, status: 422)
+      html = RemoteDemo.page(name: name, component: comp["source"], demo: demo_src["source"],
+                             key: [repo, comp["commit"], file, demo])
+      Http::Response.html(html, headers: RemoteDemo::HEADERS)
+    rescue UiRemote::Error, UiKit::Error, RemoteDemo::Error => e
+      Http::Response.text(e.message, status: 422, headers: RemoteDemo::HEADERS)
     end
 
     def ui_remote_install(req)
