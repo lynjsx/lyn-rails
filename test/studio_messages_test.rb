@@ -80,6 +80,52 @@ class StudioMessagesTest < Minitest::Test
     assert_equal [500, { "error" => SHOWN }], studio(app, "db/tables")
   end
 
+  # Clients are given addresses without a scheme too: what is before the last @ goes when it holds a password
+  def test_addresses_without_a_scheme
+    { "no route to app:#{SECRET}@10.0.0.9:6379" => "no route to ••••••••@10.0.0.9:6379", "(\"app:#{SECRET}@host\")" => "(\"••••••••@host\")",
+      "host=app:#{SECRET}@host, x" => "host=••••••••@host, x", '{"url":"app:pw@host"}' => '{"url":"••••••••@host"}', ":pw@host" => "••••••••@host",
+      "a:b:c@host" => "••••••••@host", "app:pw@one\n b:pw@two" => "••••••••@one\n ••••••••@two",
+      "ann@x.example" => nil, '{"to":"ann@x.example"}' => nil, '{"id":7,"to":"ann@x.example","cc":["bob@x.example"]}' => nil, '{"id":7,"to":"app:pw@host"}' => '{"id":7,"to":"••••••••@host"}', "a:@host" => nil, ":@" => nil, "@" => nil, "12:30" => nil,
+      "to: ann@x.example" => nil, "Ann <ann@x.example>" => nil, "https://x.example/a?b=c" => nil }.each do |text, shown|
+      assert_equal shown || text, Lyn::Studio::Mask.message(text)
+    end
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    [":" * 1_000_000 + "@", "a:b" * 1_000_000, '":"@' * 500_000].each { |text| Lyn::Studio::Mask.secrets(text) }
+    assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 10
+  end
+
+  # What is wrong with a request can repeat what was sent; and the Admin Console has the same errors to show
+  def test_refusals_and_the_admin_console
+    app = make_app({ "ui/admin/tasks.lynr" => <<~LYNR })
+      admin group: "Desk"
+      def refused
+        raise Lyn::RpcError.new("no route to app:#{SECRET}@host", 409)
+      end
+
+      admin group: "Desk"
+      def wrong
+        raise Lyn::ValidationError.new({ "url" => ["is wrong"] }, message: "app:#{SECRET}@host is wrong")
+      end
+
+      admin group: "Desk"
+      def broken
+        raise "#{SAYS}"
+      end
+    LYNR
+    Lyn::Db.connect(File.join(@dir, "main.sqlite3"))
+    assert_equal [404, 'No connection is called "••••••••@host"'], studio(app, "db/tables?connection=app:#{SECRET}@host").then { |status, data| [status, data["error"]] }
+    { "refused" => [409, "no route to ••••••••@host"], "wrong" => [422, "••••••••@host is wrong"], "broken" => [500, SHOWN] }.each do |fn, wanted|
+      id = parse(admin(app, "GET", "/api/schema"))["items"].find { |item| item["fn"] == fn }["id"]
+      res = admin(app, "POST", "/api/invoke", { id: id, args: {} })
+      assert_equal wanted, [res.status, parse(res)["error"]], fn
+    end
+    res = admin(app, "POST", "/api/rbac/permissions", { key: "app:#{SECRET}@host" })
+    assert_equal 422, res.status
+    clean(parse(res), "rbac/permissions")
+    Lyn::Db.connection.singleton_class.send(:define_method, :query) { |*| raise SAYS }
+    ["rbac", "rbac/inspect?userId=1"].each { |action| assert_equal [500, SHOWN], admin(app, "GET", "/api/#{action}").then { |r| [r.status, parse(r)["error"]] }, action }
+  end
+
   # The values of settings that are called secret, wherever they appear
   def test_the_values_of_settings
     app = make_app
@@ -95,6 +141,9 @@ class StudioMessagesTest < Minitest::Test
     assert_equal ["é" * 1000 + "…"], [long]
     assert_equal "\uFFFD x", mask.message("\xFF x".b)
     assert_equal "", mask.message(nil)
+    # Of the shell: every message with the path of the app's folder would lose it
+    ENV["PWD"] = ENV["OLDPWD"] = @dir
+    assert_equal "No such file: #{@dir}/lib/x.rb", mask.message("No such file: #{@dir}/lib/x.rb")
     ["a@b.example", "see https://x.example/a?b=c", "user@host:80", "password is wrong"].each { |text| assert_equal text, mask.message(text) }
     { "Password = 'a b' x" => "Password = •••••••• x", "pwd=\"a;b" => "pwd=••••••••", "PASSWD=a;b" => "PASSWD=••••••••;b" }.each { |from, to| assert_equal to, mask.message(from) }
   end

@@ -4,8 +4,9 @@ require_relative "support/parity_app"
 
 # The pages of Studio and the Admin Console as a person uses them, with what lyn-ruby really answers. The pages and the
 # cases (test/js/pages.js, access.js and activity.js, which use the small DOM of dom.js) are lyn-php's, unchanged, so the
-# app here has the same things in it. The cases of activity.js run once more in jsdom, which reads and writes HTML the way
-# a browser does: `npm ci --ignore-scripts` brings it, and CI has it.
+# app here has the same things in it. smoke.js, also lyn-php's, opens every view with the answers of this app and of one
+# with nothing in it. activity.js and smoke.js run once more in jsdom, which reads and writes HTML the way a browser does:
+# `npm ci --ignore-scripts` brings it, and CI has it.
 class SharedPagesTest < Minitest::Test
   include ParityApp
 
@@ -62,17 +63,74 @@ class SharedPagesTest < Minitest::Test
   }.freeze
 
   def test_the_pages_as_a_person_uses_them
-    skip "node not found" unless ENV["CI"] || system("node", "--version", out: File::NULL, err: File::NULL)
+    needs_node
     answers = File.join(@dir, "answers.json")
-    File.write(answers, JSON.generate(all_answers))
+    File.write(answers, JSON.generate(complete(all_answers)))
     activity = cases("activity.js")
     run_pages(answers, nil, cases("pages.js") + cases("access.js") + activity)
-    if Dir.exist?(File.expand_path("../node_modules/jsdom", __dir__))
-      run_pages(answers, "activity", activity)
-    else
-      refute ENV["CI"], "CI has jsdom (npm ci --ignore-scripts)"
-      puts "The Activity pages ran without jsdom: npm ci --ignore-scripts"
+    run_pages(answers, "activity", activity) if jsdom?
+  end
+
+  # No script error, no "undefined" or "null" where a person reads, no answer that is missing
+  def test_every_view_opens
+    needs_node
+    smoke(answers = all_answers, 90)
+    answers["studio"].delete("mail")
+    code, said = run_smoke(answers)
+    assert_equal [1, true], [code, said.include?("studio activity/mail: there is no answer for mail")], said
+  end
+
+  def test_every_view_of_an_app_with_nothing
+    needs_node
+    smoke(answers_of_nothing(nil), 50)
+    reset_lyn!
+    smoke(answers_of_nothing(File.join(@dir, "empty.sqlite3")), 50)
+  end
+
+  def smoke(answers, views)
+    [nil, ("./jsdom.js" if jsdom?)].uniq.each do |dom|
+      code, said = run_smoke(answers, dom)
+      assert_equal [0, true], [code, said[/^(\d+) views, nothing wrong$/, 1].to_i >= views], said
     end
+  end
+
+  def run_smoke(answers, dom = nil)
+    File.write(file = File.join(@dir, "answers.json"), JSON.generate(answers))
+    said, status = Open3.capture2e(dom ? { "LYN_TEST_DOM" => dom } : {}, "node", File.join(JS, "smoke.js"), file, UI)
+    [status.exitstatus, said]
+  end
+
+  # Every read of an app that has nothing, and the pages. The database's file stays as it is, and no file comes beside it
+  def answers_of_nothing(database)
+    app = make_app({}, { "name" => "Empty" })
+    github("components" => [])
+    if database
+      Lyn::Db.connect(database)
+      Lyn::Db.connection.query("SELECT 1")
+      before = [Dir.children(@dir), File.exist?(database) && File.binread(database)]
+    end
+    studio = ["overview", "routes", "graph", "services", "middlewares", "impersonation", "db/connections", "db/tables", "migrations", "queue", "live", "schedules", "mail", "cache",
+              "profiler", "ui/catalog", "ui/remote?repo=lynjsx/ruby-components&branch=main", "diagnostics"].to_h do |action|
+      status, data = studio(app, action)
+      assert_equal 200, status, "#{action}: #{data}"
+      [action, data]
+    end
+    console = %w[schema docs rbac].to_h { |action| [action, parse(admin(app, "GET", "/api/#{action}"))] }
+    { "db/rows?table=users" => database ? 404 : 400, "mail/message?id=1" => 404 }.each { |action, wanted| assert_equal wanted, studio(app, action)[0], action }
+    { "/api/rbac/inspect?userId=1&check=a.b" => 404, "/login" => 200, "" => 200 }.each { |path, wanted| assert_equal wanted, admin(app, "GET", path).status, path }
+    assert_equal 200, app.handle(request("GET", "/_lyn/studio")).status
+    assert_equal before, [Dir.children(@dir), File.exist?(database) && File.binread(database)] if database
+    { "studio" => studio, "admin" => console }
+  end
+
+  def needs_node
+    skip "node not found" unless ENV["CI"] || system("node", "--version", out: File::NULL, err: File::NULL)
+  end
+
+  def jsdom?
+    return true if Dir.exist?(File.expand_path("../node_modules/jsdom", __dir__))
+    refute ENV["CI"], "CI has jsdom (npm ci --ignore-scripts)"
+    puts "Not run with jsdom: npm ci --ignore-scripts"
   end
 
   def cases(file)
@@ -91,13 +149,13 @@ class SharedPagesTest < Minitest::Test
 
   # --- The app and its answers ------------------------------------------------------------------------------------------
 
-  def github
+  def github(registry = nil)
     files = {
-      "registry.json" => JSON.generate("components" => [{
+      "registry.json" => JSON.generate(registry || { "components" => [{
         "name" => "StatusBadge", "version" => "1.1.0", "category" => "Feedback", "author" => "Jane Dev", "website" => "https://janedev.example", "contributedAt" => "2026-12-10",
         "description" => "A small pill", "tags" => %w[badge status], "file" => "#{BADGE}/component/StatusBadge.lynr", "demo" => "#{BADGE}/demo/Demo.lynr",
         "docs" => "#{BADGE}/docs/README.md", "faq" => "#{BADGE}/faq/FAQ.md", "image" => "#{BADGE}/preview.png"
-      }]),
+      }] }),
       "#{BADGE}/component/StatusBadge.lynr" => "def StatusBadge(label:)\n  <span>{label}</span>\nend\n",
       "#{BADGE}/demo/Demo.lynr" => "# (the cases look for this: function Demo)\ndef Demo\n  <StatusBadge label=\"Online\" />\nend\n",
       "#{BADGE}/docs/README.md" => "# StatusBadge\n\nA **pill**.\n",
@@ -204,12 +262,13 @@ class SharedPagesTest < Minitest::Test
       assert_equal 200, res.status, "#{action}: #{res.body_string}"
       [action, parse(res)]
     end
-    { "studio" => complete(answers), "admin" => { "dev-login" => parse(signed_in) }.merge(console) }
+    { "studio" => answers, "admin" => { "dev-login" => parse(signed_in) }.merge(console) }
   end
 
   # What the page can show and lyn-ruby has no way to say: a channel's {id}, an event's name, a task's description, a
   # mail's copies and attachments. The cases look for them, so they are put in, as the API's document describes them
-  def complete(answers)
+  def complete(all)
+    answers = all["studio"]
     live, tasks = answers.values_at("live", "schedules").map { |data| data.values_at("channels", "tasks").compact.first }
     live.find { |c| c["name"] == "orders:*" }["name"] = "orders:{id}"
     answers["live"]["events"].find { |e| e["channel"] == "job:17" }["event"] = "finished"
@@ -221,6 +280,6 @@ class SharedPagesTest < Minitest::Test
     end
     # (each compiler has its own words for this)
     answers["diagnostics"]["problems"].each { |problem| problem["message"] = problem["message"].sub("Unclosed JSX tag <div>", "<div> is never closed:") }
-    answers
+    all
   end
 end

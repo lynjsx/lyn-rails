@@ -295,14 +295,14 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
       assert_equal "lead_writers", JSON.parse(r_ug.body_string).dig("group", "slug")
 
       # Trigger StandardError inside handle_api (500)
-      orig_ensure = Lyn::Permissions.method(:ensure_tables!)
-      Lyn::Permissions.define_singleton_method(:ensure_tables!) { raise RuntimeError, "db explosion" }
+      orig_list = Lyn::Permissions.method(:list_roles)
+      Lyn::Permissions.define_singleton_method(:list_roles) { raise RuntimeError, "db explosion" }
       begin
         r_500 = app.handle(build_req("GET", "/_lyn/admin/api/rbac", headers: hdr))
         assert_equal 500, r_500.status
         assert_includes r_500.body_string, "db explosion"
       ensure
-        Lyn::Permissions.define_singleton_method(:ensure_tables!, orig_ensure)
+        Lyn::Permissions.define_singleton_method(:list_roles, orig_list)
       end
 
       # can_user_access_item? when item has ability and no user/guard/ability -> @allow_loopback_dev

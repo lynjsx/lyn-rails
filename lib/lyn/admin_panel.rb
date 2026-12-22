@@ -13,6 +13,7 @@ require_relative "errors"
 require_relative "permissions"
 require_relative "port_info"
 require_relative "version"
+require_relative "studio/mask"
 require_relative "http/response"
 require_relative "http/request"
 require_relative "http/json_body"
@@ -245,7 +246,7 @@ module Lyn
           else api_logout(request)
           end
         rescue RpcError => e # a field of the wrong type
-          Http::Response.json({ "ok" => false, "error" => e.message }, status: e.status)
+          Http::Response.json({ "ok" => false, "error" => Studio::Mask.message(e.message) }, status: e.status)
         end
         return with_security_headers(res)
       end
@@ -758,11 +759,11 @@ module Lyn
         Http::Response.json({ "ok" => false, "error" => "Unknown admin API endpoint" }, status: 404)
       end
     rescue ArgumentError => e
-      Http::Response.json({ "ok" => false, "error" => e.message }, status: 422)
+      Http::Response.json({ "ok" => false, "error" => Studio::Mask.message(e.message) }, status: 422)
     rescue AuthError, RpcError => e
-      Http::Response.json({ "ok" => false, "error" => e.message }, status: e.status)
+      Http::Response.json({ "ok" => false, "error" => Studio::Mask.message(e.message) }, status: e.status)
     rescue StandardError => e
-      msg = (@allow_loopback_dev || @project.config.debug?) ? e.message : "Internal Server Error"
+      msg = (@allow_loopback_dev || @project.config.debug?) ? Studio::Mask.message(e.message) : "Internal Server Error"
       Http::Response.json({ "ok" => false, "error" => msg }, status: 500)
     end
 
@@ -948,17 +949,17 @@ module Lyn
       rescue ValidationError => e
         ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)
         Http::Response.json(
-          { "ok" => false, "status" => 422, "error" => e.message, "errors" => e.errors, "durationMs" => ms },
+          { "ok" => false, "status" => 422, "error" => Studio::Mask.message(e.message), "errors" => e.errors, "durationMs" => ms },
           status: 422
         )
       rescue RpcError => e
         ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)
-        body = { "ok" => false, "status" => e.status, "error" => e.message, "durationMs" => ms }
+        body = { "ok" => false, "status" => e.status, "error" => Studio::Mask.message(e.message), "durationMs" => ms }
         body["data"] = e.data if e.data
         Http::Response.json(body, status: e.status)
       rescue StandardError => e
         ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)
-        msg = (@allow_loopback_dev || @project.config.debug?) ? e.message : "Internal Server Error"
+        msg = (@allow_loopback_dev || @project.config.debug?) ? Studio::Mask.message(e.message) : "Internal Server Error"
         Http::Response.json({ "ok" => false, "status" => 500, "error" => msg, "durationMs" => ms }, status: 500)
       end
     end
@@ -1043,16 +1044,21 @@ module Lyn
     def api_rbac_state(request)
       return method_not_allowed("GET") unless request.method == "GET"
 
-      storage_mode = Lyn::Permissions.ensure_tables!.to_s
+      database_answers!
       Http::Response.json({
         "ok" => true,
         # Without a database what is saved lives in this process only: the page says so and saves nothing
-        "dbAvailable" => storage_mode == "db",
+        "dbAvailable" => Lyn::Permissions.db_available?,
         "permissions" => Lyn::Permissions.discover_in_project(@project),
         "roles" => Lyn::Permissions.list_roles,
         "groups" => Lyn::Permissions.list_user_groups,
         "users" => rbac_users
       })
+    end
+
+    # Raises what is wrong with the database: one that can't be asked isn't one without roles or accounts
+    def database_answers!
+      Lyn::Db.connection.query("SELECT 1 AS ok") if Lyn::Permissions.db_available?
     end
 
     def api_rbac_permissions(request, active_user)
@@ -1116,9 +1122,7 @@ module Lyn
 
         # A role that does not exist yet must not be given out: whoever created it later would hand it to these members
         group = Lyn::Permissions.together do
-          unknown = fields[:role_ids] - Lyn::Permissions.list_roles.map { |r| r["id"] }
-          raise ArgumentError, "Role ##{unknown.first} not found." if unknown.any?
-
+          Lyn::Permissions.require_roles(fields[:role_ids])
           require_held!(request, active_user, role_permissions(fields[:role_ids]), id ? group_permissions(id) : [])
           id ? Lyn::Permissions.update_user_group(id, name: body.text("name"), **fields) : Lyn::Permissions.create_user_group(body.text("name"), **fields)
         end
@@ -1140,6 +1144,7 @@ module Lyn
       uid = request.query["userId"].to_s.strip
       return Http::Response.json({ "ok" => false, "error" => "Specify userId" }, status: 400) if uid.empty?
 
+      database_answers!
       account = Lyn::Auth.account(id: uid)
       return Http::Response.json({ "ok" => false, "error" => "No account with the id #{uid[0, 100]}" }, status: 404) if account.nil?
 

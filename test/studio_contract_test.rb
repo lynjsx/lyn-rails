@@ -242,7 +242,7 @@ class StudioContractTest < Minitest::Test
     bad, good = ask("db/tables")["tables"]
     assert_equal ["bad", nil, [], "good", 0], [bad["name"], bad["rows"], bad["columns"], good["name"], good["rows"]]
     assert_includes bad["error"], "nosuchmodule"
-    assert_equal 422, studio(@app, "db/rows?table=bad")[0]
+    assert_equal 500, studio(@app, "db/rows?table=bad")[0]
   end
 
   def test_the_console_answers_as_the_contract_says
@@ -276,6 +276,24 @@ class StudioContractTest < Minitest::Test
     Lyn::Db.connect(File.join(@dir, "empty.sqlite3")) # a database with nothing in it
     actions.each { |action| ask(action) }
     %w[schema rbac].each { |action| ask_admin(action) }
+  end
+
+  # The page finds the signed-in account in the list by "id", whatever the app calls that column
+  def test_an_id_column_of_another_name
+    @app = make_app
+    Lyn::Db.connect(File.join(@dir, "people.sqlite3"))
+    Lyn::Db.connection.execute("CREATE TABLE users (uid INTEGER PRIMARY KEY, email TEXT, password_hash TEXT); INSERT INTO users VALUES (7, 'ann@example.com', 'x'), (8, 'bob@example.com', 'y');")
+    Lyn::Auth.configure(id_column: "uid")
+    assert_equal [{ "id" => 7, "uid" => 7, "email" => "ann@example.com" }, { "id" => 8, "uid" => 8, "email" => "bob@example.com" }], ask("impersonation")["accounts"]
+    answer = ask("impersonation/start", { "id" => 8 })
+    assert_equal [8, true], [answer["currentUser"]["id"], answer["isImpersonating"]]
+    Lyn::Auth.with_user({ "uid" => 7, "email" => "ann@example.com" }) { assert_equal 7, ask("impersonation")["currentUser"]["id"] }
+    profiler = Lyn::RequestProfiler.new
+    profiler.record(req: request("GET", "/"), res: Lyn::Http::Response.text("x"), duration_ms: 1.0, user: { uid: 7, email: "ann@example.com" })
+    assert_equal({ "id" => 7, "email" => "ann@example.com" }, profiler.entries[0]["context"]["user"])
+    # Users of the app's own without any id: the answer has its shape
+    Lyn::Auth.configure(users_provider: -> { [{ "email" => "cy@example.com" }] })
+    assert_equal [{ "id" => "?", "email" => "cy@example.com" }], ask("impersonation")["accounts"]
   end
 
   # The contract's "Refused with"

@@ -34,6 +34,13 @@ class SqlPlaceholdersTest < Minitest::Test
       "SELECT x FROM y WHERE note = 'it\\'s ?' AND token = ?" => [%w[token]],
       "SELECT 'c:\\' , ? FROM y" => [[]],
       "SELECT ? ) ( ?" => [[], []],
+      # An array is one value of its row, and only what [ opened is closed by ]
+      "INSERT INTO t (a, tags, secret) VALUES (1, ARRAY[?, ?], ?), (ARRAY[1, 2], ?], ?)" => [%w[tags], %w[tags], %w[secret], %w[tags], %w[secret]],
+      "INSERT INTO t (a, secret, b) SELECT 1, ?, ? FROM u WHERE id = ? UNION ALL SELECT ?, ?, 3" => [%w[secret], %w[b], %w[id], %w[a], %w[secret]],
+      "INSERT INTO t (a, secret) (SELECT ?, ? UNION SELECT (SELECT ?), ?)" => [%w[a], %w[secret], %w[a], %w[secret]],
+      "INSERT INTO t (a, secret) WITH u AS (SELECT 1 WHERE n = ?) SELECT 1, ? FROM (SELECT ?) u" => [%w[n u], %w[secret], %w[u]],
+      "INSERT INTO t (a, secret) WITH RECURSIVE u AS (SELECT 1) SELECT 1, ? FROM u" => [%w[secret]],
+      "SELECT x FROM y WHERE a = $x$ ? $$ ? $x$ AND b = ?" => [%w[b]],
       "é = ?" => [%w[é]],
       "" => []
     }.each { |sql, found| assert_equal found, columns(sql, found.length), sql }
@@ -45,6 +52,21 @@ class SqlPlaceholdersTest < Minitest::Test
     assert_equal [[U]], columns("SELECT ?, 'open FROM t", 1)
     assert_equal [[U]], columns("UPDATE t SET a = ? #{'-' * 200_000}", 1)
     assert_equal [], columns("SELECT ?", 0)
+  end
+
+  # Statements made to be slow: a request must not wait for its profile. (None of these takes a second; each took many, or
+  # would)
+  def test_no_statement_takes_long
+    many = (1..25_000).map { |i| "a#{i}" }
+    { "(" * 190_000 + " ?" => [U], "VALUES (" + "(" * 190_000 + " ?" => [U], "x" + "[a" * 95_000 + " ?" => [U], many.map { |n| "$#{n}$ " }.join + "?" => [U],
+      "(" * 400 + "a = ?" + ")" * 400 => ["a"], "SELECT #{many.join(' = ? + ')} = ?" => [U], "/*" * 90_000 + " ?" => nil, '"a' * 90_000 + " ?" => ["a"],
+      "(" * 499 + "?," * 90_000 + "1" => [], "SELECT #{'a = ? + ' * 20_000}1" => ["a"],
+      "SELECT * FROM t WHERE token IN (#{'?,' * 65_000}1)" => ["token"] }.each do |sql, last|
+      start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      found = columns(sql, last.nil? ? 0 : sql.count("?"))
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - start, :<, 10, sql[0, 40]
+      last.nil? ? assert_empty(found) : assert_equal(last, found.last, sql[0, 40])
+    end
   end
 
   def test_the_profiler_hides_by_them

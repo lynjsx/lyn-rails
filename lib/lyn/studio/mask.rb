@@ -61,21 +61,37 @@ module Lyn
         Text.cut(secrets(Text.start(message, BYTES)[0]), CHARACTERS)
       end
 
-      # The message without what is before the last @ of an address (also one that can't be parsed), the values of
-      # password= and the like, and the values of secret settings
+      # The message without the user and password of an address (also one that can't be parsed, or without a scheme), the
+      # values of password= and the like, and the values of secret settings
       def secrets(message)
         message = Text.utf8(message)
         known = settings
         message = message.gsub(Regexp.union(known)) { TEXT } unless known.empty?
-        # (up to the last @ of the word: S3cr/et@1 is a password somebody has)
-        message = message.gsub(%r{\b([a-z][a-z0-9+.-]*://)\S*@}i) { "#{$1}#{TEXT}@" }
+        message = message.gsub(/\S+/) { |word| address(word) }
         message.gsub(/\b(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|'[^']*'?|[^\s;,&)]+)/i) { "#{$1}#{$2}#{TEXT}" }
       end
+
+      # A word without what an address in it has before its last @ (S3cr/et@1 is a password somebody has):
+      # redis://app:secret@host, and app:secret@host as many clients are given it. ann@x.example has no password and stays.
+      def address(word)
+        at = word.rindex("@") or return word
+        before = word[0, at]
+        scheme = before.index("://")
+        return "#{before[0, scheme + 3]}#{TEXT}#{word[at..]}" if scheme
+        # The first colon with something behind it; not those of {"id":7,"to":"ann@x.example"}
+        colon = before.index(/(?<!"):(?=.)/m) or return word
+        user = before[0, colon].rindex(/["'`(<\[{=,;]/)
+        "#{before[0, user ? user + 1 : 0]}#{TEXT}#{word[at..]}"
+      end
+
+      # Of the shell and the system, and no secrets, though their names look like it: every message with the path of the
+      # app's folder would lose it
+      NO_SECRETS = %w[PWD OLDPWD SSH_AUTH_SOCK XAUTHORITY].freeze
 
       # The values of the settings whose names say that they are secret, from .env files and the environment, as they
       # are and as an address has them; the longest first. (Not one of less than 4 characters: it is in every text.)
       def settings
-        pairs = Lyn::Env.loaded_keys.map { |key| [key, Lyn::Env.loaded(key)] } + ENV.to_a
+        pairs = Lyn::Env.loaded_keys.map { |key| [key, Lyn::Env.loaded(key)] } + ENV.to_a.reject { |key, _| NO_SECRETS.include?(key) }
         values = pairs.filter_map { |key, value| Text.utf8(value) if value.to_s.length >= 4 && SECRET_ENV_RE.match?(key) }.uniq
         values.flat_map { |value| [value, URI.encode_uri_component(value)] }.uniq.sort_by { |value| -value.length }
       end

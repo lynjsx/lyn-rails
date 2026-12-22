@@ -222,6 +222,12 @@ module Lyn
         user.reject { |k, _| [password_column, "password", "password_hash"].include?(k.to_s) }
       end
 
+      # A user (its keys are texts) with "id" too, where the app calls that column something else: Studio's page looks for
+      # it by that name
+      def with_id(user)
+        user.empty? || user.key?("id") ? user : { "id" => user[id_column.to_s] || "?" }.merge(user)
+      end
+
       def check?
         !current_user.nil?
       end

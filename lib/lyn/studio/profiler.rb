@@ -101,7 +101,7 @@ module Lyn
 
     def user_summary(user)
       return nil unless user.is_a?(Hash)
-      out = user.transform_keys(&:to_s).slice("id", "name", "fullName", "email", "role", "status")
+      out = Lyn::Auth.with_id(user.transform_keys(&:to_s)).slice("id", "name", "fullName", "email", "role", "status")
       out.empty? ? nil : out
     end
 

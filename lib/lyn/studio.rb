@@ -155,7 +155,7 @@ module Lyn
       return Http::Response.text("Not Found", status: 404) unless sub.start_with?("/api/")
       api(sub.delete_prefix("/api/"), req)
     rescue Lyn::RpcError => e
-      error_json(e.message, e.status)
+      error_json(Mask.message(e.message), e.status) # what is wrong with the request
     rescue Errno::EACCES, Errno::EPERM, Errno::EROFS => e
       error_json("The file system doesn't allow it: #{Mask.message(e.message)}", 422)
     rescue StandardError, ScriptError => e
@@ -473,7 +473,10 @@ module Lyn
     # What Studio shows of a user: never a password hash, token or secret, and an id that JavaScript would round as text.
     # An app's own user object: only these fields
     def shown_user(user)
-      return shown_rows([Lyn::Auth.public_user(user.transform_keys(&:to_s)).reject { |k, _| SECRET_COLUMN_RE.match?(k) }]).first if user.is_a?(Hash)
+      if user.is_a?(Hash)
+        user = Lyn::Auth.with_id(user.transform_keys(&:to_s))
+        return shown_rows([Lyn::Auth.public_user(user).reject { |k, _| SECRET_COLUMN_RE.match?(k) }]).first
+      end
       user && %w[id name email role].filter_map { |k| [k, user.public_send(k)] if user.respond_to?(k) }.to_h
     end
 
@@ -574,8 +577,6 @@ module Lyn
       json({ "items" => items, "total" => total, "page" => page, "perPage" => per_page,
              "lastPage" => [(total + per_page - 1) / per_page, 1].max, "hasMore" => page * per_page < total,
              "columns" => conn.column_details(table) })
-    rescue Lyn::Db::Error => e
-      error_json(Mask.message(e.message), 422)
     end
 
     # JavaScript would round a whole number beyond 2**53: those go as text
