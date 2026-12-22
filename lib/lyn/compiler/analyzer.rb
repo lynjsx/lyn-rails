@@ -86,6 +86,27 @@ module Lyn
         + - * / % ** == != === < <= > >= <=> [] []= ! ~
       ].freeze
 
+      # Ruby's syntax error in a {...} of the markup, at its line: the compiled file has the expression as it is
+      # written, so it wouldn't load (and the browser's copy of it can't be made)
+      def check_markup_syntax
+        check = lambda do |code, line, col, code_line|
+          res = Prism.parse(code.to_s)
+          next unless res.failure?
+          err = res.errors.first
+          raise CompileError.new(err.message, file: @file, line: (code_line || line) + err.location.start_line - 1, col: col)
+        end
+        walk = lambda do |node|
+          case node
+          when JsxAst::ExprNode
+            check.call(node.code, node.line, node.col, node.code_line)
+          when JsxAst::ElementNode, JsxAst::ComponentNode
+            node.attrs.each { |a| check.call(a.value, a.line, a.col, a.code_line) if a.kind == :expr }
+          end
+          (node.respond_to?(:children) && node.children || []).each { |c| walk.call(c) }
+        end
+        @jsx_nodes.each { |n| walk.call(n) }
+      end
+
       def initialize(source, file: "<eval>")
         @raw = source.to_s
         @file = file
@@ -108,6 +129,7 @@ module Lyn
 
         @ruby_src = parsed_jsx.ruby_source
         @jsx_nodes = parsed_jsx.nodes
+        check_markup_syntax
         @components = []
         @functions = []
         @top_level_stmts = []

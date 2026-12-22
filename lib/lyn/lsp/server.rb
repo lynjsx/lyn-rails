@@ -2,6 +2,8 @@
 
 require "json"
 require_relative "../compiler/analyzer"
+require_relative "../compiler/file_compiler"
+require_relative "ruby_check"
 
 module Lyn
   module Lsp
@@ -105,8 +107,14 @@ module Lyn
 
       def analyze_diagnostics(uri, text)
         file = uri.sub(/\Afile:\/\//, "")
-        Compiler::Analyzer.new(text, file: file).analyze
-        []
+        # All of it (the browser's code has errors of its own), then what Ruby says about the module it compiles to
+        compiled = Compiler::FileCompiler.compile_source(text, file: file)
+        begin
+          RubyCheck.diagnostics(compiled, text)
+        rescue StandardError, ScriptError => e
+          log_once(:ruby, "lynr lsp: the Ruby check failed on #{file}: #{e.class}: #{e.message}")
+          []
+        end
       rescue CompileError => e
         line = [e.line - 1, 0].max
         col = [e.col - 1, 0].max
@@ -121,6 +129,16 @@ module Lyn
             "message" => e.raw_message
           }
         ]
+      rescue StandardError, ScriptError => e # a bug in the compiler mustn't stop the server
+        log_once(:compile, "lynr lsp: the compiler failed on #{file}: #{e.class}: #{e.message}")
+        []
+      end
+      
+      def log_once(key, message)
+        @logged ||= {}
+        return if @logged[key]
+        @logged[key] = true
+        $stderr.puts(message)
       end
 
       def document_symbols(uri)

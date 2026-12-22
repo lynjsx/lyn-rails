@@ -237,7 +237,10 @@ refuses them. Open it from inside the container, or run the container with host 
 `lynr lsp` is a zero-dependency language server that talks LSP 3.17 over standard input and output. Your editor
 starts it and keeps it running. It gives you:
 
-- **Diagnostics while you type**: the same Prism and JSX checks as `lynr check`, on open and on every change.
+- **Diagnostics while you type**: the same checks as `lynr check`, on open and on every change, and what Ruby
+  itself says about the module the file compiles to: its syntax errors and the warnings of `ruby -wc` (`assigned but
+  unused variable`, `mismatched indentations`), at the `.lynr` line. Warnings about code Lyn writes itself (a
+  variable that only the markup or the browser reads) aren't shown.
 - **Document outline** (`documentSymbol`): each component, marked "interactive" or "static, 0 JS", and each
   function, marked as an endpoint (`Endpoint POST /api/orders`), a server function (RPC), a helper compiled to
   JavaScript, or a server helper.
