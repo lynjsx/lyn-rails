@@ -4,6 +4,7 @@ require "cgi"
 require "json"
 require "securerandom"
 require "uri"
+require_relative "sql_placeholders"
 
 module Lyn
   # Lyn Studio's request profiler: the last requests of this process with their route, parameters, headers, user,
@@ -71,7 +72,7 @@ module Lyn
         "queryCount" => queries.length,
         "totalSqlMs" => queries.sum { |q| q["durationMs"].to_f }.round(2),
         "queries" => queries.first(50).map { |q| redact_query(q, secrets) },
-        "error" => error && redact_text(error.to_s, secrets)
+        "error" => error && redact_text(Studio::Mask.secrets(error.to_s), secrets)
       }
       @mutex.synchronize do
         @entries.unshift(entry)
@@ -149,7 +150,7 @@ module Lyn
       when Array then value.map { |v| forget(secrets, v) }
       when String
         value = utf8(value).gsub(HASH_OR_TOKEN, MASK)
-        value = value.gsub(%r{(://[^/\s:@"]*:)[^/\s@"]+@}) { "#{$1}#{MASK}@" } # (a connection's URL in an error message)
+        value = value.gsub(%r{(://[^/\s:@"]*:)[^\s"]+@}) { "#{$1}#{MASK}@" } # (a connection's URL in an error message)
         forms = secrets.keys.select { |s| s.length >= 4 }.flat_map do |s|
           [s, JSON.generate(s)[1...-1], URI.encode_www_form_component(s), URI.encode_uri_component(s), CGI.escapeHTML(s)]
         end
@@ -224,39 +225,14 @@ module Lyn
       query = query.merge("sql" => forget(secrets, query["sql"].to_s))
       bindings = query["bindings"]
       return query unless bindings.is_a?(Array) && !bindings.empty?
-      columns = placeholder_columns(query["sql"].to_s)
+      columns = Studio::SqlPlaceholders.columns(utf8(query["sql"].to_s), bindings.length)
       redacted = bindings.each_with_index.map do |value, i|
-        column = columns[i]
-        hit = (column && sensitive?(column)) ||
+        hit = columns[i].any? { |column| sensitive?(column) } ||
+              (value.is_a?(String) && columns[i].include?(Studio::SqlPlaceholders::UNKNOWN)) ||
               ((value.is_a?(String) || value.is_a?(Numeric)) && secrets[utf8(value.to_s)])
         hit ? MASK : forget(secrets, value)
       end
       query.merge("bindings" => redacted)
-    end
-
-    # The column each ? of sql is compared with or inserted into, in order (nil when unknown)
-    def placeholder_columns(sql)
-      plain = sql.gsub(/'(?:[^']|'')*'/, "''")
-      insert_columns = []
-      if (m = plain.match(/\A\s*INSERT\s+INTO\s+\S+\s*\(([^)]*)\)\s*VALUES/i))
-        insert_columns = m[1].split(",").map { |c| c.strip.delete("\"`[]") }
-      end
-      values_at = insert_columns.empty? ? nil : plain.index(/VALUES/i)
-      columns = []
-      offset = 0
-      while (at = plain.index("?", offset))
-        offset = at + 1
-        before = plain[0...at]
-        column = nil
-        if values_at && at > values_at && !plain[values_at...at].match?(/\b(ON\s+(DUPLICATE|CONFLICT)|RETURNING)\b/i)
-          row = before[(before.rindex("(") || 0)..]
-          column = insert_columns[row.count("?")]
-        elsif (c = before[-80..].to_s.then { |t| t.empty? ? before : t }.match(/([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(=|<>|!=|<=|>=|<|>|\bLIKE|\bIN\s*\((?:\s*\?\s*,)*)\s*\z/i))
-          column = c[1]
-        end
-        columns << column
-      end
-      columns
     end
 
     def collect_secrets(value, key, secrets, depth = 0)

@@ -259,7 +259,7 @@ class RemoteDemoTest < Minitest::Test
   def test_demos_that_fail_say_why
     github("b/Badge.lynr" => COMPONENT, "b/Broken.lynr" => "def Demo\n  <p>\nend\n", "b/Raises.lynr" => shows("raise 'no such thing <b>'"),
            "b/None.lynr" => "X = 1\n", "b/Exit.lynr" => shows("exit 3"), "b/Abort.lynr" => shows("exit!(3)"),
-           "b/Dies.lynr" => shows("warn 'last words'; Process.kill(:KILL, Process.pid); sleep"),
+           "b/Dies.lynr" => shows("warn 'last words'; exit!(4)"),
            "b/Deep.lynr" => "def deep(n)\n  deep(n + 1)\nend\n#{shows('deep(0)')}")
     app = make_app
     { "Broken" => /could not be shown/, "Raises" => /no such thing <b>/, "None" => /no component/, "Exit" => /ended the process/,

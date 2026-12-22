@@ -52,7 +52,7 @@ module Lyn
         # Redirects the page being rendered. As Response.redirect, a URL off this site raises ArgumentError unless
         # allow_external: true; nil or "" is ignored (no redirect to nowhere).
         def redirect(url, status: 302, allow_external: false)
-          return nil if url.nil? || url.to_s.strip.empty?
+          return nil if url.nil? || url.to_s.b.strip.empty?
           unless allow_external || ::Lyn::Http::Response.local_url?(url.to_s)
             raise ArgumentError, "Page.redirect to an external URL #{url.to_s[0, 80].inspect}: pass allow_external: true if meant"
           end

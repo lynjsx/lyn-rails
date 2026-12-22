@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "monitor"
 require "time"
 require_relative "auth"
 require_relative "db"
@@ -45,6 +46,7 @@ module Lyn
     TABLE_USER_ROLES = "lyn_user_roles"
 
     @mutex = Mutex.new
+    MEMORY = Monitor.new
     @defined = {}
     @resolver = nil
     @cache = {}
@@ -562,6 +564,16 @@ module Lyn
         end
         clear_cache!
         deleted
+      end
+
+      # Runs the block's checks and changes as one: in a transaction, or one after the other in this process when the
+      # roles are in its memory. (The sqlite3 command-line tool can't read inside a transaction: there it's the latter)
+      def together(&block)
+        ensure_tables!
+        return MEMORY.synchronize(&block) unless use_db? && Lyn::Db.connection.driver != :sqlite_cli
+        Lyn::Db.connection.transaction(&block)
+      ensure
+        clear_cache! # (another thread may have read the old rows meanwhile)
       end
 
       def list_roles

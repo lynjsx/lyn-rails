@@ -1086,13 +1086,11 @@ module Lyn
         id = body.row_id
         fields = { slug: body.key?("slug") ? body.text("slug") : nil, description: body.text("description"), permissions: body.texts("permissions") }
 
-        require_held!(request, active_user, fields[:permissions], id ? role_permissions([id]) : [])
-        role = if id
-                 Lyn::Permissions.update_role(id, name: body.text("name"), **fields)
-               else
-                 Lyn::Permissions.create_role(body.text("name"), **fields)
-               end
-        Http::Response.json({ "ok" => true, "role" => role })
+        role = Lyn::Permissions.together do
+          require_held!(request, active_user, fields[:permissions], id ? role_permissions([id]) : [])
+          id ? Lyn::Permissions.update_role(id, name: body.text("name"), **fields) : Lyn::Permissions.create_role(body.text("name"), **fields)
+        end
+        Http::Response.json({ "ok" => true, "role" => Lyn::Permissions.get_role(role["id"]) })
       when "DELETE"
         id = deleted_fields(request, "id").row_id
         return Http::Response.json({ "ok" => false, "error" => "Role id is required" }, status: 400) if id.nil?
@@ -1117,16 +1115,14 @@ module Lyn
         }
 
         # A role that does not exist yet must not be given out: whoever created it later would hand it to these members
-        unknown = fields[:role_ids] - Lyn::Permissions.list_roles.map { |r| r["id"] }
-        raise ArgumentError, "Role ##{unknown.first} not found." if unknown.any?
+        group = Lyn::Permissions.together do
+          unknown = fields[:role_ids] - Lyn::Permissions.list_roles.map { |r| r["id"] }
+          raise ArgumentError, "Role ##{unknown.first} not found." if unknown.any?
 
-        require_held!(request, active_user, role_permissions(fields[:role_ids]), id ? group_permissions(id) : [])
-        group = if id
-                  Lyn::Permissions.update_user_group(id, name: body.text("name"), **fields)
-                else
-                  Lyn::Permissions.create_user_group(body.text("name"), **fields)
-                end
-        Http::Response.json({ "ok" => true, "group" => group })
+          require_held!(request, active_user, role_permissions(fields[:role_ids]), id ? group_permissions(id) : [])
+          id ? Lyn::Permissions.update_user_group(id, name: body.text("name"), **fields) : Lyn::Permissions.create_user_group(body.text("name"), **fields)
+        end
+        Http::Response.json({ "ok" => true, "group" => Lyn::Permissions.get_user_group(group["id"]) })
       when "DELETE"
         id = deleted_fields(request, "id").row_id
         return Http::Response.json({ "ok" => false, "error" => "User group id is required" }, status: 400) if id.nil?

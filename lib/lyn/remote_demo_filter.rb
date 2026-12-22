@@ -27,7 +27,7 @@ module Lyn
       # Time, and what it knows of itself
       clock_gettime: [228, 113], clock_getres: [229, 114], gettimeofday: [96, 169], time: [201, nil], times: [100, 153], getrusage: [98, 165],
       getpid: [39, 172], gettid: [186, 178], getppid: [110, 173], getuid: [102, 174], geteuid: [107, 175], getgid: [104, 176], getegid: [108, 177],
-      getrandom: [318, 278], sysinfo: [99, 179]
+      getrandom: [318, 278], sysinfo: [99, 179], getcwd: [79, 17]
     }.freeze
     # Allowed when an argument is what it must be: [numbers, which argument, how it is compared, with what]
     CLONE = [56, 220].freeze # with CLONE_THREAD: a thread, not a process

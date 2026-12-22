@@ -14,7 +14,7 @@ class CoverageReport
     admin_panel auth cache cli compiler/analyzer compiler/ruby_emitter config db db/migrator db/sqlite_ffi env errors http/app http/dev_server http/json_body
     http/local_visitor http/request lsp/ruby_check lsp/server mail middleware permissions port_info project project_graph queue
     rails/controller_concern rails/railtie remote_demo remote_demo_child remote_demo_filter runtime/live_hub runtime/server_registry
-    scaffold schedule split storage studio studio/activity_store studio/mask studio/private_dir studio/profiler studio/sql_guard studio/task_runs ui_registry
+    scaffold schedule split storage studio studio/activity_store studio/mask studio/private_dir studio/profiler studio/sql_guard studio/sql_placeholders studio/task_runs ui_registry
   ].map { |name| "lib/lyn/#{name}.rb" }.freeze
 
   Row = Struct.new(:file, :lines) do
