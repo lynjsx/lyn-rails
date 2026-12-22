@@ -11,7 +11,7 @@ module Lyn
       # value: 400.
       def self.of(request, required: false)
         data = request.json
-        raise RpcError.new("Send a JSON object", 400) unless data.is_a?(Hash) || (data.nil? && !required && request.raw_body.strip.empty?)
+        raise RpcError.new("Send a JSON object", 400) unless data.is_a?(Hash) || (data.nil? && !required && request.raw_body.b.strip.empty?)
         new(data || {})
       end
 

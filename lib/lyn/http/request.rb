@@ -298,7 +298,7 @@ module Lyn
 
       def parse_json_body
         @json_error = nil
-        return nil if @raw_body.strip.empty?
+        return nil if @raw_body.b.strip.empty?
         text = @raw_body.dup.force_encoding(Encoding::UTF_8)
         return json_error("the body isn't UTF-8") unless text.valid_encoding?
         if text.match?(LONG_NUMBER)

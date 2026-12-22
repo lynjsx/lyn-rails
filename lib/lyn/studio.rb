@@ -27,7 +27,7 @@ module Lyn
   # "studio call" (X-Lyn-Studio: 1 and same-origin), "mutation" (POST and a studio call) or "frame" (Sec-Fetch-Site:
   # same-origin, for the remote demo page).
   class Studio
-    SECRET_ENV_RE = /(?:SECRET|TOKEN|PASSWORD|PASSWD|KEY|CREDENTIAL|AUTH|PRIVATE|DSN|DATABASE_URL)/i
+    SECRET_ENV_RE = /SECRET|TOKEN|PASS|PWD|KEY|CREDENTIAL|AUTH|PRIVATE|SALT|PEM|CERT|DSN|DATABASE_URL/i
     HEADER = "x-lyn-studio"
     HOSTS_ENV = "LYN_STUDIO_HOSTS"
     LOOPBACK_HOSTS = %w[localhost 127.0.0.1 ::1].freeze
@@ -534,10 +534,11 @@ module Lyn
       return error_json("Database is not connected", 400) unless Db.connected?
       data = body(req)
       sql = data["sql"].is_a?(String) ? data["sql"].strip : data.text("sql")
+      write = data.flag("allowWrite")
       return error_json("SQL query is required", 400) if sql.empty?
       conn = Db.connection
       problem = SqlGuard.problem(sql, SqlGuard.driver_of(conn))
-      if problem && !data.flag("allowWrite")
+      if problem && !write
         return error_json("Not run, because #{problem}. To run it anyway, enable \"Allow write queries\"", 403)
       end
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
