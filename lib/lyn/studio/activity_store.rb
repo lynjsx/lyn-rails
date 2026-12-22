@@ -132,14 +132,15 @@ module Lyn
         return unless PrivateDir.ensure(@dir) && PrivateDir.ensure(File.join(@dir, "mail"))
         headers = (message.headers || {}).to_a
         reply_to = headers.reverse.find { |name, _| name.to_s.casecmp?("reply-to") }&.last
-        shown = (headers + (built || [])).reject { |name, _| %w[from to subject reply-to].include?(name.to_s.downcase) }
+        shown = (headers + (built || [])).reject { |name, _| %w[from to cc bcc subject reply-to].include?(name.to_s.downcase) }
         text, text_cut = Text.start(message.text, BODY_BYTES)
         html, html_cut = Text.start(message.html, BODY_BYTES)
         to = Array(message.to)
+        cc, bcc = %w[cc bcc].map { |kind| copies(headers, kind) } # (a message has them as headers only)
+        some = ->(addresses) { addresses.first(ITEMS).map { |address| short(address) } }
         write("mail/#{stamp(at)}.json", {
                 "sentAt" => at.to_i, "from" => message.from.to_s.empty? ? nil : short(message.from), "replyTo" => reply_to && short(reply_to),
-                # (a message has no Cc, Bcc or attachments here)
-                "to" => to.first(ITEMS).map { |address| short(address) }, "cc" => [], "bcc" => [], "recipients" => to.length,
+                "to" => some.(to), "cc" => some.(cc), "bcc" => some.(bcc), "recipients" => to.length + cc.length + bcc.length,
                 "subject" => short(message.subject), "transport" => short(transport), "status" => status,
                 "error" => error && Mask.message(error), "text" => text.empty? ? nil : text, "html" => html.empty? ? nil : html,
                 "cut" => text_cut || html_cut,
@@ -224,6 +225,12 @@ module Lyn
       end
 
       private
+
+      # The addresses of a header with several: "Ann, B." <ann@example.com>, bob@example.com
+      def copies(headers, kind)
+        headers.select { |name, _| name.to_s.casecmp?(kind) }.flat_map { |_, value| Array(value) }
+               .flat_map { |value| Text.start(value, BODY_BYTES)[0].scan(/(?:"(?:\\.|[^"\\])*+"|[^,"])++/m) }.map(&:strip).reject(&:empty?)
+      end
 
       def short(text)
         Text.cut(Text.start(text, 4 * CHARACTERS)[0], CHARACTERS) # (4 bytes at most for each)

@@ -575,6 +575,19 @@ class StudioActivityTest < Minitest::Test
     assert_empty mails
   end
 
+  # A message has its copies as headers: they are people it goes to all the same
+  def test_copies
+    keeping!
+    capture_io do
+      mail!(headers: { "Cc" => "\"Lee, Ann\" <lee@example.com>, bob@example.com", "BCC" => "eve@example.com", "X-A" => "1" })
+      mail!(headers: { "cc" => (1..130).map { |i| "a#{i}@example.com" }.join(","), "Bcc" => " , " })
+    end
+    many, few = mails.map { |mail| kept_mail(mail["id"]) }
+    assert_equal [["\"Lee, Ann\" <lee@example.com>", "bob@example.com"], ["eve@example.com"], 4, [{ "name" => "X-A", "value" => "1" }]], few.values_at("cc", "bcc", "recipients", "headers")
+    assert_equal [100, [], 131, []], [many["cc"].length, *many.values_at("bcc", "recipients", "headers")]
+    assert_equal [131, 4], mails.map { |mail| mail["recipients"] }
+  end
+
   # The names of the drivers, and the headers of a message that Lyn builds itself
   def test_mail_by_smtp_and_over_http
     keeping!
