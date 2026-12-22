@@ -15,6 +15,7 @@ require_relative "port_info"
 require_relative "version"
 require_relative "http/response"
 require_relative "http/request"
+require_relative "http/json_body"
 require_relative "cache"
 
 module Lyn
@@ -236,11 +237,15 @@ module Lyn
         if (call_err = require_admin_call(request))
           return with_security_headers(call_err)
         end
-        res = case sub
-              when "/api/login" then api_login(request)
-              when "/api/dev-login" then api_dev_login(request)
-              else api_logout(request)
-              end
+        res = begin
+          case sub
+          when "/api/login" then api_login(request)
+          when "/api/dev-login" then api_dev_login(request)
+          else api_logout(request)
+          end
+        rescue RpcError => e # a field of the wrong type
+          Http::Response.json({ "ok" => false, "error" => e.message }, status: e.status)
+        end
         return with_security_headers(res)
       end
 
@@ -752,7 +757,7 @@ module Lyn
       end
     rescue ArgumentError => e
       Http::Response.json({ "ok" => false, "error" => e.message }, status: 422)
-    rescue AuthError => e
+    rescue AuthError, RpcError => e
       Http::Response.json({ "ok" => false, "error" => e.message }, status: e.status)
     rescue StandardError => e
       msg = (@allow_loopback_dev || @project.config.debug?) ? e.message : "Internal Server Error"
@@ -891,12 +896,13 @@ module Lyn
         return Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST" })
       end
 
-      payload = request.json
-      id = payload.is_a?(Hash) ? payload["id"].to_s.strip : ""
+      body = Http::JsonBody.of(request, required: true)
+      id = body.text("id")
       if id.empty?
         return Http::Response.json({ "ok" => false, "error" => "Specify an admin item id" }, status: 400)
       end
-      args = payload["args"].is_a?(Hash) ? payload["args"] : {}
+      args = body["args"] || {}
+      raise RpcError.new("\"args\" must be an object", 422) unless args.is_a?(Hash)
 
       discovered = discover(filter_by_current_user: false, user: active_user)
       target = discovered[:handlers][id]
@@ -1001,6 +1007,7 @@ module Lyn
       str_args = args_hash.transform_keys(&:to_s)
       pos = []
       kw = {}
+      skipped = nil
       params.each do |kind, sym_name|
         next if %i[rest keyrest block].include?(kind) || sym_name.nil?
         name = sym_name.to_s
@@ -1015,7 +1022,11 @@ module Lyn
         when :req
           pos << (val == :__missing__ ? nil : val)
         when :opt
-          pos << val unless val == :__missing__
+          # (a block's defaults can't be read: a gap before a value that was sent can't be filled in)
+          skipped = name if val == :__missing__
+          next if val == :__missing__
+          raise RpcError.new("Send \"#{skipped}\" too: it comes before \"#{name}\"", 422) if skipped
+          pos << val
         when :keyreq
           kw[sym_name] = (val == :__missing__ ? nil : val)
         when :key, :keyopt
@@ -1029,148 +1040,146 @@ module Lyn
     # RBAC API Endpoints
 
     def api_rbac_state(request)
-      unless request.method == "GET"
-        return Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "GET" })
-      end
+      return method_not_allowed("GET") unless request.method == "GET"
 
       storage_mode = Lyn::Permissions.ensure_tables!.to_s
-      permissions = Lyn::Permissions.discover_in_project(@project)
-      roles = Lyn::Permissions.list_roles
-      groups = Lyn::Permissions.list_user_groups
-      users = rbac_users
-
       Http::Response.json({
         "ok" => true,
-        "dbAvailable" => true,
+        # Without a database what is saved lives in this process only: the page says so and saves nothing
+        "dbAvailable" => storage_mode == "db",
         "storageMode" => storage_mode,
-        "permissions" => permissions,
-        "roles" => roles,
-        "groups" => groups,
-        "users" => users
+        "permissions" => Lyn::Permissions.discover_in_project(@project),
+        "roles" => Lyn::Permissions.list_roles,
+        "groups" => Lyn::Permissions.list_user_groups,
+        "users" => rbac_users
       })
     end
 
     def api_rbac_permissions(request, active_user)
-      if request.method == "POST"
-        body = request.json
-        return Http::Response.json({ "ok" => false, "error" => "JSON payload required" }, status: 400) unless body.is_a?(Hash)
-
+      case request.method
+      when "POST"
+        body = Http::JsonBody.of(request, required: true)
+        key = body.text("key")
+        require_held!(request, active_user, key) unless key.empty?
         saved = Lyn::Permissions.save_custom_permission(
-          body["key"].to_s,
-          label: body["label"].to_s,
-          category: body["category"].to_s,
-          description: body["description"].to_s
+          key,
+          label: body.text("label"),
+          category: body.text("category"),
+          description: body.text("description")
         )
-        return Http::Response.json({ "ok" => true, "permission" => saved })
-      end
+        Http::Response.json({ "ok" => true, "permission" => saved })
+      when "DELETE"
+        key = deleted_fields(request, "key").text("key")
+        return Http::Response.json({ "ok" => false, "error" => "Permission key is required" }, status: 400) if key.empty?
 
-      if request.method == "DELETE"
-        body = request.json
-        key = body.is_a?(Hash) ? body["key"].to_s : request.query["key"].to_s
         require_held!(request, active_user, key) # it is taken out of every role
-        deleted = Lyn::Permissions.delete_custom_permission(key)
-        return Http::Response.json({ "ok" => true, "deleted" => deleted })
+        Http::Response.json({ "ok" => true, "deleted" => Lyn::Permissions.delete_custom_permission(key) })
+      else
+        method_not_allowed("POST, DELETE")
       end
-
-      Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST, DELETE" })
     end
 
     def api_rbac_roles(request, active_user)
-      if request.method == "POST"
-        body = request.json
-        return Http::Response.json({ "ok" => false, "error" => "JSON payload required" }, status: 400) unless body.is_a?(Hash)
+      case request.method
+      when "POST"
+        body = Http::JsonBody.of(request, required: true)
+        id = body.row_id
+        fields = { slug: body.key?("slug") ? body.text("slug") : nil, description: body.text("description"), permissions: body.texts("permissions") }
 
-        id = body["id"].to_i > 0 ? body["id"].to_i : nil
-        name = body["name"].to_s
-        slug = body["slug"].is_a?(String) ? body["slug"] : nil
-        description = body["description"].to_s
-        perms = body["permissions"].is_a?(Array) ? body["permissions"].map(&:to_s) : []
-
-        require_held!(request, active_user, perms, id ? role_permissions([id]) : [])
+        require_held!(request, active_user, fields[:permissions], id ? role_permissions([id]) : [])
         role = if id
-                 Lyn::Permissions.update_role(id, name: name, description: description, permissions: perms, slug: slug)
+                 Lyn::Permissions.update_role(id, name: body.text("name"), **fields)
                else
-                 Lyn::Permissions.create_role(name, slug: slug, description: description, permissions: perms)
+                 Lyn::Permissions.create_role(body.text("name"), **fields)
                end
-        return Http::Response.json({ "ok" => true, "role" => role })
-      end
+        Http::Response.json({ "ok" => true, "role" => role })
+      when "DELETE"
+        id = deleted_fields(request, "id").row_id
+        return Http::Response.json({ "ok" => false, "error" => "Role id is required" }, status: 400) if id.nil?
 
-      if request.method == "DELETE"
-        body = request.json
-        id = body.is_a?(Hash) ? body["id"].to_i : request.query["id"].to_i
-        return Http::Response.json({ "ok" => false, "error" => "Role id is required" }, status: 400) if id <= 0
         require_held!(request, active_user, role_permissions([id]))
-
-        return Http::Response.json({ "ok" => true, "deleted" => Lyn::Permissions.delete_role(id) })
+        Http::Response.json({ "ok" => true, "deleted" => Lyn::Permissions.delete_role(id) })
+      else
+        method_not_allowed("POST, DELETE")
       end
-
-      Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST, DELETE" })
     end
 
     def api_rbac_groups(request, active_user)
-      if request.method == "POST"
-        body = request.json
-        return Http::Response.json({ "ok" => false, "error" => "JSON payload required" }, status: 400) unless body.is_a?(Hash)
+      case request.method
+      when "POST"
+        body = Http::JsonBody.of(request, required: true)
+        id = body.row_id
+        fields = {
+          slug: body.key?("slug") ? body.text("slug") : nil,
+          description: body.text("description"),
+          role_ids: body.row_ids("roleIds"),
+          member_ids: body.texts("memberIds")
+        }
 
-        id = body["id"].to_i > 0 ? body["id"].to_i : nil
-        name = body["name"].to_s
-        slug = body["slug"].is_a?(String) ? body["slug"] : nil
-        description = body["description"].to_s
-        role_ids = body["roleIds"].is_a?(Array) ? body["roleIds"].map(&:to_i) : []
-        member_ids = body["memberIds"].is_a?(Array) ? body["memberIds"].map(&:to_s) : []
+        # A role that does not exist yet must not be given out: whoever created it later would hand it to these members
+        unknown = fields[:role_ids] - Lyn::Permissions.list_roles.map { |r| r["id"] }
+        raise ArgumentError, "Role ##{unknown.first} not found." if unknown.any?
 
-        require_held!(request, active_user, role_permissions(role_ids), id ? group_permissions(id) : [])
+        require_held!(request, active_user, role_permissions(fields[:role_ids]), id ? group_permissions(id) : [])
         group = if id
-                  Lyn::Permissions.update_user_group(id, name: name, description: description, role_ids: role_ids, member_ids: member_ids, slug: slug)
+                  Lyn::Permissions.update_user_group(id, name: body.text("name"), **fields)
                 else
-                  Lyn::Permissions.create_user_group(name, slug: slug, description: description, role_ids: role_ids, member_ids: member_ids)
+                  Lyn::Permissions.create_user_group(body.text("name"), **fields)
                 end
-        return Http::Response.json({ "ok" => true, "group" => group })
-      end
+        Http::Response.json({ "ok" => true, "group" => group })
+      when "DELETE"
+        id = deleted_fields(request, "id").row_id
+        return Http::Response.json({ "ok" => false, "error" => "User group id is required" }, status: 400) if id.nil?
 
-      if request.method == "DELETE"
-        body = request.json
-        id = body.is_a?(Hash) ? body["id"].to_i : request.query["id"].to_i
-        return Http::Response.json({ "ok" => false, "error" => "User group id is required" }, status: 400) if id <= 0
         require_held!(request, active_user, group_permissions(id))
-
-        return Http::Response.json({ "ok" => true, "deleted" => Lyn::Permissions.delete_user_group(id) })
+        Http::Response.json({ "ok" => true, "deleted" => Lyn::Permissions.delete_user_group(id) })
+      else
+        method_not_allowed("POST, DELETE")
       end
-
-      Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "POST, DELETE" })
     end
 
     def api_rbac_inspect(request)
-      unless request.method == "GET"
-        return Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => "GET" })
-      end
+      return method_not_allowed("GET") unless request.method == "GET"
 
-      raw_uid = request.query["userId"].to_s.strip
-      return Http::Response.json({ "ok" => false, "error" => "Specify userId" }, status: 400) if raw_uid.empty?
+      uid = request.query["userId"].to_s.strip
+      return Http::Response.json({ "ok" => false, "error" => "Specify userId" }, status: 400) if uid.empty?
 
-      uid = raw_uid.match?(/\A\d+\z/) ? raw_uid.to_i : raw_uid
-      info = Lyn::Permissions.inspect_user(uid)
+      account = Lyn::Auth.account(id: uid)
+      return Http::Response.json({ "ok" => false, "error" => "No account with the id #{uid[0, 100]}" }, status: 404) if account.nil?
+
+      info = Lyn::Permissions.inspect_user(account)
       check_key = request.query["check"].to_s.strip
       unless check_key.empty?
-        info["check"] = {
-          "key" => check_key,
-          "allowed" => Lyn::Permissions.allowed?(check_key, info["user"])
-        }
+        info["check"] = { "key" => check_key, "allowed" => Lyn::Permissions.allowed?(check_key, info["user"]) }
       end
+      # Only what the list of users shows: the row can hold more than its password that is nobody's business here
+      # (two-factor secrets, reset tokens)
+      info["user"] = rbac_user(info["user"])
       Http::Response.json({ "ok" => true }.merge(info))
     end
 
+    # What to delete: the body's fields or, without a body, the query's
+    def deleted_fields(request, name)
+      return Http::JsonBody.of(request) unless request.raw_body.b.strip.empty?
+      Http::JsonBody.new({ name => request.query[name] })
+    end
+
+    def method_not_allowed(allowed)
+      Http::Response.json({ "ok" => false, "error" => "Method Not Allowed" }, status: 405, headers: { "allow" => allowed })
+    end
+
     def rbac_users
-      id_col = Lyn::Auth.id_column
-      Lyn::Auth.impersonatable_accounts(200).map do |row|
-        uid = (row[id_col] || row["id"]).to_s
-        {
-          "id" => uid,
-          "name" => (row["name"] || row["email"] || "##{uid}").to_s,
-          "email" => row["email"].to_s,
-          "role" => row["role"].to_s
-        }
-      end
+      Lyn::Auth.impersonatable_accounts(200).map { |row| rbac_user(row) }
+    end
+
+    def rbac_user(row)
+      uid = (row[Lyn::Auth.id_column.to_s] || row["id"]).to_s
+      {
+        "id" => uid,
+        "name" => (row["name"] || row["email"] || "##{uid}").to_s,
+        "email" => row["email"].to_s,
+        "role" => row["role"].to_s
+      }
     end
 
     # -------------------------------------------------------------------------
@@ -1190,9 +1199,10 @@ module Lyn
         )
       end
 
-      payload = request.json
-      identity = payload.is_a?(Hash) ? (payload["email"] || payload["username"] || payload["login"]).to_s.strip : ""
-      password = payload.is_a?(Hash) ? payload["password"].to_s : ""
+      body = Http::JsonBody.of(request)
+      identity = body.text(%w[email username login].find { |name| body.key?(name) } || "email")
+      password = body["password"].to_s if body["password"].nil? || body["password"].is_a?(String) || body["password"].is_a?(Integer)
+      raise RpcError.new("\"password\" must be text", 422) if password.nil?
       if identity.empty? || password.empty?
         return Http::Response.json({ "ok" => false, "error" => "Email/username and password are required." }, status: 422)
       end
@@ -1279,9 +1289,8 @@ module Lyn
         return Http::Response.json({ "ok" => false, "error" => "Quick admin picker is only available on localhost in development" }, status: 403)
       end
 
-      payload = request.json
-      target_id = payload.is_a?(Hash) ? (payload["id"] || payload["userId"]) : nil
-      target_id = target_id.is_a?(String) || target_id.is_a?(Integer) ? target_id.to_s.strip : ""
+      body = Http::JsonBody.of(request)
+      target_id = (body.id("id") || body.id("userId")).to_s
       if target_id.empty?
         return Http::Response.json({ "ok" => false, "error" => "Specify an admin account id" }, status: 422)
       end

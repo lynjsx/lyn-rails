@@ -356,7 +356,7 @@ module Lyn
 
         files.uniq.each do |abs_path|
           next unless File.file?(abs_path)
-          code = File.read(abs_path, encoding: "UTF-8")
+          code = File.read(abs_path, encoding: "UTF-8").scrub
           next if code.empty?
 
           rel = rel_of.call(abs_path)

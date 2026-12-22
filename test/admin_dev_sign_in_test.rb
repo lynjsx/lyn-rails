@@ -163,12 +163,12 @@ class AdminDevSignInTest < Minitest::Test
 
   def test_wrong_typed_ids
     app = make_app
-    ["", "null", "[]", '{"id":null}', '{"id":""}', '{"id":["1"]}', '{"id":{"a":1}}', '{"id":true}', '"1"', '{"id":1.0}'].each do |body|
+    ["", '{"id":null}', '{"id":""}', '{"id":["1"]}', '{"id":{"a":1}}', '{"id":true}', '{"id":1.0}'].each do |body|
       res = admin(app, "POST", "/api/dev-login", body, host: LOCAL)
       assert_equal 422, res.status, "#{body}: #{res.body_string}"
       assert_kind_of String, parse(res)["error"]
     end
-    assert_equal 400, admin(app, "POST", "/api/dev-login", "{", host: LOCAL).status
+    ["{", "null", "[]", '"1"'].each { |body| assert_equal 400, admin(app, "POST", "/api/dev-login", body, host: LOCAL).status, body }
     assert_equal 403, dev_login(app, id: 999).status, "no such account"
     assert_equal 403, dev_login(app, id: 2).status, "not an administrator"
     assert_equal 200, dev_login(app, id: "1").status, "an id as text is the same account"
