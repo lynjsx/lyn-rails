@@ -716,6 +716,7 @@ module Lyn
 
     def queue_work(req)
       data = body(req)
+      return error_json("Database is not connected", 400) unless Lyn::Queue.manager.connected?
       max = data.number("maxJobs", 25, 1..100)
       # (there is one queue, "default": another name has no jobs)
       max = 0 unless ["", "default"].include?(data.text("queue"))
@@ -731,6 +732,7 @@ module Lyn
 
     def queue_retry(req)
       data = body(req)
+      return error_json("Database is not connected", 400) unless Lyn::Queue.manager.connected?
       return json({ "ok" => true, "retried" => Lyn::Queue.retry_all, "stats" => queue_stats }) if data.flag("all")
       id = job_id_of(data.id)
       return error_json("Specify a failed job id or all=true", 400) unless id
@@ -741,6 +743,7 @@ module Lyn
 
     def queue_forget(req)
       data = body(req)
+      return error_json("Database is not connected", 400) unless Lyn::Queue.manager.connected?
       return json({ "ok" => true, "removed" => Lyn::Queue.flush_failed, "stats" => queue_stats }) if data.flag("all")
       id = job_id_of(data.id)
       return error_json("Specify a failed job id or all=true", 400) unless id

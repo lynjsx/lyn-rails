@@ -168,7 +168,7 @@ standard layout:
 - **`APP_ENV=production` in the `.env` file that your bootstrap loads turns Studio and hot reload off** under `lynr serve`,
   as it does in the environment.
 - **Everybody signs in to the Admin Console once more**: its older sessions end with the update. After 20 failed sign-ins to
-  one account in 5 minutes, from any address, that account waits.
+  one account in 5 minutes, from addresses that are new to it, those wait ([login](admin.md#7-built-in-login-localhost-picker--production-security)).
 - **Studio, and an Admin Console without a password, answer this computer only**, also behind a tunnel or proxy that says who
   it connects for: see [Tunnels and proxies](studio-lsp-testing.md#tunnels-and-proxies).
 - **`database/migrations` wins over `db/migrations`** when an app has both; a line at the start says so when migrations are

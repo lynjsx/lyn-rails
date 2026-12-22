@@ -122,6 +122,10 @@ class StudioDataTest < Minitest::Test
     assert_equal [200, { "connected" => false, "tables" => [] }], studio(app, "db/tables")
     assert_equal [200, { "connected" => false, "migrations" => [] }], studio(app, "migrations")
     assert_equal 400, studio(app, "db/rows?table=x")[0]
+    Lyn::Queue.use_database
+    [["queue/work", {}], ["queue/retry", { "all" => true }], ["queue/retry", { "id" => 5 }], ["queue/forget", { "all" => true }]].each do |action, body|
+      assert_equal [400, { "error" => "Database is not connected" }], studio(app, action, body), action
+    end
     ["db/query", "migrations/run", "migrations/rollback"].each do |action|
       status, data = studio(app, action, { "sql" => "SELECT 1" })
       assert_equal [400, "Database is not connected"], [status, data["error"]], action
