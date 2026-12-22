@@ -822,9 +822,10 @@ module Lyn
 
     def diagnostics_payload
       errors = @project.check!
+      config = @project.config.problems.map { |text| { "message" => "#{text}. The default is used.", "file" => "lyn.json", "line" => 1, "column" => 1 } }
       {
         "files" => @project.compiled_files.size,
-        "problems" => errors.map { |e| { "message" => e.raw_message, "file" => rel_path(e.file), "line" => e.line.to_i, "column" => e.col.to_i } }
+        "problems" => config + errors.map { |e| { "message" => e.raw_message, "file" => rel_path(e.file), "line" => e.line.to_i, "column" => e.col.to_i } }
       }
     end
 

@@ -50,8 +50,11 @@ module Lyn
 
       attr_reader :host, :port
 
+      # The address can't be listened on: in use, not allowed, or not this machine's
+      class CannotListen < Lyn::Error; end
+
       def start
-        @server = TCPServer.new(@host, @port)
+        @server = listen
         @port = @server.addr[1]
         @running = true
         puts "[lyn-ruby] Listening on http://#{@host}:#{@port} (hot reload: #{@app.project.config.hot_reload ? 'on' : 'off'})"
@@ -94,6 +97,17 @@ module Lyn
       end
 
       private
+
+      def listen
+        TCPServer.new(@host, @port)
+      rescue Errno::EADDRINUSE
+        raise CannotListen, "Port #{@port} on #{@host} is in use by another program: stop it, or choose another port " \
+                            "(--port=#{@port < 65_535 ? @port + 1 : 8080}, or \"port\" in lyn.json)"
+      rescue Errno::EACCES, Errno::EPERM
+        raise CannotListen, "Not allowed to listen on port #{@port} of #{@host}: ports below 1024 need more rights. Choose another one with --port"
+      rescue Errno::EADDRNOTAVAIL, SocketError => e
+        raise CannotListen, "Can't listen on #{@host}:#{@port}: #{e.message}. --host is an address of this machine"
+      end
 
       # Serves the connection on a thread of its own, if there is room for one
       def accept_client(client)

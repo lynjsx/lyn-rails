@@ -75,6 +75,9 @@ module Lyn
       return File.expand_path(@migrations_dir.to_s, @root) if @migrations_dir && !@migrations_dir.to_s.empty?
       standard = File.expand_path(DEFAULT_MIGRATIONS, @root)
       old = File.expand_path(OLD_MIGRATIONS, @root)
+      if File.directory?(standard) && Dir.glob("*.{rb,sql}", base: old).any?
+        Config.notice(@root, "migrations are read from #{DEFAULT_MIGRATIONS}: the ones still in #{OLD_MIGRATIONS} are not. Move them")
+      end
       if !File.directory?(standard) && File.directory?(old)
         Config.notice(@root, "the migrations folder is now #{DEFAULT_MIGRATIONS} (still reading #{OLD_MIGRATIONS}; " \
                              "move it, or set \"migrations\": \"#{OLD_MIGRATIONS}\" in lyn.json)")
@@ -140,31 +143,43 @@ module Lyn
       %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].any? { |k| ENV[k].to_s.downcase == "production" }
     end
 
+    # Reads lyn.json (docs/project-structure.md). path: the file, or its folder. A key with a wrong value is named once
+    # and its default used, and the other keys still count (`lynr check` fails until it is right). Three stop the app,
+    # with a ConfigError: "sources", without which there is no app, and "bootstrap" and "middleware", without which it
+    # would run without its sign-in and access rules. Unknown keys are ignored.
     def self.load_file(path)
       abs = File.expand_path(path)
       dir = File.directory?(abs) ? abs : File.dirname(abs)
       cfg_file = File.directory?(abs) ? File.join(abs, "lyn.json") : abs
       cfg = new(root: dir)
-      if File.file?(cfg_file)
-        data = JSON.parse(File.read(cfg_file, encoding: "UTF-8"))
-        if data["sources"].is_a?(Array)
-          cfg.sources = data["sources"]
-        elsif data["sources"].is_a?(Hash)
-          cfg.sources = data["sources"].keys
-        end
-        cfg.pages_dir = data["pages"] if data.key?("pages")
-        cfg.cache_dir = data["cache"] if data["cache"]
-        cfg.navigation = data["navigation"].to_s if data["navigation"]
-        cfg.bootstrap = data["bootstrap"] if data["bootstrap"]
-        cfg.public_dir = data["public"] if data["public"]
-        cfg.migrations_dir = data["migrations"] if data["migrations"].is_a?(String)
-        cfg.middleware = Array(data["middleware"]).map(&:to_s) if data["middleware"]
-        cfg.name = data["name"].to_s.strip if data["name"].is_a?(String) && !data["name"].strip.empty?
-        cfg.components_dir = data["components"] if data["components"].is_a?(String)
-        cfg.database = data["database"] if data["database"].is_a?(String)
-        cfg.port = data["port"].to_i if data["port"].is_a?(Integer) || data["port"].to_s.match?(/\A\d+\z/)
-      end
+      return cfg unless File.file?(cfg_file)
+
+      cfg.send(:read_keys, parse_file(cfg_file), cfg_file)
+      cfg.problems.each { |problem| report("#{cfg_file}: #{problem} (the default is used)") }
       cfg
+    end
+
+    def self.parse_file(file)
+      # (some Windows editors start a file with a byte order mark)
+      data = JSON.parse(File.binread(file).force_encoding(Encoding::UTF_8).delete_prefix("\uFEFF"))
+      return data if data.is_a?(Hash)
+      raise ConfigError, "#{file} must be a JSON object, like {\"name\": \"My App\", \"sources\": [\"ui\"]}"
+    rescue JSON::ParserError, EncodingError => e
+      raise ConfigError, "#{file} is not valid JSON: #{log_safe(e.message)[0, 300]}"
+    end
+    private_class_method :parse_file
+
+    # Prints a message about lyn.json once per process
+    def self.report(message)
+      @reported ||= {}
+      return if @reported[message]
+      @reported[message] = true
+      warn "[lyn-ruby] #{message}"
+    end
+
+    # What is wrong in lyn.json, by key ("\"port\" is a port number (1-65535)")
+    def problems
+      @problems ||= []
     end
 
     def source_paths
@@ -197,6 +212,48 @@ module Lyn
     def bootstrap_path
       return nil unless @bootstrap
       File.expand_path(@bootstrap, @root)
+    end
+
+    private
+
+    def read_keys(data, file)
+      path = ->(v) { v.is_a?(String) && !v.strip.empty? && !v.include?("\0") }
+      paths = ->(v) { v.is_a?(Array) && v.all?(&path) }
+      text = ->(v) { v.is_a?(String) && !v.strip.empty? }
+      must = ->(key, ok, what) { ok || raise(ConfigError, "#{file}: \"#{key}\" is #{what}") }
+
+      sources = data["sources"]
+      sources = sources.keys if sources.is_a?(Hash) # ({"ui": "App\\Ui"}, as ports with namespaces write it)
+      must.call("sources", sources.nil? || paths.call(sources), 'a list of folders, such as ["ui"]')
+      @sources = sources if sources
+      if data["bootstrap"]
+        must.call("bootstrap", path.call(data["bootstrap"]), "the path of a Ruby file")
+        @bootstrap = data["bootstrap"]
+      end
+      if data["middleware"]
+        names = data["middleware"].is_a?(String) ? [data["middleware"]] : data["middleware"]
+        must.call("middleware", names.is_a?(Array) && names.all?(&text), "a list of middleware names")
+        @middleware = names
+      end
+
+      @pages_dir = nil if data.key?("pages") && data["pages"].nil?
+      read(data, "pages", "a folder's path, or false for none", ->(v) { v == false || path.call(v) }) { |v| @pages_dir = v }
+      read(data, "navigation", '"spa" or "mpa"', text) { |v| @navigation = v } # (any other word means "mpa" too)
+      read(data, "name", "the app's name, a text", text) { |v| @name = v.strip }
+      read(data, "cache", "a folder's path", path) { |v| @cache_dir = v }
+      read(data, "public", "a folder's path", path) { |v| @public_dir = v }
+      read(data, "components", "a folder's path", path) { |v| @components_dir = v }
+      read(data, "migrations", "a folder's path", path) { |v| @migrations_dir = v }
+      read(data, "database", "the path of an SQLite file", path) { |v| @database = v }
+      port = ->(v) { (v.is_a?(Integer) || (v.is_a?(String) && v.match?(/\A\d{1,5}\z/))) && v.to_i.between?(1, 65_535) }
+      read(data, "port", "a port number (1-65535)", port) { |v| @port = v.to_i }
+    end
+
+    def read(data, key, what, valid)
+      value = data[key]
+      return if value.nil?
+      return yield(value) if valid.call(value)
+      problems << "\"#{key}\" is #{what}"
     end
   end
 end

@@ -347,7 +347,7 @@ class ProjectFormatTest < Minitest::Test
     %w[lyn.json .env .gitignore app/boot.rb ui/pages/index.lynr ui/pages/layout.lynr ui/components/counter.lynr
        public/style.css database/migrations/.gitkeep].each { |f| assert File.file?(File.join(target, f)), f }
     json = JSON.parse(File.read(File.join(target, "lyn.json")))
-    assert_equal({ "name" => "My Shop", "pages" => "ui/pages", "components" => "ui/components", "public" => "public",
+    assert_equal({ "name" => "My Shop", "sources" => ["ui"], "pages" => "ui/pages", "components" => "ui/components", "public" => "public",
                    "cache" => ".lyn-cache", "navigation" => "spa", "bootstrap" => "app/boot.rb",
                    "database" => "database/app.sqlite", "migrations" => "database/migrations", "port" => 8080 }, json)
     env = File.read(File.join(target, ".env"))

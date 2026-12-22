@@ -348,7 +348,9 @@ module Lyn
       return if @bootstrap_loaded
       @bootstrap_loaded = true
       bp = @config.bootstrap_path
-      require bp if bp && File.file?(bp)
+      # Without it the app would run without its sign-in and access rules
+      raise ConfigError, "The bootstrap file #{bp} (lyn.json \"bootstrap\") does not exist" if bp && !File.file?(bp)
+      require bp if bp
       connect_default_database!
     end
 
