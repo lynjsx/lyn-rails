@@ -139,7 +139,7 @@ module Lyn
       def virtual_page(crud, guard:)
         subs = {
           "TITLE" => crud.title, "TABLE" => crud.table, "MODEL" => crud.model, "NOUN" => crud.noun, "COMPONENT" => crud.component,
-          "LIST" => crud.list_fn, "SAVE" => crud.save_fn,
+          "LIST" => crud.list_fn, "SAVE" => crud.save_fn, "ROUTE" => crud.route,
           "GUARD" => guard.empty? ? "" : "#{guard}\n",
           "COLUMNS" => ["\"id\"", *crud.fields.map { |f| f.name.dump }].join(", "),
           "LIST_COLUMNS" => [%({ "key" => "id", "label" => "#" }), *crud.fields.map { |f| %({ "key" => #{f.name.dump}, "label" => #{f.label.dump} }) }].join(", "),
@@ -307,7 +307,7 @@ module Lyn
 
       __GUARD__def __COMPONENT__
         Page.title("__TITLE__")
-        rows = state(__LIST__())
+        rows = __LIST__()
         blank = state({ __BLANK__ })
         draft = state(nil)
         problems = state([])
@@ -317,7 +317,7 @@ module Lyn
           problems = []
           __SAVE__(draft)
           draft = nil
-          rows = __LIST__()
+          navigate("__ROUTE__")
         rescue Lyn::RpcError => err
           labels = { __LABELS__ }
           errors = err.data ? err.data["errors"] : nil

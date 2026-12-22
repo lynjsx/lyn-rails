@@ -314,10 +314,16 @@ module Lyn
     def server_functions
       list = []
       @project.compiled_files.each do |file, cf|
+        # The JSX of a component is a placeholder in its Prism node, but the lines are the file's: read them there
+        lines = File.exist?(file) ? File.readlines(file) : []
+        bodies = cf.components.to_h do |c|
+          loc = c.prism_node.respond_to?(:location) ? c.prism_node.location : nil
+          [c.name, loc ? lines[(loc.start_line - 1)..(loc.end_line - 1)].to_a.join : ""]
+        end
         cf.functions.each do |fn|
           next unless fn.called_from_handlers
           word = /\b#{Regexp.escape(fn.name)}\b/
-          callers = cf.components.select { |c| c.prism_node.respond_to?(:slice) && c.prism_node.slice.match?(word) }.map(&:name)
+          callers = cf.components.select { |c| bodies[c.name].match?(word) }.map(&:name)
           list << [fn, file, callers]
         end
       end
@@ -709,7 +715,7 @@ module Lyn
                                                              "navigation" => "mpa", "cache" => ".cache" }))
       name = UiKit.sanitize_name(File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(".lynr"))
       File.write(File.join(dir, "components", "#{name}.lynr"), comp["source"])
-      File.write(File.join(dir, "pages", "index.lynr"), demo_src["source"])
+      File.write(File.join(dir, "pages", "demo.lynr"), demo_src["source"])
       cfg = Config.load_file(dir)
       cfg.assets_path = @project.config.assets_path
       demo_project = Project.new(cfg)
