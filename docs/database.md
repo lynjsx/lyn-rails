@@ -900,10 +900,10 @@ POST /_lyn/rpc  {"fn":"add_post","args":["Fresh from the feed"]}
 => 200 {"ok":true,"result":[{"id":29,"title":"Fresh from the feed","body":"","status":"published",...}, ...]}
 
 GET /_lyn/live?channels=posts&since=0
-=> 200 {"cursor":1,"etag":"e10f3b19ae0312f6","events":[{"id":1,"channel":"posts","payload":{"action":"create","id":29},"ts":1797395274}]}
+=> 200 {"cursor":1797395274210,"etag":"e10f3b19ae0312f6","events":[{"id":1797395274210,"channel":"posts","payload":{"action":"create","id":29},"ts":1797395274}]}
 
 GET /_lyn/live?channels=secret&since=0          (a channel nobody allowed)
-=> 200 {"cursor":1,"etag":"cab9f3c712d04de8","events":[]}
+=> 200 {"cursor":1797395274210,"etag":"cab9f3c712d04de8","events":[]}
 
 POST /_lyn/rpc  {"fn":"add_post","args":[""]}
 => 422 {"ok":false,"error":"Validation failed","data":{"errors":{"title":["is required"]}}}

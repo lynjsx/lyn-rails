@@ -118,6 +118,9 @@ The **About** page is fully static: its component sends no JavaScript.
 background jobs, live channels, and your environment variables with secrets hidden. It is only available while
 hot reload is on, and only from `localhost`/`127.0.0.1`.
 
+(Pages are `.lynr` files. `.lrb` means the same, for whoever likes it better:
+[file extensions](project-structure.md#file-extensions).)
+
 **Hot reload** is on by default with `lynr serve`: when you save a `.lynr` file, the server recompiles it and the
 open page updates by itself, keeping what you typed and the islands' state (see
 [Hot Module Replacement](cli.md#hot-module-replacement-hmr)). No restart and no refresh needed. Keep the server running while you work through the rest of this guide. Stop it with `Ctrl+C`.

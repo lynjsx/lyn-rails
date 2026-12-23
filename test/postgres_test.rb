@@ -140,6 +140,25 @@ if ENV["TEST_POSTGRES_URL"]
       Lyn::Permissions.reset!
     end
 
+    # Studio's SQL runner: a read that never ends must not hold the connection
+    def test_a_read_is_stopped_after_its_time
+      since = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      error = assert_raises(StandardError) { @events.read_only_query("SELECT pg_sleep(20)", seconds: 0.3) }
+      assert_match(/statement timeout/, error.message)
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - since, :<, 10
+      assert_equal [[{ "n" => 1 }], 1], @events.read_only_query("SELECT 1 AS n")
+      assert_equal "0", @events.query_one("SHOW statement_timeout")["statement_timeout"], "only for that read"
+    end
+
+    def test_administrators_behind_other_accounts
+      Lyn::Db.reset!
+      Lyn::Db.register(:default) { @events }
+      @events.execute("CREATE TABLE users (id SERIAL PRIMARY KEY, email TEXT, role VARCHAR(40))")
+      @events.execute("INSERT INTO users (email, role) SELECT 'c' || n, 'member' FROM generate_series(1, 300) AS n")
+      @events.execute("INSERT INTO users (email, role) VALUES ('ada', ' Admin')")
+      assert_equal ["ada"], Lyn::Auth.impersonatable_accounts(50, roles: %w[admin owner]).map { |row| row["email"] }
+    end
+
     def test_a_user_without_the_right_to_create
       start_live
       Lyn::Queue.use_database(connection: :events)

@@ -173,6 +173,19 @@ class AdminAccessControlTest < Minitest::Test
   end
 
   # What is saved without a database is gone at the next start: the page is told, so that it doesn't offer it
+  # The database is well, but the app's own lookup of who is asking throws: nobody gets in, the developer included, unless
+  # the console has a way in of its own
+  def test_a_lookup_of_the_apps_own_that_throws
+    { {} => 503, { built_in_login: true } => 503, { require_login: false } => 200, { guard: ->(_req) { true } } => 200 }.each do |options, status|
+      app = make_app({}, {}, admin: options)
+      app.project.config.auth_resolver = ->(_req) { raise "no answer from the directory" }
+      answer = admin(app, "GET", "/api/rbac")
+      assert_equal status, answer.status, options.keys.to_s
+      refute_includes answer.body_string, "directory"
+      assert_equal status == 200 ? 200 : 403, admin(app, "GET", "/").status, options.keys.to_s
+    end
+  end
+
   # Lyn::Auth.users_provider as an object that looks a user up by what the sign-in form sent
   def test_users_from_an_object
     provider = Struct.new(:row) { def find_by_credentials(creds) = creds["email"] == row["email"] ? row : nil }

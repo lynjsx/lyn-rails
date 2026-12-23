@@ -172,6 +172,9 @@ standard layout:
 - **`Lyn::Schedule.cron` and `daily_at` raise nothing** for an expression, a time or a time zone they can't read: that task shows
   its error and never runs, the others do.
 - **A failed migration names its file** in its message, and the error is always a `Lyn::Db::Error`; `cause` is the original one.
+- **A guard or `route` that Ruby would take for an ordinary call is an error** in `lynr check` and at the start: a name that is
+  nearly a directive's (`permision "x"`) above a `def`, a directive with an `if`, or inside the `def`. `route` takes only a path
+  written out and `method:` or `methods:` with HTTP methods; before, `route "/x", methd: "POST"` was a GET.
 - **Two files that declare the same component are an error that names both** ([file extensions](#file-extensions)). So are
   two layouts or two 404 pages in one folder.
 

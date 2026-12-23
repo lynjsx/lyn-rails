@@ -42,7 +42,7 @@ class StudioContractTest < Minitest::Test
       end
     LYNR
     "ui/api/tasks.lynr" => <<~LYNR,
-      route "POST", "/api/tasks/{id}"
+      route "/api/tasks/{id}", method: "POST"
       auth
       def save_task(id, title: "", note: nil, **rest)
         { "id" => id }

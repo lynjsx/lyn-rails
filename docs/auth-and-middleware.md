@@ -427,7 +427,8 @@ the middleware ignores the cookie and the visitor counts as signed out.
 ## Declarative `auth` & `rate_limit` Guards
 
 Put `auth` (and optionally `rate_limit`) directly above the `def` of a page component, a server function or an
-endpoint:
+endpoint. A guard that isn't one is an error of the file, in `lynr check` and in the editor too, and never a function
+without a guard: a slip in its name (`atuh`), an `if` behind it, or a line inside the `def`.
 
 | You write | Who gets in | Everyone else gets |
 | --- | --- | --- |

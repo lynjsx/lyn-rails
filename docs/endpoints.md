@@ -76,7 +76,8 @@ restart.
 ## Defining HTTP Endpoints (`route`)
 
 `route` goes directly above a **lowercase** method. (A method whose name starts with a capital letter is a
-component, not an endpoint.)
+component, not an endpoint.) It takes one path and `method:` or `methods:` (`GET`, which it is without one, `POST`, `PUT`,
+`PATCH`, `DELETE`, `HEAD`, `OPTIONS` or `ANY`), written out in the file: another option or an unknown method is an error.
 
 ```ruby
 # ui/api/orders.lynr  (needs an "orders" table with id and status columns)

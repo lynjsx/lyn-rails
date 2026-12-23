@@ -188,7 +188,7 @@ class StudioGeneratorsTest < Minitest::Test
       assert_equal [200, table, "/#{table}"], [status, *data.values_at("table", "route")], data.to_s
       page = read(data["path"])
       %w[title notes price active due].each { |name| assert_includes page, name }
-      refute_includes page, "api_token", "a secret isn't shown"
+      assert_equal ["# Left out, as they hold secrets, rights or no text: api_token."], page.lines.grep(/api_token/).map(&:strip), "a secret isn't shown"
       assert_equal table == "notes", page.include?("SecureRandom.uuid"), "only an id that nobody else makes"
       assert_equal 200, app.handle(request("GET", data["route"])).status
     end

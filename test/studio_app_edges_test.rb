@@ -204,6 +204,11 @@ class StudioAppEdgesTest < Minitest::Test
     client, sock = UNIXSocket.pair
     server.send(:accept_client, sock)
     assert_match(%r{\AHTTP/1\.1 503 }, client.read)
+    client, sock = UNIXSocket.pair
+    server.send(:accept_client, sock)
+    client.write("POST / HTTP/1.1\r\nContent-Length: 4000000\r\n\r\n#{"x" * 4_000_000}") # (closed at once, this would fail)
+    client.close_write
+    assert_match(%r{\AHTTP/1\.1 503 }, client.read, "also to somebody who is still sending")
     server.instance_variable_set(:@connections, 0)
     client, sock = UNIXSocket.pair
     client.write("GET / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")

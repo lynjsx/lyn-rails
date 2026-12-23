@@ -1546,7 +1546,8 @@ becomes a server function, and then it cannot run in the browser for markup: tha
 helpers, one for each use.
 
 **13. Putting reactive text inside `<textarea>`.** Use the `value` attribute instead:
-`<textarea value={body} onInput={->(e) { body = e.target.value }}></textarea>`.
+`<textarea value={body} onInput={->(e) { body = e.target.value }}></textarea>`. The server writes the value as the field's
+text, and what a visitor types before the page's JavaScript has started stays.
 
 **14. Expecting state to survive a page change.** State lives in the open page. Following a link loads the next page
 fresh, so save anything important with a server function.

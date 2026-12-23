@@ -131,6 +131,7 @@ class SqlPlaceholdersTest < Minitest::Test
       marks = sql.count("?")
       assert_equal [[U]] * marks, columns(sql, marks), sql[0, 200]
     end
+    { 400 => %w[a], 600 => [U] }.each { |deep, known| assert_equal [known], columns("SELECT 1 WHERE #{"(" * deep}a = ?#{")" * deep}", 1), deep }
     assert_equal [[U]], columns("SELECT 1 WHERE a = ?300000000", 1), "no list of so many is made"
     assert_equal [%w[a], %w[secret]], columns("INSERT INTO t (a, secret) VALUES (? END], ?)", 2)
     assert_equal [[U], [U]], columns("SELECT 1 WHERE a = :a AND b = ?", 2), "names, and values without one"
