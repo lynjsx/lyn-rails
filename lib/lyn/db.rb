@@ -920,6 +920,14 @@ module Lyn
       end
       alias has_connection? connected?
 
+      # Says in the log, once a minute, why visitors are guests or have no permissions while the database doesn't answer
+      def out_of_reach(error)
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return if @told_at && now - @told_at < 60
+        @told_at = now
+        warn "[Lyn::Db] The database doesn't answer, so for now visitors aren't signed in or have no permissions: #{Studio::Mask.message(error.message)}"
+      end
+
       def table_exists?(table_name, connection: :default)
         return false unless connected?(connection)
         self.connection(connection).table_exists?(table_name)
@@ -941,6 +949,7 @@ module Lyn
       def reset!
         @factories = {}
         @connections = {}
+        @told_at = nil
       end
     end
   end

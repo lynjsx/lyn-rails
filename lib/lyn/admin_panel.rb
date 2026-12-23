@@ -1533,6 +1533,19 @@ module Lyn
     # Access Control & Security Guards
 
     def access_error(request, is_api, active_user)
+      access_refusal(request, is_api, active_user)
+    rescue Db::Error => e
+      accounts_unreachable(e, request, is_api)
+    rescue RpcError, AuthError
+      raise
+    rescue StandardError => e # a guard or gate of the app's own that fails lets nobody in
+      log_error(e, request)
+      reason = "What decides who may use this console failed. The server's terminal or log has the reason."
+      return Http::Response.json({ "ok" => false, "error" => reason }, status: 403) if is_api
+      Http::Response.html(render_forbidden_html(reason), status: 403)
+    end
+
+    def access_refusal(request, is_api, active_user)
       if @guard
         unless @guard.call(request) == true
           return is_api ? Http::Response.json({ "ok" => false, "error" => "Forbidden" }, status: 403)
@@ -1598,6 +1611,9 @@ module Lyn
       end
 
       @allow_loopback_dev
+    rescue StandardError => e # (its gate can't answer: this one is left out, the others are listed)
+      log_error(e, Thread.current[:lyn_http_request])
+      false
     end
 
     def should_require_login?

@@ -572,13 +572,13 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
         Lyn::Db.define_singleton_method(:table, orig_table)
       end
 
-      # has_tables? rescue StandardError (line 217)
-      orig_te = Lyn::Db.method(:table_exists?)
-      Lyn::Db.define_singleton_method(:table_exists?) { |_| raise RuntimeError, "boom" }
+      # has_tables? when the database can't answer
+      orig = Lyn::Db.method(:connection)
+      Lyn::Db.define_singleton_method(:connection) { |*| raise "boom" }
       begin
-        refute Lyn::Permissions.has_tables?
+        capture_io { refute Lyn::Permissions.has_tables? }
       ensure
-        Lyn::Db.define_singleton_method(:table_exists?, orig_te)
+        Lyn::Db.define_singleton_method(:connection, orig)
       end
     end
   end

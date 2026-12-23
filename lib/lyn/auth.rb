@@ -618,7 +618,9 @@ module Lyn
       # account is seen on the next request), else the user hash itself (no password columns)
       def session_payload(user)
         id = read_attr(user, id_column)
-        if !id.nil? && users_table? && users_row?(user, id)
+        # (A database that can't answer is an error here: the session would keep the account as it is now, also when it is
+        # deleted later. Accounts that users_provider lists aren't looked up in the table: see resolve_session)
+        if !id.nil? && users_provider.nil? && Lyn::Db.connected? && Lyn::Db.connection.table_there?(table_name) && users_row?(user, id)
           { "_uid" => id }
         else
           { "_user" => user.is_a?(Hash) ? user : { id_column => id } }
@@ -647,7 +649,10 @@ module Lyn
       end
 
       def users_table?
-        defined?(Lyn::Db) && Lyn::Db.connected? && Lyn::Db.table_exists?(table_name)
+        Lyn::Db.connected? && Lyn::Db.connection.table_there?(table_name)
+      rescue StandardError => e
+        Lyn::Db.out_of_reach(e)
+        false
       end
 
       def find_account(creds)

@@ -214,8 +214,9 @@ module Lyn
       def has_tables?
         return false unless db_available?
 
-        Lyn::Db.table_exists?(TABLE_ROLES) && Lyn::Db.table_exists?(TABLE_ROLE_PERMISSIONS)
-      rescue StandardError
+        [TABLE_ROLES, TABLE_ROLE_PERMISSIONS].all? { |table| Lyn::Db.connection.table_there?(table) }
+      rescue StandardError => e
+        Lyn::Db.out_of_reach(e)
         false
       end
 

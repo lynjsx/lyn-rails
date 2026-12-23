@@ -52,6 +52,64 @@ class DatabaseOutageTest < Minitest::Test
     assert_match(/hello somebody/, ask.call.body_string.gsub(/<!--.*?-->/, ""))
   end
 
+  # Guests without a permission, and no word about it in the log: the developer looks for the mistake in the roles
+  def test_the_log_says_once_why_nobody_has_permissions
+    ENV["LYN_APP_SECRET"] = "outage-test-secret-0123456789abcdef"
+    app = make_app({ "ui/pages/index.lynr" => PAGE })
+    cookie = "#{Lyn::Auth.session_cookie_name}=#{Lyn::Auth.encode_session({ '_uid' => 1 })}"
+    Lyn::Db.reset!
+    Lyn::Db.register { raise Lyn::Db::Error, "no route to postgres://app:S3cr/et@1@db" }
+    _out, err = capture_io { 3.times { assert_equal 200, app.handle(request("GET", "/", headers: { "Cookie" => cookie })).status } }
+    assert_equal ["[Lyn::Db] The database doesn't answer, so for now visitors aren't signed in or have no permissions: no route to postgres://••••••••@db"], err.lines(chomp: true)
+  end
+
+  # Who signs in while the accounts can't be looked up would keep today's account for as long as the session lasts
+  def test_no_session_is_made_while_the_accounts_cannot_be_read
+    ENV["LYN_APP_SECRET"] = "outage-test-secret-0123456789abcdef"
+    users_table!
+    user = Lyn::Db.table("users").first
+    assert_equal({ "_uid" => user["id"] }, Lyn::Auth.send(:session_payload, user))
+    database!(@dir)
+    assert_raises(Lyn::Db::Error) { Lyn::Auth.issue_token(user) }
+  end
+
+  # users_provider lists the rows of the users table (those that aren't blocked, say): signing in never held
+  def test_signing_in_with_a_provider_that_reads_the_users_table
+    ENV["LYN_APP_SECRET"] = "outage-test-secret-0123456789abcdef"
+    users_table!
+    Lyn::Auth.configure(users_provider: ->(limit) { Lyn::Db.table("users").limit(limit).get })
+    user = Lyn::Db.table("users").first
+    token = Lyn::Auth.issue_token(user)
+    found = Lyn::Auth.user_from_request(request("GET", "/", headers: { "Authorization" => "Bearer #{token}" }))
+    assert_equal user["id"], found && found["id"]
+  end
+
+  # The console's own rule asks the database, or has a mistake: nobody gets in, and the page says why
+  def test_a_console_rule_that_fails
+    app = make_app
+    Lyn::Auth.define_gate("shaky") { |_user| raise "no answer" }
+    { ->(_req) { Lyn::Db.connection.query("SELECT 1").any? } => [503, /accounts can't be read/], ->(_req) { raise "a mistake" } => [403, /What decides who may use this console failed/] }.each do |guard, (status, reason)|
+      database!(@dir)
+      app.admin(guard: guard)
+      { "/_lyn/admin" => 403, "/_lyn/admin/api/schema" => status }.each do |path, expected|
+        res = nil
+        _out, err = capture_io { res = app.handle(request("GET", path, headers: { "X-Lyn-Admin" => "1" })) }
+        assert_equal expected, res.status, path
+        assert_match(reason, res.body_string.gsub("&#39;", "'"))
+        assert_match(/unable to open|a mistake/, err)
+        refute_match(/unable to open|a mistake/, res.body_string)
+      end
+    end
+    # One item whose gate can't answer is left out; the others are there
+    Lyn::Db.reset!
+    app = make_app({ "ui/pages/jobs.lynr" => "admin group: \"Jobs\", ability: \"shaky\"\ndef shaky_job\n  1\nend\nadmin group: \"Jobs\"\ndef good_job\n  1\nend\ndef Jobs\n  <p>x</p>\nend\n" })
+    app.admin(guard: ->(_req) { true })
+    call = ->(path, body = nil) { app.handle(request(body ? "POST" : "GET", path, headers: { "X-Lyn-Admin" => "1", "Content-Type" => "application/json" }, body: body.to_s)) }
+    names = nil
+    capture_io { names = call.("/_lyn/admin/api/schema").then { |r| assert_equal(200, r.status) && r.body_string.scan(/(?:shaky|good)_job/).uniq } }
+    assert_equal ["good_job"], names
+  end
+
   # A connection that couldn't be opened is tried again, by the same process
   def test_a_failed_connection_is_tried_again
     good = false
