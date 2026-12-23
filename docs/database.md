@@ -371,7 +371,7 @@ connection's adapter quotes it. Either way, a value can't change the shape of th
 | `.exists?` | `true` if `count > 0`. |
 | `.sum(col)` / `.avg` / `.min` / `.max` | One number over the matching rows. |
 | `.pluck(col)` / `.pluck(col, key: "id")` | The values of one column / a hash of id => value. |
-| `.insert(hash)` | Insert one row. Returns the new id, or `true` when the database doesn't give one. |
+| `.insert(hash)` | Insert one row. Returns the new id, or `true` when the database doesn't give one. `false` when SQLite left the row out (a trigger with `RAISE(IGNORE)`). |
 | `.upsert(rows, unique_by:, update:)` | Insert, or update the rows whose `unique_by` columns are taken. |
 | `.update(hash)` / `.delete` | Change / delete the matching rows. After a `join`, `group_by`, `limit` or `offset` they raise. |
 | `.lock_for_update` | In a transaction: nobody else changes these rows until it ends. |

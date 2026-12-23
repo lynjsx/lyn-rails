@@ -83,6 +83,7 @@ module Lyn
             column_blob: fn.("sqlite3_column_blob", [p, i], p),
             column_bytes: fn.("sqlite3_column_bytes", [p, i], i),
             last_insert_rowid: fn.("sqlite3_last_insert_rowid", [p], ll),
+            total_changes: fn.("sqlite3_total_changes", [p], i),
             autocommit: fn.("sqlite3_get_autocommit", [p], i),
             interrupt: fn.("sqlite3_interrupt", [p], Fiddle::TYPE_VOID)
           }.freeze
@@ -163,6 +164,11 @@ module Lyn
 
         def last_insert_rowid
           @lock.synchronize { @api[:last_insert_rowid].call(@db) }
+        end
+
+        # How many rows were inserted, changed or deleted on this connection so far
+        def total_changes
+          @lock.synchronize { @db ? @api[:total_changes].call(@db) : 0 }
         end
 
         def in_transaction?

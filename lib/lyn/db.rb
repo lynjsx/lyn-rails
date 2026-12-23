@@ -65,17 +65,20 @@ module Lyn
       end
 
       # Runs an INSERT and returns the new row's id, or true when there is no telling (the table has no id of its
-      # own, the native connection can't say, or the write waits for a sqlite3 CLI transaction's COMMIT)
+      # own, the native connection can't say, or the write waits for a sqlite3 CLI transaction's COMMIT). false when SQLite
+      # says that no row was inserted (INSERT OR IGNORE, a trigger that leaves it out)
       def insert(sql, params = [])
         if @ffi
           return connection_lock do
+            before = ffi_db.total_changes
             execute(sql, params)
-            last_insert_id
+            ffi_db.total_changes == before ? false : last_insert_id
           end
         end
         if @driver == :sqlite_cli && !in_transaction?
-          row = query_one("#{sql}; SELECT last_insert_rowid() AS id;", params)
-          return row ? row["id"].to_i : true
+          row = query_one("#{sql}; SELECT last_insert_rowid() AS id, total_changes() AS n;", params)
+          return true unless row
+          return row["n"].to_i.zero? ? false : row["id"].to_i
         end
         id = if @native.respond_to?(:exec_query) && @native.respond_to?(:insert)
                @native.insert(interpolate(sql, params)) # ActiveRecord: the adapter reads the id back

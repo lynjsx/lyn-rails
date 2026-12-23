@@ -119,7 +119,7 @@ module Lyn
                 field_errs << "must be a valid email"
               end
             when "min", "max"
-              lim = Float(arg.to_s, exception: false)
+              lim = Integer(arg.to_s, 10, exception: false) || Float(arg.to_s, exception: false)
               raise ArgumentError, "validate rule #{rule.inspect} needs a number" if lim.nil?
               lim = lim.to_i if lim == lim.floor
               # With integer/numeric among the rules (or a number given), "17" is the number 17, not two characters

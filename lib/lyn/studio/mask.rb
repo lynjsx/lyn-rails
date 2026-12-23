@@ -55,7 +55,7 @@ module Lyn
       BYTES = 64 * 1024
 
       # Columns that hold secrets, by the words of their names (a carbon_footprint holds no otp)
-      SECRET_COLUMN_RE = /passw|passcode|passphrase|secret|token|salt|credential|(?:api|private|access|encryption|signing)_?key|(?:recovery|backup)_?code|(?:\A|_)(?:pwd|pass|[th]?otp|pin|cvv|cvc)(?:_|\z)/
+      SECRET_COLUMN_RE = /passw|passcode|passphrase|secret|token|salt|digest|credential|(?:api|private|access|encryption|signing)_?key|(?:recovery|backup)_?code|(?:\A|_)(?:pwd|pw|pass|[th]?otp|pin|cvv|cvc)(?:_|\z)/
 
       module_function
 

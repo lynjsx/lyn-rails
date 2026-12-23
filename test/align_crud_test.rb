@@ -180,6 +180,60 @@ class AlignCrudTest < Minitest::Test
     assert_equal ["a", 2.25], db.table("prices").where("id", 1).first.values_at("code", "amount")
   end
 
+  # Tables that weren't made for a form: names that are words of SQL, defaults, numbers a browser rounds, a trigger that
+  # leaves a row out
+  def test_a_table_with_unusual_names_numbers_and_triggers
+    db = database_app
+    db.execute(%q{CREATE TABLE "order" (id BIGINT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', done BOOLEAN NOT NULL DEFAULT 0, big INTEGER, "group" TEXT)})
+    db.execute("CREATE TABLE guarded (id INTEGER PRIMARY KEY, name TEXT NOT NULL, remember_digest TEXT, pw_hash TEXT)")
+    db.execute("CREATE TRIGGER no_insert BEFORE INSERT ON guarded WHEN NEW.name = 'no' BEGIN SELECT RAISE(IGNORE); END")
+    db.execute("CREATE TRIGGER no_delete BEFORE DELETE ON guarded BEGIN SELECT RAISE(IGNORE); END")
+    %w[order guarded].each { |table| assert_equal 0, cli("make:crud", table, @dir, "--public")[0] }
+    t = tester(@dir)
+    form = { "title" => " a ", "state" => "open", "big" => "9007199254740993", "group" => "  g" }
+    refused = t.rpc("save_order", [0, form.merge("state" => "")])
+    assert_equal [422, ["is required"]], [refused.status, refused.json.dig("data", "errors", "state")], "empty, it was a NULL and a 500"
+    assert_equal 422, t.rpc("save_order", [0, form.merge("big" => "9223372036854775808")]).status, "it became 9.2e18"
+    db.table("order").insert({ "id" => 9_007_199_254_740_993, "title" => "old" })
+    db.table("order").insert({ "id" => 9_007_199_254_740_992, "title" => "its neighbour" })
+    row = t.rpc("list_order", ["old"]).assert_ok.json["result"]["items"][0]
+    assert_equal "9007199254740993", row["id"], "as a number, the browser would change the neighbour"
+    t.rpc("save_order", [row["id"], form]).assert_ok
+    assert_equal [" a ", "open", 9_007_199_254_740_993, "  g"], db.table("order").where("id", 9_007_199_254_740_993).first.values_at("title", "state", "big", "group")
+    t.get("/order").assert_ok.assert_see("its neighbour")
+
+    assert_equal 200, t.rpc("save_guarded", [0, { "name" => "yes" }]).status
+    assert_equal [422, "The database didn't take the guarded"], t.rpc("save_guarded", [0, { "name" => "no" }]).then { |res| [res.status, res.json["error"]] }
+    assert_equal 422, t.rpc("delete_guarded", [1]).status
+    assert_equal 1, db.table("guarded").count
+    assert_match(/^# Left out, .*: remember_digest, pw_hash\.$/, File.read(File.join(@dir, "ui/pages/guarded.lynr")))
+  end
+
+  def test_an_insert_that_the_database_leaves_out
+    [:sqlite, :sqlite_cli].each do |driver|
+      db = Lyn::Db.connect(File.join(@dir, "#{driver}.sqlite3"), driver: driver)
+      db.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
+      assert_equal [1, false, 2], ["a", "a", "b"].map { |name| db.insert("INSERT OR IGNORE INTO tags (name) VALUES (?)", [name]) }, driver
+      db.execute("CREATE TRIGGER no_insert BEFORE INSERT ON tags WHEN NEW.name = 'no' BEGIN SELECT RAISE(IGNORE); END")
+      tag = Class.new(Lyn::Db::Model) { table_name "tags"; fillable :name; timestamps false }
+      assert_nil tag.create("name" => "no"), "it gave the row that was inserted before"
+      assert_equal({ "id" => 3, "name" => "c" }, tag.create("name" => "c"))
+    end
+  end
+
+  # Another migration for the same table would fail when both run
+  def test_a_table_that_waits_for_its_migration
+    database_app
+    FileUtils.mkdir_p(File.join(@dir, "database/migrations"))
+    { "001_a.rb" => ["things", "Lyn::Db.migration { up { |s| s.create(\"things\") { |t| t.id } } }"], "002_b.sql" => ["notes", "CREATE TABLE IF NOT EXISTS notes (id INTEGER)"] }.each do |file, (table, code)|
+      File.write(File.join(@dir, "database/migrations", file), code)
+      status, _out, err = cli("make:crud", table.capitalize.delete_suffix("s"), @dir, "--fields=title")
+      assert_equal 1, status
+      assert_match(/#{file} makes the table #{table}, and hasn't run yet/, err)
+    end
+    assert_equal 0, cli("make:crud", "Thing2", @dir, "--fields=title")[0]
+  end
+
   def test_mistakes_are_explained_and_write_nothing
     database_app
     File.write(File.join(@dir, "ui/pages/index.lynr"), "def save_order\n  File.size(\"x\")\nend\ndef Index\n  n = state(0)\n  return <button onClick={-> { n = save_order() }}>{n}</button>\nend\n")

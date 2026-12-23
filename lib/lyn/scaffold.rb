@@ -22,7 +22,8 @@ module Lyn
     # Studio hides) and what a model calls hidden. --fields can name them.
     RIGHTS = /\Aroles?(?:_ids?)?\z|\A(?:is_)?(?:admin|staff|superuser)\z|permissions?\z/
 
-    # exact: a decimal number, which goes to the database as it was typed
+    # exact: a decimal number, which goes to the database as it was typed. (A NOT NULL column with a default is required
+    # too: a field left empty would be a NULL)
     Field = Struct.new(:name, :type, :required, :options, :exact, keyword_init: true) do
       def label
         name.gsub(/([a-z\d])([A-Z])/, '\1_\2').split("_").reject(&:empty?).map(&:capitalize).join(" ")
@@ -69,7 +70,7 @@ module Lyn
       def read_fields(conn, table, hidden: [])
         infos = column_infos(conn, table).reject { |c| AUTOMATIC.include?(c[:name]) }
         kept, left = infos.partition { |c| c[:name].match?(COLUMN) && !private_column?(c[:name], hidden) && !c[:sql].match?(/blob|binary|bytea/i) }
-        fields = kept.map { |c| Field.new(name: c[:name], type: type_of(c[:sql], c[:name]), required: c[:required], exact: c[:sql].match?(/dec|numeric/i)) }
+        fields = kept.map { |c| Field.new(name: c[:name], type: type_of(c[:sql], c[:name]), required: c[:not_null] && type_of(c[:sql], c[:name]) != "boolean", exact: c[:sql].match?(/dec|numeric/i)) }
         [fields, left.map { |c| c[:name] }, left.select { |c| c[:required] }.map { |c| c[:name] }]
       end
 
@@ -189,7 +190,7 @@ module Lyn
         raise Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
 
         crud.id = Db.table_exists?(crud.table) ? id_of(crud.table) : :auto
-        crud.fields, crud.left_out, crud.needed = fields_of(crud.table, fields, hidden_of(model))
+        crud.fields, crud.left_out, crud.needed = fields_of(crud.table, fields, hidden_of(model), project.config.migrations_path)
         code = virtual ? virtual_page(crud, guard: guard) : page(crud, guard: guard)
         Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
         before = File.file?(path) ? File.binread(path) : nil
@@ -268,15 +269,16 @@ module Lyn
       # The lines that insert a row, for each way it gets an id
       def insert_code(crud, indent)
         insert = %(Db.table("#{crud.table}").insert)
+        refused = %( or raise Lyn::RpcError.new("The database didn't take the #{crud.noun}", 422))
         lines = case crud.id
-                when :auto then ["#{insert}(row)"]
-                when :default then ["#{insert}(row)", "true"]
+                when :auto then ["#{insert}(row)#{refused}"]
+                when :default then ["#{insert}(row)#{refused}", "true"]
                 when :number
                   ["# (the table doesn't number its rows by itself)", %(new_id = Db.table("#{crud.table}").max("id").to_i + 1),
-                   %(#{insert}({ "id" => new_id }.merge(row))), "new_id"]
+                   %(#{insert}({ "id" => new_id }.merge(row))#{refused}), "new_id"]
                 else
                   ["# (its ids are text: write your own form of them here)", "new_id = SecureRandom.uuid",
-                   %(#{insert}({ "id" => new_id }.merge(row))), "new_id"]
+                   %(#{insert}({ "id" => new_id }.merge(row))#{refused}), "new_id"]
                 end
         lines.map { |line| "#{indent}#{line}" }.join("\n")
       end
@@ -305,8 +307,11 @@ module Lyn
       end
 
       # [fields, columns left out, those a new row needs]
-      def fields_of(table, fields, hidden)
+      def fields_of(table, fields, hidden, migrations)
         unless Db.table_exists?(table)
+          if (waiting = migration_of(table, migrations))
+            raise Error, "#{waiting} makes the table #{table}, and hasn't run yet: run it first (lynr migrate)"
+          end
           raise Error, "There is no table #{table}: say what it holds with --fields (Studio: Fields), e.g. title:string,done:boolean" unless fields
           return [fields, [], []]
         end
@@ -319,6 +324,12 @@ module Lyn
         end
         raise Error, "#{table} has no columns to show: name them with --fields" if fields.empty?
         [fields, left_out, needed]
+      end
+
+      # The migration that would make a table, when there is one
+      def migration_of(table, folder)
+        making = /\bcreate(?:_table)?\b[\s("':]*#{Regexp.escape(table)}\b|\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?["`\[]?#{Regexp.escape(table)}\b/i
+        Dir.glob("*.{rb,sql}", base: folder).sort.find { |file| making.match?(Studio::Text.utf8(File.binread(File.join(folder, file)))) }
       end
 
       # The kit's VirtualList, copied into the app unless it has one: the file written, or nil
@@ -357,11 +368,12 @@ module Lyn
         if conn.native.respond_to?(:columns)
           return conn.native.columns(table).map do |c|
             default = !c.default.nil? || !!(c.respond_to?(:default_function) && c.default_function)
-            { name: c.name.to_s, sql: c.type.to_s, required: !c.null && !default, default: default }
+            { name: c.name.to_s, sql: c.type.to_s, not_null: !c.null, required: !c.null && !default, default: default }
           end
         end
         conn.query("PRAGMA table_info(#{conn.quote_name(table)})").map do |c|
-          { name: c["name"].to_s, sql: c["type"].to_s, required: c["notnull"].to_i == 1 && c["dflt_value"].nil?, default: !c["dflt_value"].nil? }
+          { name: c["name"].to_s, sql: c["type"].to_s, not_null: c["notnull"].to_i == 1, required: c["notnull"].to_i == 1 && c["dflt_value"].nil?,
+            default: !c["dflt_value"].nil? }
         end
       end
 
@@ -380,6 +392,7 @@ module Lyn
       def rule(field)
         rules = [field.required ? "required" : "nullable"]
         rules << { "integer" => "integer", "float" => "numeric", "email" => "email", "boolean" => "boolean" }[field.type]
+        rules << "min:-9223372036854775808" << "max:9223372036854775807" if field.type == "integer" # (a database stores no larger ones)
         rules << "in:#{field.options.join(',')}" if field.options && field.required
         rules << { "string" => "max:255", "email" => "max:255", "text" => "max:20000" }[field.type]
         rules.compact.join("|")
@@ -394,6 +407,8 @@ module Lyn
         when "float"
           return field.required ? "#{value}.to_s.strip" : "#{value}.to_s.strip.empty? ? nil : #{value}.to_s.strip" if field.exact
           field.required ? "#{value}.to_f" : "#{value}.to_s.empty? ? nil : #{value}.to_f"
+        when "string", "text" # (the spaces around it are the writer's)
+          field.required ? "#{value}.to_s" : "#{value}.to_s.strip.empty? ? nil : #{value}.to_s"
         else field.required ? "#{value}.to_s.strip" : "#{value}.to_s.strip.empty? ? nil : #{value}.to_s.strip"
         end
       end
@@ -450,7 +465,9 @@ module Lyn
       __LEFT_OUT__
       # The rows, newest first (up to 10,000). Only the page below reads them, so its guard is theirs
       def __LIST__
-        Db.table("__TABLE__").select(__COLUMNS__).order_by("id", :desc).limit(10_000).get
+        rows = Db.table("__TABLE__").select(__COLUMNS__).order_by("id", :desc).limit(10_000).get
+        # (a browser rounds whole numbers past 2 ** 53: they are sent as text)
+        rows.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs > 2**53 ? value.to_s : value } }
       end
 
       # Server function: checks the form, then inserts a row. Only the columns named here are written.
@@ -521,6 +538,8 @@ module Lyn
         columns = [__COLUMNS__]
         sort = "id" unless columns.include?(sort)
         items = rows.select(*columns).order_by(sort, dir == "asc" ? :asc : :desc).limit(per_page).offset((page - 1) * per_page).get
+        # (a browser rounds whole numbers past 2 ** 53: they are sent as text)
+        items = items.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs > 2**53 ? value.to_s : value } }
         { "items" => items, "total" => total, "page" => page, "pages" => pages }
       end
 
@@ -545,7 +564,9 @@ module Lyn
 
       __GUARD__rate_limit max: 60, per: 60
       def __DELETE__(id)
-        Db.table("__TABLE__").where("id", __ID__).delete
+        rows = Db.table("__TABLE__").where("id", __ID__)
+        rows.delete
+        raise Lyn::RpcError.new("The database didn't delete the __NOUN__", 422) if rows.count > 0
         true
       end
 

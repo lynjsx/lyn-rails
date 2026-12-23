@@ -171,11 +171,13 @@ module Lyn
         end
 
         # The created row, or the attributes given when the new id isn't known: on a native connection that can't say,
-        # and inside a sqlite3 CLI Db.transaction (its writes run at COMMIT, so the row can't be read back yet)
+        # and inside a sqlite3 CLI Db.transaction (its writes run at COMMIT, so the row can't be read back yet). nil when
+        # SQLite says that no row was inserted (a trigger left it out)
         def create(attrs)
           attrs = mass_assignable(attrs)
           attrs = { "created_at" => now, "updated_at" => now }.merge(attrs) if @timestamps
           id = query.insert(attrs)
+          return nil if id == false
           id = nil if id == true
           broadcast(:create, id)
           id ? find(id) : to_public(attrs)
