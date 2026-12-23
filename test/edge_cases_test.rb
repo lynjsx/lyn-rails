@@ -56,6 +56,22 @@ class EdgeCasesTest < Minitest::Test
     assert_equal 200, admin(app, "GET", "/api/schema", cookie: cookie).status
   end
 
+  # A service, a container or cron often has no locale: Ruby takes files, folders and settings for US-ASCII then
+  def test_without_a_locale
+    env = { "LC_ALL" => "C", "LANG" => "C", "APP_NAME" => "Café" }
+    out, err, status = run_lynr("new", "café", env: env)
+    assert status.success?, out + err
+    write("café/ui/pages/index.lynr", "def Index\n  Page.title(\"Menü\")\n  return <p>é {Lyn::Env.get(\"APP_NAME\")} {Lyn::Db.connection.query(\"SELECT 'ü' AS u\").first[\"u\"]}</p>\nend\n")
+    %w[ffi cli].each do |driver|
+      serve("café", env: env.merge("LYN_SQLITE_DRIVER" => driver)) do |call, log|
+        page = call.("/")
+        assert_equal "200", page.code, log.call
+        assert_includes page.body.dup.force_encoding(Encoding::UTF_8), "<p>é Café ü</p>", driver
+        assert_equal "200", call.("/_lyn/studio/api/ui/catalog", STUDIO).code
+      end
+    end
+  end
+
   # Development, in a folder whose name has a space and an accent: every page of the Studio finds its files
   def test_a_folder_with_a_space_and_an_accent
     out, _err, status = run_lynr("new", "my shop é", "--preset=saas")

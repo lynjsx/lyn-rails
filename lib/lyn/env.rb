@@ -74,7 +74,9 @@ module Lyn
 
       def get(key, default = nil)
         val = ENV[key.to_s]
-        val.nil? || val.empty? ? default : val
+        return default if val.nil? || val.empty?
+        # (Ruby gives bytes where no locale is set, and they couldn't be put into a page)
+        val.encoding == Encoding::BINARY && !val.ascii_only? ? val.dup.force_encoding(Encoding::UTF_8) : val
       end
 
       def int(key, default = 0)

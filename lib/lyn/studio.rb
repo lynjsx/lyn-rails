@@ -343,7 +343,7 @@ module Lyn
       list = []
       @project.compiled_files.each do |file, cf|
         # The JSX of a component is a placeholder in its Prism node, but the lines are the file's: read them there
-        lines = File.exist?(file) ? File.readlines(file) : []
+        lines = File.exist?(file) ? File.readlines(file, encoding: "UTF-8") : []
         bodies = cf.components.to_h do |c|
           loc = c.prism_node.respond_to?(:location) ? c.prism_node.location : nil
           [c.name, loc ? lines[(loc.start_line - 1)..(loc.end_line - 1)].to_a.join : ""]

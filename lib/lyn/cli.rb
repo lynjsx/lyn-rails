@@ -509,7 +509,7 @@ module Lyn
     end
 
     def cmd_ui_list
-      ui_kit.each { |name, file| puts "#{name.ljust(14)}#{File.foreach(file).first.delete_prefix('#').strip}" }
+      ui_kit.each { |name, file| puts "#{name.ljust(14)}#{File.foreach(file, encoding: "UTF-8").first.delete_prefix('#').strip}" }
       0
     end
 

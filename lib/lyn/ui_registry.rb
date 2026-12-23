@@ -37,7 +37,7 @@ module Lyn
         name = SourceFile.name(file)
         info = INFO.fetch(name, { "category" => "General", "tags" => [] })
         { "name" => name, "version" => "1.0.0", "category" => info["category"],
-          "description" => File.foreach(file).first.to_s.delete_prefix("#").strip,
+          "description" => File.foreach(file, encoding: "UTF-8").first.to_s.delete_prefix("#").strip,
           "tags" => info["tags"], "file" => file }
       end
     end
@@ -175,7 +175,7 @@ module Lyn
         branch = validate_branch(branch)
         cache_file = cache_dir && File.join(cache_dir, "remote-ui-#{Digest::SHA256.hexdigest("#{repo}@#{branch}")}.json")
         if !refresh && cache_file && File.file?(cache_file) && Time.now - File.mtime(cache_file) < CACHE_TTL
-          cached = JSON.parse(File.read(cache_file)) rescue nil
+          cached = JSON.parse(File.read(cache_file, encoding: "UTF-8")) rescue nil
           return cached.merge("cached" => true) if cached.is_a?(Hash) && cached["items"].is_a?(Array) && cached["items"].all?(Hash)
         end
 
@@ -404,7 +404,7 @@ module Lyn
 
       def read_lock(lock_file)
         return { "lockfileVersion" => 1, "components" => {} } unless File.file?(lock_file)
-        lock = JSON.parse(File.read(lock_file)) rescue nil
+        lock = JSON.parse(File.read(lock_file, encoding: "UTF-8")) rescue nil
         # Never overwrite a lock file that can't be read: it is the record of what was installed
         raise Error, "#{lock_file} is not a Lyn UI lock file" unless lock.is_a?(Hash) && lock["components"].is_a?(Hash)
         { "lockfileVersion" => 1, "components" => lock["components"] }
