@@ -178,6 +178,53 @@ class DriversEdgesTest < Minitest::Test
     assert_match(/not a database/, body["error"])
   end
 
+  # Several processes that start at once: SQLite doesn't wait for the lock that the switch to WAL needs
+  def test_the_switch_to_wal_waits_for_another_process
+    %i[sqlite sqlite_cli].each do |driver|
+      file = File.join(@dir, "#{driver}.sqlite")
+      other = Lyn::Db::SqliteFfi::Database.new(file, busy_timeout_ms: 1000)
+      other.run("CREATE TABLE t (n)")
+      other.run("BEGIN IMMEDIATE")
+      ends = Thread.new { sleep(0.3); other.run("COMMIT") }
+      db = Lyn::Db.connect(file, driver: driver, wal: true)
+      assert_equal [{ "n" => 0 }], db.query("SELECT COUNT(*) AS n FROM t"), driver
+      assert_equal [{ "journal_mode" => "wal" }], db.query("PRAGMA journal_mode"), driver
+      ends.join
+      other.close
+    end
+  end
+
+  # A backup put in the place of the database while the app runs: the app went on with the old file, which has no name any more
+  def test_a_database_file_that_is_replaced
+    backup = Lyn::Db.connect(File.join(@dir, "backup.sqlite"))
+    backup.execute("CREATE TABLE t (n)")
+    backup.execute("INSERT INTO t (n) VALUES ('from the backup')")
+    [true, false].each do |wal|
+      file = File.join(@dir, "app-#{wal}.sqlite")
+      db = Lyn::Db.connect(file, wal: wal)
+      Lyn::Queue.use_database
+      Lyn::Queue.dispatch("old")
+      Lyn::Permissions.create_role("Old")
+      db.execute("CREATE TABLE IF NOT EXISTS t (n)")
+      3.times { db.transaction { db.execute("INSERT INTO t (n) VALUES ('old')") } }
+      assert_equal wal, File.exist?("#{file}-wal")
+      FileUtils.cp(File.join(@dir, "backup.sqlite"), "#{file}.new")
+      File.rename("#{file}.new", file)
+      sleep(1.05)
+      _, said = capture_io { db.transaction { db.execute("INSERT INTO t (n) VALUES ('new')") } }
+      assert_match(/app-#{wal}\.sqlite was replaced: opened again/, said)
+      assert_equal ["from the backup", "new"], db.query("SELECT n FROM t").map { |row| row["n"] }
+      assert_equal [{ "integrity_check" => "ok" }], db.query("PRAGMA integrity_check")
+      # Lyn's own tables are made again
+      assert_empty Lyn::Queue.all_jobs
+      Lyn::Queue.dispatch("new")
+      Lyn::Permissions.create_role("New")
+      assert_equal [["new"], ["New"]], [Lyn::Queue.all_jobs.map { |job| job["name"] }, Lyn::Permissions.list_roles.map { |role| role["name"] }]
+      seen = ruby("puts Lyn::Db.connect('app-#{wal}.sqlite').query('SELECT COUNT(*) AS n FROM t').first['n']")
+      assert_equal "2", seen.lines.last.chomp, "another process sees what was written"
+    end
+  end
+
   def test_numbers_as_sqlite_keeps_them
     db = Lyn::Db.connect(File.join(@dir, "n.sqlite"))
     db.execute("CREATE TABLE t (n)")

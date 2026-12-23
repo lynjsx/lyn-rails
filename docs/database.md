@@ -85,6 +85,9 @@ What this does:
 - `wal: true` turns on SQLite's *write-ahead log* (WAL) mode once, before the first query. In WAL mode,
   pages can keep reading while another request writes. SQLite then keeps two extra files next to the
   database (`app.sqlite-wal` and `app.sqlite-shm`). If you back up by copying files, copy all three.
+- To put a backup in the place of a SQLite database, stop the app first, or rename the copy over the file
+  (`mv copy.sqlite app.sqlite`; don't copy into it, and don't bring a `-wal` file along). A running app sees within a second that
+  the file is another one, opens it, and says so in the log. Lyn's own tables are made again when they aren't in the copy.
 
 Prefer `Lyn::Db.register` so requests that never hit the database pay **zero** connection or SQLite
 PRAGMA overhead, and keep `wal: true` opt-in.

@@ -41,7 +41,11 @@ module Lyn
         if %i[sqlite sqlite_cli].include?(@driver) && @path != ":memory:" && !File.directory?(File.dirname(@path))
           FileUtils.mkdir_p(File.dirname(@path))
         end
-        @ffi = open_ffi if @driver == :sqlite
+        # (absolute: the app may change its folder)
+        @file = File.absolute_path(@path) unless @native || in_memory?
+        return unless @driver == :sqlite
+        @ffi = open_ffi
+        @file_id = @ffi.file_id
       end
 
       # :sqlite, :mysql (MariaDB too) or :postgres: whose SQL the query and schema builders write
@@ -70,6 +74,7 @@ module Lyn
       def insert(sql, params = [])
         if @ffi
           return connection_lock do
+            follow_file! # (before the count: a file opened again begins at 0)
             before = ffi_db.total_changes
             execute(sql, params)
             ffi_db.total_changes == before ? false : last_insert_id
@@ -480,20 +485,54 @@ module Lyn
 
       def checkout_ffi
         return @ffi if in_memory?
+        follow_file!
         @pool_lock ||= Mutex.new
         @pool_lock.synchronize { (@pool ||= []).pop } ||
           open_ffi.tap { |d| apply_wal(d) }
       end
 
+      # A database file that somebody replaced (a backup put in its place) is opened again. This connection would go on
+      # with the old one, which has no name any more: what it writes is lost when the app is restarted. Looked at once a
+      # second, and never within a transaction; true when it was looked at now.
+      def follow_file!
+        now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        return if @file.nil? || tx.db || now < @look_at.to_f
+        @look_at = now + 1
+        there = file_id(@file)
+        return true if there.nil? || there == @file_id
+        @ffi.lock.synchronize do
+          next if file_id(@file) == @file_id || @ffi.in_transaction? # (another thread was here first)
+          @pool_lock&.synchronize { @pool&.each(&:close)&.clear }
+          @ffi.close # (the next statement opens it)
+          # What the old file's writes have left. SQLite finds it by its name and would apply it to the new file. One that
+          # isn't the old file's belongs to a process that has opened the new one already
+          if @wal_id && file_id("#{@file}-wal") == @wal_id
+            %w[-wal -shm].each { |ending| File.delete("#{@file}#{ending}") rescue nil }
+          end
+          @file_id = file_id(@file)
+          @wal_applied = false
+          warn "[Lyn::Db] #{File.basename(@file)} was replaced: opened again"
+        end
+        true
+      end
+
+      def file_id(path)
+        stat = File.stat(path)
+        [stat.dev, stat.ino]
+      rescue SystemCallError
+        nil
+      end
+
       def open_ffi
         on_open = @foreign_keys ? ["PRAGMA foreign_keys = ON"] : []
-        SqliteFfi::Database.new(@path, busy_timeout_ms: BUSY_TIMEOUT_MS, on_open: on_open)
+        SqliteFfi::Database.new(@file || @path, busy_timeout_ms: BUSY_TIMEOUT_MS, on_open: on_open).tap { |db| db.file_id = file_id(@file) if @file }
       end
 
       # The connection Studio's SQL runner uses: one of its own, closed afterwards, so that nothing a statement leaves
       # behind (a PRAGMA, an open transaction) or takes long to do reaches the app's. An in-memory database has only
       # the one connection.
       def with_runner_connection(sql)
+        follow_file!
         ensure_wal!
         db = in_memory? ? @ffi : open_ffi
         db.lock.synchronize { yield db }
@@ -506,7 +545,7 @@ module Lyn
       def checkin_ffi(db)
         return if db.equal?(@ffi)
         @pool_lock.synchronize do
-          if @pool.length < 4
+          if @pool.length < 4 && db.file_id == @file_id # (not one of a file that was replaced meanwhile)
             @pool << db
           else
             db.close
@@ -516,14 +555,28 @@ module Lyn
 
       # shown: as for run_sqlite_cli, the SQL with ? for the values
       def run_ffi(sql, params = [], shown: sql)
+        looked = follow_file!
         ensure_wal!
-        ffi_db.run(sql, params)
+        ffi_db.run(sql, params).tap { @wal_id = file_id("#{@file}-wal") if looked }
       rescue Error => e
         raise Error, "SQLite error: #{e.message.lines.first.to_s.strip} (SQL: #{shown})"
       end
 
       def apply_wal(db)
-        db.run("PRAGMA journal_mode = WAL;") if @wal && @path != ":memory:"
+        switch_to_wal { |sql| db.run(sql) } if @wal && @path != ":memory:"
+      end
+
+      # SQLite doesn't wait for this lock as it does for the others (BUSY_TIMEOUT_MS): when several processes of an app
+      # start at once, all but one were told "database is locked"
+      def switch_to_wal
+        gives_up = Process.clock_gettime(Process::CLOCK_MONOTONIC) + (BUSY_TIMEOUT_MS / 1000.0)
+        begin
+          yield "PRAGMA journal_mode = WAL;"
+        rescue Error => e
+          raise unless e.message.include?("database is locked") && Process.clock_gettime(Process::CLOCK_MONOTONIC) < gives_up
+          sleep(0.02)
+          retry
+        end
       end
 
       def cli_transaction
@@ -675,7 +728,7 @@ module Lyn
         if @ffi
           apply_wal(@ffi)
         else
-          run_sqlite_cli("PRAGMA journal_mode = WAL;", json: false)
+          switch_to_wal { |sql| run_sqlite_cli(sql, json: false) }
         end
       end
 
@@ -716,6 +769,9 @@ module Lyn
         args << (@path.start_with?("-") ? "./#{@path}" : @path)
         begin
           stdout, stderr, status = Open3.capture3(*args, stdin_data: "#{sql}\n")
+          # (whatever the locale is: a server is often started without one)
+          stdout.force_encoding(Encoding::UTF_8)
+          stderr = stderr.force_encoding(Encoding::UTF_8).scrub
         rescue SystemCallError => e
           # Missing from PATH, or not executable: say which program, and what to do, not only "ENOENT"
           raise Error, "Could not start the sqlite3 command-line tool (#{e.message}): install sqlite3, or connect " \

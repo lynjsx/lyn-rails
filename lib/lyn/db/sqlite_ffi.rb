@@ -96,6 +96,8 @@ module Lyn
       # whole block, so another thread's statement can neither interleave with nor join an open transaction.
       class Database
         attr_reader :lock
+        # Which file it has open (Connection#file_id)
+        attr_accessor :file_id
 
         # on_open: statements each new connection starts with (its PRAGMAs)
         def initialize(path, busy_timeout_ms:, on_open: [])
