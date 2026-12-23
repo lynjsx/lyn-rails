@@ -154,13 +154,26 @@ if ENV["TEST_POSTGRES_URL"]
     end
 
     # Studio's SQL runner: a read that never ends must not hold the connection
-    def test_a_read_is_stopped_after_its_time
+    def test_the_sql_runner_stops_after_its_time
       since = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       error = assert_raises(StandardError) { @events.read_only_query("SELECT pg_sleep(20)", seconds: 0.3) }
       assert_match(/statement timeout/, error.message)
       assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - since, :<, 10
       assert_equal [[{ "n" => 1 }], 1], @events.read_only_query("SELECT 1 AS n")
       assert_equal "0", @events.query_one("SHOW statement_timeout")["statement_timeout"], "only for that read"
+      # "Allow write queries": the app's own connection is as it was afterwards
+      @events.execute("SET statement_timeout = '9s'")
+      @events.execute("CREATE TABLE written (n INTEGER)")
+      assert_equal 2, @events.write_statement("INSERT INTO written VALUES (1), (2)")
+      assert_match(/statement timeout/, assert_raises(StandardError) { @events.write_statement("INSERT INTO written SELECT 1 FROM pg_sleep(5)", seconds: 0.2) }.message)
+      assert_match(/didn't end it/, assert_raises(Lyn::Db::Error) { @events.write_statement("BEGIN; DELETE FROM written") }.message)
+      assert_raises(StandardError) { @events.write_statement("BEGIN; DELETE FROM written; SELECT nothing") }
+      assert_equal [2, "9s"], [@events.query_one("SELECT COUNT(*) AS n FROM written")["n"], @events.query_one("SHOW statement_timeout")["statement_timeout"]]
+      @events.write_statement("BEGIN; DELETE FROM written; COMMIT")
+      @events.native.transaction do
+        assert_equal 1, @events.write_statement("INSERT INTO written VALUES (3)")
+      end
+      assert_equal 1, @events.query_one("SELECT COUNT(*) AS n FROM written")["n"]
     end
 
     def test_administrators_behind_other_accounts

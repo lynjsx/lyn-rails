@@ -208,10 +208,48 @@ module Lyn
           raw = run_sqlite_cli("#{sql.sub(/;\s*\z/, '')};\nSELECT changes() AS n;", json: true)
           return raw[/\[\{"n":(\d+)\}\]\s*\z/, 1]&.to_i
         end
+        return postgres_write(sql, seconds) if dialect == :postgres
+        native_write(sql)
+      end
+
+      def native_write(sql)
         return @native.exec_update(sql) if @native.respond_to?(:exec_update)
         execute(sql)
         nil
       end
+      private :native_write
+
+      # On the app's own connection, so its time limit is put back, and no transaction stays open that the app's next
+      # writes would be part of
+      def postgres_write(sql, seconds)
+        within = postgres_transaction?
+        limit = query_one("SHOW statement_timeout").fetch("statement_timeout")
+        execute("SET statement_timeout = #{(seconds * 1000).to_i}")
+        begin
+          affected = native_write(sql)
+          raise Error, "it began a transaction and didn't end it, so nothing was changed. Send COMMIT along" if !within && postgres_transaction?
+          affected
+        ensure
+          execute("ROLLBACK") if !within && postgres_transaction?
+          execute("SET statement_timeout = #{quote_val(limit)}") unless within && postgres_transaction_failed?
+        end
+      end
+      private :postgres_write
+
+      # (within a transaction now() is when that began)
+      def postgres_transaction?
+        query_one("SELECT now() <> statement_timestamp() AS open")["open"].to_s.start_with?("t")
+      rescue StandardError
+        true # (one that failed refuses to answer)
+      end
+      private :postgres_transaction?
+
+      def postgres_transaction_failed?
+        query("SELECT 1") && false
+      rescue StandardError
+        true
+      end
+      private :postgres_transaction_failed?
 
       # How many #transaction blocks are open on this connection: 0 outside one, 2 inside a nested one.
       def transaction_level
