@@ -483,7 +483,7 @@ Every error Lyn produces for an endpoint is JSON with `"ok": false` and an `"err
 | `403` | The user lacks the ability named in `auth "..."` | `{"ok":false,"error":"Forbidden (orders:write required)","data":null}` |
 | `403` | A browser sent `POST`/`PATCH`/`PUT`/`DELETE` from another site | `{"ok":false,"error":"Cross-site request refused"}` |
 | `400` | `req.json` or `req.params` read a JSON body that isn't valid JSON, is nested deeper than 64 levels, or has a number no Float holds (`1e400`) or with more than 400 digits | `{"ok":false,"error":"Invalid JSON body: nested deeper than 64 levels","data":null}` |
-| `413` | The body is larger than `config.max_body_bytes` (10 MiB by default), or a JSON body (and every server function call) larger than `config.max_json_bytes` (1 MiB by default) | `{"ok":false,"error":"Request body too large"}` |
+| `413` | The body is larger than `config.max_body_bytes` (10 MiB by default), or a JSON body (and every server function call) larger than `config.max_json_bytes` (1 MiB by default), or a form with more than 20,000 fields | `{"ok":false,"error":"Request body too large"}` |
 | `422` | `validate` failed | `{"ok":false,"error":"Validation failed","data":{"errors":{...}}}` |
 | `429` | `rate_limit` was exceeded | `{"ok":false,"error":"Rate limit exceeded for login()","data":{"retry_after":60}}` |
 | `500` | Your code raised any other exception, also one that isn't a `StandardError` (a `SystemStackError` from a recursion that never ends), or returned data nested deeper than 100 levels | see below |

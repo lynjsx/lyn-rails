@@ -340,4 +340,17 @@ class StudioAppEdgesTest < Minitest::Test
   rescue SystemCallError
     false
   end
+
+  # Ten million fields fit into the 10 MB of a request, and nobody else was answered while they were read
+  def test_a_form_of_very_many_fields
+    app = make_app({ "ui/api/save.lynr" => "route \"/save\", method: \"POST\"\ndef save(a)\n  { a: a }\nend\n" })
+    ask = lambda do |body|
+      app.handle(request("POST", "/save", headers: { "Content-Type" => "application/x-www-form-urlencoded" }, body: body)).then { |res| [res.status, parse(res)] }
+    end
+    assert_equal [200, { "a" => "last" }], ask.call("#{"b=&" * 19_000}a=last")
+    since = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+    ["&" * 10_000_000, "a=1&" * 2_500_000].each { |body| assert_equal [413, "Too many form fields (max 20000)"], ask.call(body).then { |status, data| [status, data["error"]] } }
+    assert_operator Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - since, :<, 2
+    assert_equal "(a form of 10000000 bytes)", studio(app, "profiler")[1]["entries"].find { |entry| entry["status"] == 413 }.dig("params", "body")
+  end
 end

@@ -216,6 +216,15 @@ module Lyn
       # JSON nested deeper than this is refused (a 400): deep nesting costs stack and time, and no form or RPC call
       # needs it
       MAX_JSON_DEPTH = 64
+      # A form with more fields than this is refused (413): ten million of them, in the 10 MB a request may have, took six
+      # seconds in which nobody else was answered
+      MAX_FORM_FIELDS = 20_000
+
+      # Whether a body in the form a=1&b=2 has more fields than anybody sends
+      def too_many_fields?
+        @raw_body.b.count("&") >= MAX_FORM_FIELDS
+      end
+
       # A multipart body with more parts than this is refused (413): each part costs a hash entry and a string
       MAX_MULTIPART_PARTS = 256
 
@@ -247,6 +256,7 @@ module Lyn
             parse_multipart!
             base.merge!(@multipart_fields)
           elsif content_type.downcase.include?("application/x-www-form-urlencoded")
+            raise Lyn::RpcError.new("Too many form fields (max #{MAX_FORM_FIELDS})", 413) if too_many_fields?
             begin
               URI.decode_www_form(@raw_body).each { |k, v| base[k] = v } unless @raw_body.empty?
             rescue ArgumentError

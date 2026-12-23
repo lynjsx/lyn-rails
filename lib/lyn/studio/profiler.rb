@@ -129,6 +129,7 @@ module Lyn
         end
       end
       if type.include?("application/x-www-form-urlencoded")
+        return "(a form of #{raw.bytesize} bytes)" if req.too_many_fields?
         form = URI.decode_www_form(raw).to_h
         collect_secrets(form, nil, secrets)
         return sanitize(form)
