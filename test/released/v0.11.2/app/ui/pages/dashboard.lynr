@@ -1,0 +1,10 @@
+auth
+def Dashboard
+  Page.title("Dashboard")
+  return (
+    <section class="card">
+      <h1>Hello {Lyn::Auth.current_user["email"]}</h1>
+      <form method="post" action="/logout"><button type="submit">Sign out</button></form>
+    </section>
+  )
+end

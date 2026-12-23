@@ -1,0 +1,21 @@
+rate_limit max: 5, per: 60
+route "/signup", method: "POST"
+def signup(email, password)
+  clean = validate({ "email" => email, "password" => password }, { "email" => "required|email|max:254", "password" => "required|min:8|max:200" })
+  Db.table("users").insert("email" => clean["email"].downcase, "password_hash" => Lyn::Auth.hash_password(clean["password"]))
+  Lyn::Auth.attempt(email: clean["email"].downcase, password: clean["password"])
+  Lyn::Http::Response.redirect("/dashboard")
+end
+
+rate_limit max: 5, per: 60
+route "/login", method: "POST"
+def login(email, password)
+  return Lyn::Http::Response.redirect("/auth/login?error=1") unless Lyn::Auth.attempt(email: email.to_s.downcase, password: password.to_s)
+  Lyn::Http::Response.redirect("/dashboard")
+end
+
+route "/logout", method: "POST"
+def logout
+  Lyn::Auth.logout
+  Lyn::Http::Response.redirect("/")
+end

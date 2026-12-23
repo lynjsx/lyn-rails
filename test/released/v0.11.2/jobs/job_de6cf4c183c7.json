@@ -1,0 +1,1 @@
+{"id":"job_de6cf4c183c7","name":"invoice","payload":{"order":3},"status":"failed","percent":0,"message":"Failed: No paper","attempts":1,"max_attempts":1,"priority":0,"unique_key":null,"owner":null,"available_at":1798050950.460095,"lease_until":null,"created_at":1798050950.460095,"error":"No paper","result":null}
