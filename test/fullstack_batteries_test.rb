@@ -173,6 +173,21 @@ class FullstackBatteriesTest < Minitest::Test
     assert_match(/X-Amz-Signature=[0-9a-f]{64}/, url)
   end
 
+  # The presigned GET of AWS's own documentation (Authenticating Requests: Using Query Parameters), and names that need care
+  def test_signed_s3_addresses_are_those_of_the_aws_documentation
+    keys = { bucket: "examplebucket", access_key: "AKIAIOSFODNN7EXAMPLE", secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", region: "us-east-1" }
+    s3 = Lyn::Storage::S3Disk.new(**keys, endpoint: "https://examplebucket.s3.amazonaws.com")
+    url = s3.signed_url("test.txt", expires: 86_400, now: Time.utc(2013, 5, 24))
+    assert url.end_with?("&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"), url
+
+    minio = Lyn::Storage::S3Disk.new(**keys, endpoint: "http://127.0.0.1:9000/examplebucket")
+    { "photo (1)*.jpg" => "photo%20%281%29%2A.jpg", "my files/a+b~.txt" => "my%20files/a%2Bb~.txt", "\u00e9?#.png" => "%C3%A9%3F%23.png" }.each do |name, path|
+      assert minio.signed_url(name).start_with?("http://127.0.0.1:9000/examplebucket/#{path}?X-Amz-Algorithm="), name
+    end
+    refute_equal minio.signed_url("a", now: Time.utc(2013, 5, 24))[/\w+\z/],
+                 Lyn::Storage::S3Disk.new(**keys, endpoint: "http://127.0.0.1/examplebucket").signed_url("a", now: Time.utc(2013, 5, 24))[/\w+\z/], "the port is signed"
+  end
+
   def test_mail_and_component_email
     arr = Lyn::Mail::ArrayDriver.new
     Lyn::Mail.use(arr)
