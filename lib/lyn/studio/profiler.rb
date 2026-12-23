@@ -16,6 +16,7 @@ module Lyn
   class RequestProfiler
     MAX_ENTRIES = 100
     MAX_BODY_CHARS = 4096
+    MAX_SQL_CHARS = 100_000
     MASK = "••••••••"
     REDACT_HEADERS = %w[cookie set-cookie authorization x-csrf-token x-api-key proxy-authorization].freeze
     # (compared with a name's letters and digits only: apiKey, api_key and api-key are one)
@@ -23,6 +24,13 @@ module Lyn
                      cardnumber cvv].freeze
     # A password hash, or a signed token, says what it is wherever it is
     HASH_OR_TOKEN = /\$(?:2[abxy]|argon2(?:id?|d))\$[^\s"'<>&]+|\bpbkdf2[_:$-][^\s"'<>&]+|\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?/
+
+    # Whether a value under this name is hidden
+    def self.sensitive?(key)
+      name = key.to_s
+      letters = name.downcase.gsub(/[^a-z0-9]+/, "")
+      REDACT_KEYS.any? { |pat| letters.include?(pat) } || name.match?(/(?:\A|[^a-z])ssn(?:\z|[^a-z])/i)
+    end
 
     def initialize
       @entries = []
@@ -222,17 +230,31 @@ module Lyn
     end
 
     def redact_query(query, secrets)
-      query = query.merge("sql" => forget(secrets, query["sql"].to_s))
+      sql = utf8(query["sql"].to_s)
+      query = query.merge("sql" => cut_statement(forget(secrets, sql)))
       bindings = query["bindings"]
-      return query unless bindings.is_a?(Array) && !bindings.empty?
-      columns = Studio::SqlPlaceholders.columns(utf8(query["sql"].to_s), bindings.length)
-      redacted = bindings.each_with_index.map do |value, i|
-        hit = columns[i].any? { |column| sensitive?(column) } ||
-              (value.is_a?(String) && columns[i].include?(Studio::SqlPlaceholders::UNKNOWN)) ||
-              ((value.is_a?(String) || value.is_a?(Numeric)) && secrets[utf8(value.to_s)])
-        hit ? MASK : forget(secrets, value)
+      return query if !(bindings.is_a?(Array) || bindings.is_a?(Hash)) || bindings.empty?
+      known = {} # (thousands of values can have the same column, with a name of any length)
+      hidden = lambda do |value, columns|
+        columns.any? { |column| known.fetch(column) { known[column] = sensitive?(column) } } ||
+          # The column isn't known: keep nothing that could be a secret
+          (value.is_a?(String) && columns.include?(Studio::SqlPlaceholders::UNKNOWN)) ||
+          ((value.is_a?(String) || value.is_a?(Numeric)) && secrets[utf8(value.to_s)])
       end
+      shown = ->(value, columns) { hidden.call(value, columns) ? MASK : forget(secrets, value) }
+      redacted = if bindings.is_a?(Array)
+                   bindings.zip(Studio::SqlPlaceholders.columns(sql, bindings.length)).map { |value, columns| shown.call(value, columns) }
+                 else
+                   by_name = Studio::SqlPlaceholders.all(sql).group_by(&:first).transform_values { |all| all.flat_map(&:last).uniq }
+                   bindings.to_h { |key, value| [key, shown.call(value, [key.to_s, *(by_name[key.to_s.delete_prefix(":")] || [Studio::SqlPlaceholders::UNKNOWN])])] }
+                 end
       query.merge("bindings" => redacted)
+    end
+
+    # (a secret in it was taken out before)
+    def cut_statement(sql)
+      return sql if sql.length <= MAX_SQL_CHARS
+      "#{sql[0, MAX_SQL_CHARS]}… (cut at 100,000 characters)"
     end
 
     def collect_secrets(value, key, secrets, depth = 0)
@@ -287,10 +309,6 @@ module Lyn
       (value.include?("?") || value.include?("%")) && value.length <= 4096 && !value.match?(/\s/) && Studio::Mask.holds_secret?(value) { |name| sensitive?(name) }
     end
 
-    def sensitive?(key)
-      name = key.to_s
-      letters = name.downcase.gsub(/[^a-z0-9]+/, "")
-      REDACT_KEYS.any? { |pat| letters.include?(pat) } || name.match?(/(?:\A|[^a-z])ssn(?:\z|[^a-z])/i)
-    end
+    def sensitive?(key) = self.class.sensitive?(key)
   end
 end

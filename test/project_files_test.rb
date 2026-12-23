@@ -135,7 +135,7 @@ class ProjectFilesTest < Minitest::Test
       code, out, err = cli("new", app, "--preset=#{preset}")
       assert_equal [0, ""], [code, err], out
       before = files(app)
-      assert_equal %w[name sources pages components public cache navigation bootstrap database migrations port], JSON.parse(before["lyn.json"]).keys
+      assert_equal %w[name sources pages components extension public cache navigation bootstrap database migrations port], JSON.parse(before["lyn.json"]).keys
       assert_equal ["My Shop #{preset.capitalize}", ["ui"]], JSON.parse(before["lyn.json"]).values_at("name", "sources")
       assert_equal 0o600, File.stat(File.join(app, ".env")).mode & 0o777
       sleep 1.1 if preset == "saas" # (a migration's file name has the second in it)
