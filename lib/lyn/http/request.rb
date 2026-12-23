@@ -413,7 +413,7 @@ module Lyn
           data = data.sub(/\r?\n\z/, "")
 
           # (names are UTF-8, as browsers send them)
-          disp = head[/Content-Disposition:\s*([^\r\n]+)/i, 1].to_s.force_encoding(Encoding::UTF_8).scrub
+          disp = head[/Content-Disposition:\s*([^\r\n]+)/i, 1].to_s.dup.force_encoding(Encoding::UTF_8).scrub
           name = disp[/(?:\A|[;\s])name="([^"]+)"/i, 1] # (filename="..." may come first)
           next unless name
           filename = disp[/(?:\A|[;\s])filename="([^"]*)"/i, 1]

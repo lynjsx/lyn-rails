@@ -645,7 +645,7 @@ class SecurityHardeningTest < Minitest::Test
   def test_a_form_with_names_that_are_not_ascii
     part = ->(disposition, data) { "--xy\r\nContent-Disposition: form-data; #{disposition}\r\n\r\n".b + data.b + "\r\n".b }
     body = part.('name="titré"', "hé") + part.('name="photo"; filename="写真.png"', "\x89PNG\r\n\x1A\n") +
-           part.('filename="résumé.pdf"; name="cv"', "%PDF-1") + part.('name="latin"', "caf\xE9") + "--xy--\r\n"
+           part.('filename="résumé.pdf"; name="cv"', "%PDF-1") + part.('name="latin"', "caf\xE9") + "--xy\r\nContent-Type: text/plain\r\n\r\nno name\r\n--xy--\r\n"
     form = Lyn::Http::Request.build(method: "POST", path: "/", headers: { "content-type" => "multipart/form-data; boundary=xy" }, body: body)
     assert_equal({ "titré" => "hé", "latin" => "caf\u{FFFD}" }, form.params)
     assert_equal({ "photo" => "写真.png", "cv" => "résumé.pdf" }, form.files.transform_values(&:filename))

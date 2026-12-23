@@ -124,7 +124,7 @@ module ParityApp
   def free_port = TCPServer.open("127.0.0.1", 0) { |s| s.addr[1] }
 
   # `lynr serve` on dir, in a process of its own; the block gets a caller, call.(path, headers, body = nil) => the
-  # Net::HTTP response, what the server has printed, and its port
+  # Net::HTTP response, what the server has printed, its port and its process id
   def serve(dir, *options, env: {})
     port = free_port
     log = File.join(@dir, "server-#{port}.log")
@@ -142,7 +142,7 @@ module ParityApp
         req.body = body
         http.request(req)
       end
-    end, -> { File.read(log) }, port)
+    end, -> { File.read(log) }, port, pid)
   ensure
     if pid
       Process.kill("TERM", pid) rescue nil

@@ -56,6 +56,26 @@ class EdgeCasesTest < Minitest::Test
     assert_equal 200, admin(app, "GET", "/api/schema", cookie: cookie).status
   end
 
+  # Pages that end the program or throw are errors like others; and a stop doesn't wait for an endless statement of Studio
+  def test_the_server_survives_pages_that_exit_and_stops_when_told
+    write("ui/pages/exits.lynr", "def Exits\n  exit 3\n  <p>x</p>\nend\n")
+    write("ui/pages/throws.lynr", "def Throws\n  throw :x\n  <p>x</p>\nend\n")
+    write("ui/pages/index.lynr", "def Index\n  <p>here</p>\nend\n")
+    write("lyn.json", JSON.generate("pages" => "ui/pages", "database" => "a.sqlite"))
+    serve(".") do |call, _log, _port, pid|
+      assert_equal %w[500 500 200], %w[/exits /throws /].map { |path| call.(path).code }
+      endless = "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT max(x) AS n FROM c"
+      ["CREATE TABLE z AS #{endless}", endless].each { |sql| Thread.new { call.("/_lyn/studio/api/db/query", STUDIO, JSON.generate(sql: sql, allowWrite: true)) rescue nil } }
+      sleep 0.7
+      assert_equal "200", call.("/").code, "others are served meanwhile"
+      Process.kill(:TERM, pid)
+      Timeout.timeout(15) { Process.wait(pid) }
+    rescue Timeout::Error
+      Process.kill(:KILL, pid)
+      raise
+    end
+  end
+
   # A service, a container or cron often has no locale: Ruby takes files, folders and settings for US-ASCII then
   def test_without_a_locale
     env = { "LC_ALL" => "C", "LANG" => "C", "APP_NAME" => "Café" }

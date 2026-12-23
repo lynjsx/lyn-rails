@@ -43,6 +43,22 @@ module Lyn
           @api = load_api
         end
 
+        # The statements with a time limit that run now: { database => what stops its statement }
+        LIMITED = {}.compare_by_identity
+        LIMITED_LOCK = Mutex.new
+        private_constant :LIMITED, :LIMITED_LOCK
+
+        def stop_at_exit(database, &stop)
+          LIMITED_LOCK.synchronize do
+            @stops_at_exit ||= at_exit { LIMITED_LOCK.synchronize { LIMITED.each_value(&:call) } } && true
+            LIMITED[database] = stop
+          end
+        end
+
+        def ended(database)
+          LIMITED_LOCK.synchronize { LIMITED.delete(database) }
+        end
+
         private
 
         def load_api
@@ -147,10 +163,12 @@ module Lyn
           end
         end
 
-        # Stops the statements the block runs after `seconds`
+        # Stops the statements the block runs after `seconds`, or when the program is told to end: Ruby waits for the
+        # threads that are in a call to SQLite
         def within(seconds)
           late = false
           handle = @db
+          SqliteFfi.stop_at_exit(self) { @api[:interrupt].call(handle) }
           timer = Thread.new do
             sleep(seconds)
             late = true
@@ -162,6 +180,7 @@ module Lyn
           raise Error, "it took longer than #{seconds} seconds and was stopped"
         ensure
           timer&.kill&.join
+          SqliteFfi.ended(self)
         end
 
         def last_insert_rowid
