@@ -695,8 +695,12 @@ module Lyn
         warn "Usage: lynr queue:retry <job_id> [target] | --all"
         return 1
       end
-      ids.each { |i| puts Queue.retry(i) ? "Queued again: #{i}" : "Not a failed job: #{i}" }
-      0
+      ids.count do |i|
+        puts Queue.retry(i) ? "Queued again: #{i}" : "Not a failed job: #{i}"
+      rescue StandardError => e # (the others are still put back)
+        warn "Couldn't put back #{i}: #{e.message.lines.first.to_s.strip}"
+        true
+      end.zero? ? 0 : 1
     end
 
     def cmd_schedule_work

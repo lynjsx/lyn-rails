@@ -79,6 +79,19 @@ if ENV["TEST_POSTGRES_URL"]
       assert_equal 3, heard(before).length
     end
 
+    # Two workers and two dispatchers, each with a connection of its own
+    def test_the_queue_with_two_workers
+      Lyn::Db.connect(native: @events.native, name: :one)
+      Lyn::Db.connect(native: open_db(:events).native, name: :two)
+      queues = %i[one two].map { |name| Lyn::Queue::DatabaseManager.new(connection: name) }
+      ran = Thread::Queue.new
+      queues.each { |queue| queue.define("pay") { |payload| ran << payload["n"] } }
+      queues[0].dispatch("pay", { "n" => -1 })
+      queues.map { |queue| Thread.new { 30.times { |n| queue.dispatch("pay", { "n" => n }, unique_key: "order-#{n}") } } }.each(&:join)
+      queues.map { |queue| Thread.new { queue.work(stop: -> { queue.stats["queued"].zero? }, pause: 0) } }.each(&:join)
+      assert_equal (-1...30).to_a, Array.new(ran.size) { ran.pop }.sort
+    end
+
     # Lyn's own tables are looked for first: CREATE INDEX IF NOT EXISTS would wait for the open transaction
     def test_nobody_waits_for_an_open_transaction
       start_live

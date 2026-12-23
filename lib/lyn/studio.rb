@@ -694,6 +694,11 @@ module Lyn
       text && Mask.secrets(text.to_s)
     end
 
+    # (of a job whose record can't be read: the text that is stored)
+    def payload_of(job)
+      job.key?("unreadable") ? job["unreadable"] : job["payload"]
+    end
+
     def queue_payload
       manager = Lyn::Queue.manager
       unless manager.initialized?
@@ -708,7 +713,7 @@ module Lyn
         "connected" => true, "initialized" => true,
         "stats" => queue_stats(jobs),
         "jobs" => active.map do |j|
-          { "id" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"], "payload" => j["payload"],
+          { "id" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"], "payload" => payload_of(j),
             "attempts" => j["attempts"], "maxAttempts" => j["max_attempts"],
             "priority" => j["priority"], "availableAt" => unix(j["available_at"]),
             "reservedAt" => j["status"] == "running" ? unix(j["reserved_at"] || j["created_at"]) : nil,
@@ -718,7 +723,7 @@ module Lyn
         "failed" => failed.map do |j|
           # (jobs don't keep the backtrace: it is in the log)
           { "id" => Lyn::Queue.numeric_id(j["id"]), "queue" => "default", "name" => j["name"],
-            "payload" => JSON.generate(j["payload"]), "attempts" => j["attempts"], "exception_class" => j["error_class"].to_s,
+            "payload" => j.key?("unreadable") ? payload_of(j) : JSON.generate(j["payload"]), "attempts" => j["attempts"], "exception_class" => j["error_class"].to_s,
             "error_message" => masked(j["error"]).to_s, "trace" => nil, "failed_at" => unix(j["updated_at"]) }
         end,
         "progress" => jobs.reject { |j| j["status"] == "queued" && j["percent"].to_i.zero? }.last(25).reverse.map do |j|

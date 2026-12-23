@@ -105,7 +105,7 @@ class WorkerTest < Minitest::Test
     db.define_singleton_method(:query_one) { |*args| (asked += 1) <= 3 ? raise(Lyn::Db::Error, "unable to open database file") : real.call(*args) }
     err = quietly { Lyn::Queue.work(stop: -> { asked > 5 }, pause: 0.01) }
     assert_equal [1], ran
-    assert_equal ["[Lyn::Queue] The jobs can't be read: unable to open database file", "[Lyn::Queue] The jobs can be read again"], err.lines(chomp: true)
+    assert_equal ["[Lyn::Queue] No job can be taken: unable to open database file", "[Lyn::Queue] Jobs can be taken again"], err.lines(chomp: true)
   end
 
   def test_live_events_that_cant_be_sent_dont_fail_the_job

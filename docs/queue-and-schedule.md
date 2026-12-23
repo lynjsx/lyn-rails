@@ -160,6 +160,22 @@ A job whose worker died stays `running` until its lease (default 300 s, renewed 
 `job.extend_lease`) runs out; then another worker takes it. What a job returns is stored as JSON: a value that
 can't be is dropped, and `job.progress(...)` returns plain progress data.
 
+Each taking of a job is a run of its own. A worker that was slower than its lease changes nothing any more once another
+one has the job: its progress and its end are ignored, and the log says so. Give a job that can take long a longer
+`lease_seconds`, or call `job.extend_lease` now and then.
+
+When the database or the folder can't be reached or written:
+
+- A job that can't be marked as taken isn't run. The worker says so once, and goes on trying.
+- A job that has run isn't run again because its end couldn't be written: the worker keeps the end for as long as it
+  lives, and writes it before it takes the next job. If it is stopped before that, the job runs again when its lease is
+  over.
+- A progress report that can't be stored goes to the log, and the job goes on.
+- A job whose stored record can't be read fails without being run. Lyn Studio shows the stored text with the failed job.
+
+`unique_key` also holds for two requests at the same moment. (Not on MySQL, and not with the `sqlite3` command-line
+driver: there two jobs can come out of it.)
+
 ### The life of a job
 
 ```text
