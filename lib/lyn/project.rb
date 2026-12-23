@@ -418,7 +418,9 @@ module Lyn
       begin
         Object.class_eval(cf.ruby_code, cf.file, 1)
       rescue SyntaxError => e
-        raise CompileError.new(e.message, file: cf.file, line: 1, col: 1)
+        # (what only Ruby's compiler finds, such as a pattern that isn't one; it names lines of the compiled code)
+        line, message = SourceMap.syntax_errors(e.message).first
+        raise CompileError.new(message || e.message, file: cf.file, line: (line && cf.line_map && cf.line_map[line - 1]) || 1, col: 1)
       end
       SourceMap.register(cf.module_name, cf.file, cf.line_map) if cf.line_map
       Lyn::Compiled.const_get(short)

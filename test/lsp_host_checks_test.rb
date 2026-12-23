@@ -291,11 +291,11 @@ class LspHostChecksTest < Minitest::Test
   def test_compile_errors_read_from_rubys_message
     # (Ruby 3.4+'s words, with Prism's lines under the first one)
     prism = "/a.lynr:3: syntax error found\n  2 | def f\n> 3 |   redo\n    |   ^~~~ Invalid redo\n  4 | end\n"
-    assert_equal [[3, "Invalid redo"]], Lyn::Lsp::RubyCheck.compile_errors(prism)
+    assert_equal [[3, "Invalid redo"]], Lyn::SourceMap.syntax_errors(prism)
     older = "/a.lynr: compile error (SyntaxError)\n/a.lynr:3: Invalid redo\n"
-    assert_equal [[3, "Invalid redo"]], Lyn::Lsp::RubyCheck.compile_errors(older)
-    assert_equal [[2, "syntax error found"]], Lyn::Lsp::RubyCheck.compile_errors("/a.lynr:2: syntax error found\n")
-    assert_equal [], Lyn::Lsp::RubyCheck.compile_errors("no line here")
+    assert_equal [[3, "Invalid redo"]], Lyn::SourceMap.syntax_errors(older)
+    assert_equal [[2, "syntax error found"]], Lyn::SourceMap.syntax_errors("/a.lynr:2: syntax error found\n")
+    assert_equal [], Lyn::SourceMap.syntax_errors("no line here")
     # (an error Prism can't place, as on Ruby 3.3: the line from Ruby's message)
     compiled = Compiled.new("def f\n  redo\nend\n", [1, 2, 3], "/a.lynr")
     Prism.singleton_class.alias_method(:__lyn_parse, :parse)

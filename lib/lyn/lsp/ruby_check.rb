@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "prism"
+require_relative "../source_map"
 
 module Lyn
   module Lsp
@@ -50,7 +51,7 @@ module Lyn
             at(err.location.start_line, err.location.start_column, err.location.slice, err.message, 1, map, gen_lines, src_lines)
           end
           if parsed.errors.empty?
-            found = compile_errors(e.message).map { |line, message| at(line, nil, nil, message, 1, map, gen_lines, src_lines) }
+            found = SourceMap.syntax_errors(e.message).map { |line, message| at(line, nil, nil, message, 1, map, gen_lines, src_lines) }
           end
           return dedupe(found.compact)
         end
@@ -83,27 +84,6 @@ module Lyn
           m = WARNING_RE.match(msg.chomp)
           warnings << [m[1].to_i, m[2]] if m
         end
-      end
-
-      # [[line, message]] of a SyntaxError's message: Prism's (`> 12 | code` then `   | ^~~ message`), or the older
-      # parser's (`file:12: message`)
-      def compile_errors(message)
-        found = []
-        current = nil
-        message.each_line do |l|
-          if (m = l.match(/\A>\s*(\d+)\s*\|/))
-            current = m[1].to_i
-          elsif current && (m = l.match(/\A\s*\|\s*\^~*\s+(.+?)\s*\z/))
-            found << [current, m[1].strip]
-          end
-        end
-        return found unless found.empty?
-        message.each_line do |l|
-          m = l.match(/\A.*?:(\d+): (?!warning:)(.+?)\s*\z/)
-          found << [m[1].to_i, m[2].strip] if m && !m[2].strip.empty?
-        end
-        found = found.reject { |_, msg| msg.match?(/\Asyntax errors? found\z|compile error/) } if found.length > 1
-        found.first(1)
       end
 
       # Warnings that are about the code Lyn wrote, not the user's: a variable that only markup or the browser's code

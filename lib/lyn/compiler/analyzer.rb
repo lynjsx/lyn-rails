@@ -20,7 +20,7 @@ module Lyn
     class Analyzer
       include JsxAst
 
-      ParamDef = Struct.new(:name, :kind, :default_code, keyword_init: true)
+      ParamDef = Struct.new(:name, :kind, :default_code, :line, keyword_init: true)
       # kind: :req, :opt, :keyreq, :keyopt, :rest, :keyrest
 
       StateVar = Struct.new(:name, :init_node, :init_code, :line, keyword_init: true)
@@ -591,7 +591,7 @@ module Lyn
           out << ParamDef.new(name: p.name.to_s, kind: :req) if p.respond_to?(:name)
         end
         params_node.optionals.each do |p|
-          out << ParamDef.new(name: p.name.to_s, kind: :opt, default_code: slice_node(p.value))
+          out << ParamDef.new(name: p.name.to_s, kind: :opt, default_code: slice_node(p.value), line: p.location.start_line)
         end
         if params_node.rest.is_a?(Prism::RestParameterNode) && params_node.rest.name
           out << ParamDef.new(name: params_node.rest.name.to_s, kind: :rest)
@@ -601,7 +601,7 @@ module Lyn
           when Prism::RequiredKeywordParameterNode
             out << ParamDef.new(name: p.name.to_s, kind: :keyreq)
           when Prism::OptionalKeywordParameterNode
-            out << ParamDef.new(name: p.name.to_s, kind: :keyopt, default_code: slice_node(p.value))
+            out << ParamDef.new(name: p.name.to_s, kind: :keyopt, default_code: slice_node(p.value), line: p.location.start_line)
           end
         end
         if params_node.keyword_rest.is_a?(Prism::KeywordRestParameterNode) && params_node.keyword_rest.name

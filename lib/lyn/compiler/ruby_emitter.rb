@@ -137,7 +137,7 @@ module Lyn
         source, body_line = function_body(node)
         body_code = source ? replace_jsx_in_ruby(source, nil) : "nil"
         [
-          "  #{line_mark(node.location.start_line, fixed: true)}",
+          "  #{line_mark(node.location.start_line)}",
           "  def self.#{fn.name}(#{sig})",
           "    #{line_mark(body_line)}",
           indent(body_code, 4).chomp,
@@ -239,7 +239,7 @@ module Lyn
 
         body_str = compiled_lines.join("\n")
         [
-          "  #{line_mark(comp.prism_node.location.start_line, fixed: true)}",
+          "  #{line_mark(comp.prism_node.location.start_line)}",
           "  def self.#{comp.name}(#{full_sig})",
           indent(body_str, 4).chomp,
           "  #{line_mark(comp.prism_node.location.end_line, fixed: true)}",
@@ -870,10 +870,10 @@ module Lyn
         params.map do |p|
           case p.kind
           when :req then p.name
-          when :opt then "#{p.name} = #{p.default_code}"
+          when :opt then "#{pad(p.line)}#{p.name} = #{p.default_code}"
           when :rest then "*#{p.name}"
           when :keyreq then "#{p.name}:"
-          when :keyopt then "#{p.name}: #{p.default_code}"
+          when :keyopt then "#{pad(p.line)}#{p.name}: #{p.default_code}"
           when :keyrest then "**#{p.name}"
           end
         end.join(", ")
