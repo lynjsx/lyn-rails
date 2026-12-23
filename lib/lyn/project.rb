@@ -708,7 +708,9 @@ module Lyn
                    ""
                  end
       hmr_meta = (@config.hot_reload && !Lyn::Config.production?) ? '<meta name="lyn-hmr" content="/_lyn/hmr">' : ""
-      perms_meta = if defined?(Lyn::Permissions) && Lyn::Permissions.active?
+      # Only for a page whose browser code asks (is_allowed(), permission="" in what changes): making the list takes the
+      # database, which other pages don't open
+      perms_meta = if scripts.include?("rb.is_allowed(") && Lyn::Permissions.active?
                      perms_json = JSON.generate(Lyn::Permissions.effective_permissions)
                      %(<meta name="lyn-permissions" content="#{Runtime::RawHtml.escape(perms_json)}">)
                    else

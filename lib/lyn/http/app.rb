@@ -858,7 +858,6 @@ module Lyn
 
       def try_static(path, head_only: false)
         pub = @project.config.public_path
-        return nil unless Dir.exist?(pub)
         clean = path.sub(/\A\/+/, "")
         return nil if clean.empty? || clean.include?("..") || clean.include?("\0") || clean.include?("\\")
         # Dotfiles (.env, .git/config, .htpasswd) are never served; .well-known is the one dot directory meant for it

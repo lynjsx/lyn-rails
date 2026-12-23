@@ -169,6 +169,9 @@ standard layout:
   ([more](queue-and-schedule.md)).
 - **A Redis connection that closes in the middle of an answer is an error**, not "no such key". A list of revoked sessions
   that can't be read refuses the session.
+- **`<meta name="lyn-permissions">` is only in pages whose browser code asks for a permission** (`is_allowed`, or `permission=""` in
+  markup that changes). It was in every page of an app with roles, which asked the database for it. A script of your own that
+  reads it needs such a component on the page.
 - **Nobody is signed in anew while the table of the accounts can't be read.**
 - **`validate` with `nullable`** takes an empty text for a number, a `boolean` or an `in:` choice as `nil`. Before, a page made
   with `make:crud` couldn't save a form whose optional number was left empty.

@@ -639,13 +639,21 @@ module Lyn
 
       def resolve_session(data)
         if data.key?("_uid")
-          row = users_provider ? nil : (users_table? ? Lyn::Db.table(table_name).where(id_column, data["_uid"]).first : nil)
+          row = users_provider ? nil : session_row(data["_uid"])
           row ? public_user(row) : nil
         elsif data.key?("_user")
           data["_user"]
         else
           data # a token the app made itself with encode_session
         end
+      end
+
+      # The account of a session, with one query: only when that fails is the table looked for
+      def session_row(id)
+        Lyn::Db.table(table_name).where(id_column, id).first if Lyn::Db.connected?
+      rescue StandardError
+        raise if users_table?
+        nil
       end
 
       def users_table?

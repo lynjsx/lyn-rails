@@ -407,7 +407,7 @@ Permission Objects are automatically discovered across your `.lynr` project and 
    {is_allowed("tasks.export") ? <a href="/export">Export CSV</a> : <span>Read-only</span>}
    ```
 
-Effective permissions for the active user are evaluated on the server during SSR and hydrated into `<meta name="lyn-permissions" content='[...]'>` so reactive client-side re-renders and SPA navigations stay 100% consistent with server-side checks.
+Effective permissions for the active user are evaluated on the server during SSR and hydrated into `<meta name="lyn-permissions" content='[...]'>` so reactive client-side re-renders and SPA navigations stay 100% consistent with server-side checks. Only pages whose browser code asks for a permission carry the list; the others don't look for it, and don't open the database for it.
 
 ### Programmatic RBAC API (`Lyn::Permissions`)
 
