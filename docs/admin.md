@@ -306,6 +306,11 @@ Being signed in to your app is not enough. Who may enter depends on the options:
 | `authenticate:` | Whoever it accepts |
 | None of these | Administrators: the `LYN_ADMIN_PASSWORD` login, users whose `role` / `roles` include `admin`, `super`, `superadmin`, `super_admin` or `owner`, and users for whom `Lyn::Auth.can?("admin")` is true. Anyone else gets `403` |
 
+**While the database doesn't answer**, `LYN_ADMIN_PASSWORD` and a `guard:` or `authenticate:` of yours that doesn't ask it go
+on working. What needs it lets nobody in: the accounts, their roles, and an `ability:` that a role gives. Such a request
+gets a `403` (the API: `503`) with the reason. A rule of yours that raises an error gives `403`, and the error is in the
+log.
+
 ### Localhost Quick Admin Sign-In (Development Only)
 
 In development the login screen shows a **Localhost Dev — Quick Admin Sign-In** list of the accounts whose `role` is `admin`, `super`, `superadmin`, `super_admin` or `owner`, for one-click sign-in without a password (`POST /_lyn/admin/api/dev-login`). Other accounts are not listed and get HTTP `403`.

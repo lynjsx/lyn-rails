@@ -158,6 +158,18 @@ standard layout:
   the like, beside `password_hash`, `role` and `is_admin` as before, and what the model calls `hidden`. The page names them in a
   comment. A page that an older version made from a table with such a column shows it: make it again with `--force`, or
   take the column out.
+- **Make your generated pages again** (`lynr make:crud <Model> --force`, after your own changes are safe) when a table's ids can
+  be 9007199254740992 or more, such as snowflake ids: a browser rounds them, and Delete in a page of an older version could
+  delete the row beside the one you meant. New pages send such numbers as text, and say "Saved" and "Deleted" only when the
+  database changed a row.
+- **`Lyn::Db` `insert` returns `false`, and a model's `create` returns `nil`, when SQLite inserted no row** (`INSERT OR IGNORE`, a
+  trigger). Before, they returned the row inserted before it.
+- **Two workers never run the same job at the same time**, whatever the database. Update all workers of an app together if
+  you can; old and new ones side by side do no harm. What a run that lost its lease still reports is ignored
+  ([more](queue-and-schedule.md)).
+- **A Redis connection that closes in the middle of an answer is an error**, not "no such key". A list of revoked sessions
+  that can't be read refuses the session.
+- **Nobody is signed in anew while the table of the accounts can't be read.**
 - **`validate` with `nullable`** takes an empty text for a number, a `boolean` or an `in:` choice as `nil`. Before, a page made
   with `make:crud` couldn't save a form whose optional number was left empty.
 - **Live events have larger numbers**: clock milliseconds, so they never start over after a restart. A page that is open
