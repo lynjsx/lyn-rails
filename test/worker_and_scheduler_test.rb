@@ -229,4 +229,18 @@ class WorkerTest < Minitest::Test
       end
     end
   end
+
+  # The answer of a task's own process is a file: gone, it is a run that failed, not a 500, and the next one works
+  def test_a_task_that_deletes_the_temporary_files
+    write("bootstrap.rb", <<~RUBY)
+      Lyn::Schedule.cron("wipe", "0 0 * * *") { FileUtils.rm_rf(Dir.children(ENV["TMPDIR"]).map { |name| File.join(ENV["TMPDIR"], name) }) }
+      Lyn::Schedule.cron("fine", "0 0 * * *") { 1 }
+    RUBY
+    app = make_app({}, { "bootstrap" => "bootstrap.rb" })
+    ENV["TMPDIR"] = File.join(@dir, "tmp").tap { |dir| Dir.mkdir(dir) }
+    ids = studio(app, "schedules")[1]["tasks"].to_h { |task| task.values_at("name", "id") }
+    status, answer = studio(app, "schedules/run", { "id" => ids["wipe"] })
+    assert_equal [200, false, "failed"], [status, *answer.values_at("ok", "status")]
+    assert_equal [200, "ran"], studio(app, "schedules/run", { "id" => ids["fine"] }).then { |code, data| [code, data["status"]] }
+  end
 end
