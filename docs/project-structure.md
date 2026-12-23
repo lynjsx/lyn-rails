@@ -164,8 +164,8 @@ standard layout:
   database changed a row.
 - **`Lyn::Db` `insert` returns `false`, and a model's `create` returns `nil`, when SQLite inserted no row** (`INSERT OR IGNORE`, a
   trigger). Before, they returned the row inserted before it.
-- **Two workers never run the same job at the same time**, whatever the database. Update all workers of an app together if
-  you can; old and new ones side by side do no harm. What a run that lost its lease still reports is ignored
+- **Two workers never run the same job at the same time**, whatever the database. Until the last
+  worker of an older version has stopped, a job can run twice as before. What a run that lost its lease still reports is ignored
   ([more](queue-and-schedule.md)).
 - **A Redis connection that closes in the middle of an answer is an error**, not "no such key". A list of revoked sessions
   that can't be read refuses the session.

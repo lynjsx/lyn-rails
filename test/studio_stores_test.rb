@@ -213,6 +213,7 @@ class StudioStoresTest < Minitest::Test
 
     def exec_query(sql)
       @log << sql
+      return [{ "statement_timeout" => "0" }] if sql == "SHOW statement_timeout"
       sql.start_with?("SELECT") ? @rows : []
     end
 
