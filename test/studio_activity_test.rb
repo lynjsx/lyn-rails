@@ -375,6 +375,15 @@ class StudioActivityTest < Minitest::Test
     Lyn::Cache.put(lock, 1, ttl: 60)
     Lyn::Schedule.give_back_lock(task, 2)
     assert_equal 1, Lyn::Cache.get(lock)
+    # ... also of a process with the same number on another machine: in containers every scheduler is process 1
+    Lyn::Cache.put(lock, "elsewhere:#{Process.pid}", ttl: 60)
+    Lyn::Schedule.give_back_lock(task, Process.pid)
+    assert_equal "elsewhere:#{Process.pid}", Lyn::Cache.get(lock)
+    Lyn::Cache.forget(lock)
+    Lyn::Schedule.tasks.replace([task])
+    task.block = ->(_at) { Lyn::Cache.put(lock, Process.pid, ttl: 60) } # (it took so long that its lock expired, and another began)
+    Lyn::Schedule.run_now(task)
+    assert_equal Process.pid, Lyn::Cache.get(lock)
   end
 
   # Without its cache the scheduler doesn't know whether a task still runs. The other tasks go on
@@ -391,7 +400,7 @@ class StudioActivityTest < Minitest::Test
     assert_equal ["failed", "No lock against overlapping: can't reach redis://••••••••@10.0.0.9"], [result["status"], Store.reason(result["error"])]
     # It goes down while the task runs: the task ran all the same
     Lyn::Cache.use(Class.new { def add(*, **) = true
-                               def get(*) = Process.pid
+                               def get(*) = "#{Socket.gethostname}:#{Process.pid}"
                                def forget(*) = raise("gone") }.new)
     _out, err = capture_io { assert_equal %w[alone other], Lyn::Schedule.run_due! }
     assert_match(/alone: the lock against overlapping stays until it expires: RuntimeError: gone/, err)

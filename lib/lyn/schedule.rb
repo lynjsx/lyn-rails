@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "socket"
 require_relative "studio/activity_store"
 
 module Lyn
@@ -133,7 +134,7 @@ module Lyn
       # (the previous run is still going), "durationMs", "error"}. Lyn Studio is told, in development.
       def run_now(task, time = Time.now)
         begin
-          if task.without_overlapping && !Lyn::Cache.add(lock_of(task), Process.pid, ttl: task.lock_minutes.to_i * 60)
+          if task.without_overlapping && !Lyn::Cache.add(lock_of(task), holder(Process.pid), ttl: task.lock_minutes.to_i * 60)
             return { "status" => "skipped", "durationMs" => nil, "error" => nil }
           end
         rescue StandardError => e # (the cache is down: whether it is still running isn't known, and the other tasks go on)
@@ -165,10 +166,10 @@ module Lyn
         end
       end
 
-      # Gives back the lock that process `holder` has of a task. (One that expired meanwhile may be another process's now)
-      def give_back_lock(task, holder)
+      # Gives back the lock that process `pid` has of a task. (One that expired meanwhile may be another process's now)
+      def give_back_lock(task, pid)
         return unless task.without_overlapping
-        Lyn::Cache.forget(lock_of(task)) if Lyn::Cache.get(lock_of(task)) == holder
+        Lyn::Cache.forget(lock_of(task)) if Lyn::Cache.get(lock_of(task)) == holder(pid)
       rescue StandardError => e
         warn "[Lyn::Schedule] #{task.name}: the lock against overlapping stays until it expires: #{e.class}: #{e.message}"
       end
@@ -180,6 +181,9 @@ module Lyn
       private
 
       def lock_of(task) = "lyn:schedule:lock:#{task.name}"
+
+      # (with the machine's name: in containers every scheduler is process 1)
+      def holder(pid) = "#{Socket.gethostname}:#{pid}"
 
       def due?(task, time) = matches?(task.expression, in_zone(time, task.timezone))
 

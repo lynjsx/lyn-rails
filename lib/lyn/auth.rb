@@ -523,9 +523,10 @@ module Lyn
 
       def token_revoked?(jti)
         return false unless jti.is_a?(String) && defined?(Lyn::Cache)
-        Lyn::Cache.get("lyn:revoked:#{jti}") == true
+        store = Lyn::Cache.store
+        store.public_send(store.respond_to?(:get!) ? :get! : :get, "lyn:revoked:#{jti}") == true
       rescue StandardError
-        true
+        true # (the list can't be read: nobody gets in with a token that may be on it)
       end
       private :token_revoked?
 

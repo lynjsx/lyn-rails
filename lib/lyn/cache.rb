@@ -95,13 +95,19 @@ module Lyn
       end
 
       def get(key)
-        path = file_for(key)
-        return nil unless File.file?(path)
-        payload = JSON.parse(File.read(path, encoding: "UTF-8"))
+        get!(key)
+      rescue StandardError
+        nil
+      end
+
+      # As get, but a value that is there and can't be read (another user's file, too many open files, a damaged disk) is
+      # an error, not "none": for what lets somebody in when there is none, such as the list of revoked tokens
+      def get!(key)
+        payload = JSON.parse(File.read(file_for(key), encoding: "UTF-8"))
         # (prune deletes the file: deleting it here could take a value another process stores at this moment)
         return nil if payload["expires_at"] && Time.now.to_f > payload["expires_at"].to_f
         payload["value"]
-      rescue StandardError
+      rescue Errno::ENOENT
         nil
       end
 
@@ -331,7 +337,8 @@ module Lyn
       def read_resp(sock, depth = 0)
         raise "Redis error: reply nested too deeply" if depth > MAX_REPLY_DEPTH
         line = sock.gets("\r\n", 64 * 1024)
-        return nil unless line
+        # (not nil, which is Redis's "there is no such key": a revoked token would pass)
+        raise "Redis error: the connection was closed before the answer" unless line
         prefix = line[0]
         body = line[1..].chomp("\r\n")
         case prefix
@@ -342,9 +349,10 @@ module Lyn
           len = body.to_i
           return nil if len < 0
           raise "Redis error: reply too large" if len > MAX_REPLY_BYTES
-          data = sock.read(len)
+          data = sock.read(len).to_s
+          raise "Redis error: the connection was closed within the answer" if data.bytesize < len
           sock.read(2) # trailing CRLF
-          data&.force_encoding(Encoding::UTF_8) # (keys and values are written as UTF-8)
+          data.force_encoding(Encoding::UTF_8) # (keys and values are written as UTF-8)
         when "*"
           cnt = body.to_i
           return nil if cnt < 0
