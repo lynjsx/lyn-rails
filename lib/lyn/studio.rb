@@ -484,7 +484,7 @@ module Lyn
     def shown_user(user)
       if user.is_a?(Hash)
         user = Lyn::Auth.with_id(user.transform_keys(&:to_s))
-        return shown_rows([Lyn::Auth.public_user(user).reject { |k, _| SECRET_COLUMN_RE.match?(k) }]).first
+        return shown_rows([Lyn::Auth.public_user(user).reject { |k, _| Mask.secret_column?(k) }]).first
       end
       user && %w[id name email role].filter_map { |k| [k, user.public_send(k)] if user.respond_to?(k) }.to_h
     end
@@ -565,8 +565,6 @@ module Lyn
       { "name" => table, "rows" => nil, "columns" => [], "error" => Mask.message(e.message) }
     end
 
-    SECRET_COLUMN_RE = /passw|secret|token|api_?key|salt|otp/i
-
     def db_rows(req)
       conn = connection_for(req.query["connection"])
       return error_json("Database is not connected", 400) unless conn
@@ -581,7 +579,7 @@ module Lyn
       rows = conn.query("SELECT * #{from}#{order} LIMIT #{per_page} OFFSET #{(page - 1) * per_page}")
       # (a password hash or token stays hidden; the SQL runner shows it to whoever asks for it)
       items = shown_rows(rows).map do |row|
-        row.to_h { |k, v| [k, SECRET_COLUMN_RE.match?(k.to_s) && !v.nil? ? Mask::TEXT : v] }
+        row.to_h { |k, v| [k, Mask.secret_column?(k) && !v.nil? ? Mask::TEXT : v] }
       end
       json({ "items" => items, "total" => total, "page" => page, "perPage" => per_page,
              "lastPage" => [(total + per_page - 1) / per_page, 1].max, "hasMore" => page * per_page < total,

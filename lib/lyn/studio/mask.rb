@@ -54,7 +54,14 @@ module Lyn
       # More of a message than this isn't even looked at
       BYTES = 64 * 1024
 
+      # Columns that hold secrets, by the words of their names (a carbon_footprint holds no otp)
+      SECRET_COLUMN_RE = /passw|passcode|passphrase|secret|token|salt|credential|(?:api|private|access|encryption|signing)_?key|(?:recovery|backup)_?code|(?:\A|_)(?:pwd|pass|[th]?otp|pin|cvv|cvc)(?:_|\z)/
+
       module_function
+
+      def secret_column?(name)
+        SECRET_COLUMN_RE.match?(Text.utf8(name).gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase)
+      end
 
       # What secrets leaves of a message, at most 1,000 characters of it
       def message(message)

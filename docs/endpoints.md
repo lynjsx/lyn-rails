@@ -418,7 +418,8 @@ Write the rules as one string separated by `|` (`"required|string|max:200"`) or 
 | `min:N` | With `integer`/`numeric` (or a number given): at least N. Strings: at least N characters. Arrays: N items |
 | `max:N` | With `integer`/`numeric` (or a number given): at most N. Strings: at most N characters. Arrays: N items |
 | `in:a,b,c` | The value, as a string, is one of the listed values |
-| `nullable`, `sometimes` | Accepted and ignored (a field is optional unless `required`) |
+| `nullable` | An empty text for a number, a `boolean` or an `in:` choice is `nil`: a form sends an empty field as `""`. (A field is optional unless `required`) |
+| `sometimes` | Accepted and ignored |
 
 Only `required` rejects a missing field. A field without `required` may be left out, and its other rules only run
 when it is there:

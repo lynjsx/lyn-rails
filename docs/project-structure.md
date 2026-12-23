@@ -154,9 +154,12 @@ standard layout:
 - **Error details of a development server are shown only on this computer** ([more](cli.md#error-details-are-for-this-computer)).
 - **Pages read only "The job failed" of a job that failed**, in development too. Raise `Lyn::RpcError` with a text that
   visitors may read. The worker prints each failure in its log.
-- **Pages made with `make:crud` or Studio's "Create CRUD"**: the queries ask for the page's own columns only, as before; columns
-  that hold secrets or decide who may do what are left out, and the page names the ones a new row needs. Pages made
-  with an older version stay as they are.
+- **`make:crud` and Studio's "Create CRUD" leave out more columns of a table**: `pwd`, `private_key`, `permissions` in camel case and
+  the like, beside `password_hash`, `role` and `is_admin` as before, and what the model calls `hidden`. The page names them in a
+  comment. A page that an older version made from a table with such a column shows it: make it again with `--force`, or
+  take the column out.
+- **`validate` with `nullable`** takes an empty text for a number, a `boolean` or an `in:` choice as `nil`. Before, a page made
+  with `make:crud` couldn't save a form whose optional number was left empty.
 - **Live events have larger numbers**: clock milliseconds, so they never start over after a restart. A page that is open
   during the update goes on. Events of a transaction are stored after its COMMIT, and dropped by a ROLLBACK
   ([more](live.md)).

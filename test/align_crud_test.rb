@@ -97,7 +97,9 @@ class AlignCrudTest < Minitest::Test
     assert_equal 0, code, err
     assert_match(/Left out .*: password_hash, api_token, role, is_admin/, out)
     page = File.read(File.join(@dir, "ui/pages/users.lynr"))
-    refute_match(/password_hash|api_token|is_admin|"role"/, page)
+    assert_includes page, "# Left out, as they hold secrets, rights or no text: password_hash, api_token, role, is_admin.\n"
+    refute_match(/password_hash|api_token|is_admin|"role"/, page.lines.reject { |line| line.start_with?("#") }.join)
+    refute_match(/A new row needs/, page)
     assert_equal 4, page.scan(/^auth "users\.manage"$/).length
     t = tester(@dir).acting_as({ "id" => 1, "abilities" => [] })
     assert_equal 403, t.get("/users").status
@@ -112,6 +114,70 @@ class AlignCrudTest < Minitest::Test
     assert_equal 1, cli("make:crud", "User", @dir)[0], "doesn't replace a page without --force"
     assert_equal 0, cli("make:crud", "User", @dir, "--public", "--force")[0]
     refute_match(/^auth/, File.read(File.join(@dir, "ui/pages/users.lynr")))
+  end
+
+  HASH = "$2a$12$abcdefghijklmnopqrstuuJ"
+
+  # What the page doesn't show must not be in its answers either, nor in those of its functions
+  def test_no_answer_of_a_page_for_accounts_holds_a_secret
+    db = database_app
+    db.execute("DROP TABLE users")
+    db.execute(<<~SQL)
+      CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, passwordHash TEXT NOT NULL, remember_token TEXT NOT NULL DEFAULT '', isAdmin INTEGER NOT NULL DEFAULT 0,
+        roles TEXT, permissions TEXT, admin INTEGER, is_staff INTEGER, is_superuser INTEGER, pwd TEXT, private_key TEXT, "odd\nname" TEXT NOT NULL DEFAULT 'x', carbon_footprint TEXT, passport_no TEXT, keyword TEXT, avatar BLOB NOT NULL)
+    SQL
+    secrets = %w[passwordHash remember_token roles permissions admin is_staff is_superuser pwd private_key]
+    db.table("users").insert({ "name" => "Ada", "avatar" => "x", "carbon_footprint" => "low", "passport_no" => "P1" }.merge(secrets.to_h { |c| [c, HASH] }))
+    ["", "--virtual"].each do |option|
+      code, out, err = cli(*["make:crud", "users", @dir, "--public", "--force", option].reject(&:empty?))
+      assert_equal 0, code, err
+      page = File.read(File.join(@dir, "ui/pages/users.lynr"))
+      assert_equal 0, cli("check", @dir)[0]
+      assert_match(/^# Left out, .*: passwordHash, remember_token, isAdmin, roles, permissions, admin, is_staff, is_superuser, pwd, private_key, "odd\\nname", avatar\.$/, page)
+      assert_match(/^# A new row needs a value for passwordHash, avatar: set it in save_user\(\)\.$/, page)
+      assert_match(/passwordHash/, out)
+      t = tester(@dir)
+      answers = [t.get("/users").assert_ok.assert_see("Ada").assert_see("P1")]
+      answers << t.rpc("list_users", ["", "passwordHash"]).assert_ok if option.empty?
+      answers << t.rpc("save_user", option.empty? ? [1, { "name" => "Ada", "passport_no" => "P1", "passwordHash" => "x", "roles" => "admin" }] : [{ "name" => "Bo", "roles" => "admin" }])
+      answers.each { |answer| refute_includes answer.body, HASH }
+      assert_equal [HASH, HASH], db.table("users").where("id", 1).first.values_at("passwordHash", "roles")
+    end
+    assert_equal 0, cli("make:crud", "users", @dir, "--public", "--force", "--fields=name:string,pwd:string")[0]
+    page = File.read(File.join(@dir, "ui/pages/users.lynr"))
+    refute_match(/Left out/, page)
+    assert_match(/"pwd"/, page, "taken as named")
+  end
+
+  def test_columns_that_a_model_hides
+    db = database_app
+    db.execute("CREATE TABLE ledgers (id INTEGER PRIMARY KEY, title TEXT, iban TEXT)")
+    Object.const_set(:Ledger, Class.new(Lyn::Db::Model) { table_name "ledgers"; hidden :iban })
+    assert_equal 0, cli("make:crud", "Ledger", @dir)[0]
+    assert_match(/^# Left out, .*: iban\.$/, File.read(File.join(@dir, "ui/pages/ledgers.lynr")))
+  ensure
+    Object.send(:remove_const, :Ledger) if Object.const_defined?(:Ledger)
+  end
+
+  # What was typed is what is stored
+  def test_values_are_stored_as_they_were_typed
+    db = database_app
+    assert_equal 0, cli("make:crud", "Contact", @dir, "--public", "--fields=phone:string,notes:text:nullable")[0]
+    db.execute("CREATE TABLE prices (id INTEGER PRIMARY KEY, code VARCHAR(20) NOT NULL, amount DECIMAL(30,10), weight REAL)")
+    assert_equal 0, cli("make:crud", "prices", @dir, "--public")[0]
+    t = tester(@dir)
+    %w[007 0123 1.50 +63917 1e5 0x1F true null].each do |typed|
+      t.rpc("save_contact", [0, { "phone" => typed, "notes" => typed }]).assert_ok
+      assert_equal [typed, typed], db.table("contacts").order_by("id", :desc).first.values_at("phone", "notes")
+      t.rpc("save_price", [0, { "code" => typed, "amount" => "", "weight" => "" }]).assert_ok
+      assert_equal [typed, nil, nil], db.table("prices").order_by("id", :desc).first.values_at("code", "amount", "weight")
+    end
+    page = File.read(File.join(@dir, "ui/pages/prices.lynr"))
+    assert_includes page, %("amount" => clean["amount"].to_s.strip.empty? ? nil : clean["amount"].to_s.strip), "a decimal goes to the database as it was typed"
+    assert_equal 422, t.rpc("save_price", [0, { "code" => "a", "amount" => "1; DROP" }]).status
+    assert_equal 404, t.rpc("save_price", [4711, { "code" => "a" }]).status, "a row that is gone isn't saved"
+    assert_equal 200, t.rpc("save_price", [1, { "code" => "a", "amount" => "2.25" }]).status
+    assert_equal ["a", 2.25], db.table("prices").where("id", 1).first.values_at("code", "amount")
   end
 
   def test_mistakes_are_explained_and_write_nothing

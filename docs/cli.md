@@ -99,7 +99,11 @@ It asks for sign-in (auth). Without sign-in in the app yet: lynr new --preset=sa
 ```
 
 The page lists, searches, sorts, creates, edits and deletes rows, with the form checked on the server; it is your file
-from then on. Made from an existing table, it leaves out passwords, tokens and roles, and prints which.
+from then on. Made from an existing table, it leaves out what holds a secret (`password_hash`, `remember_token`, ...), what
+decides who may do what (`role`, `roles`, `is_admin`, `is_staff`, `is_superuser`, `admin`, `permissions`), and what its model
+calls `hidden`: in the list, in the form, in what it saves and in its queries, so none of it reaches the browser. The command
+prints which columns these are, and a comment at the top of the page names them, also those that a new row needs a value
+for. Columns that you name with `--fields` are taken as named.
 
 Field types: `string` `text` `integer` `float` `boolean` `email` `date` `datetime` `enum(a|b)`, each with `:nullable`
 when it may stay empty. It needs a database connected in `app/boot.rb`.
@@ -116,6 +120,8 @@ lynr ui:add DataTable       # ui/components/DataTable.lynr
 ```ruby
 <DataTable rows={people} columns={[{ "key" => "name", "label" => "Name" }]} title="People" />
 ```
+
+The files get the extension that `"extension"` in lyn.json says ([.lynr or .lrb](project-structure.md#file-extensions)).
 
 ## `lynr serve`
 
