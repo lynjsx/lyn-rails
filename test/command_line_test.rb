@@ -52,6 +52,13 @@ class CommandLineTest < Minitest::Test
     assert_equal [0, "Queued again: #{ids[1]}\n", ""], lynr("queue:retry", ids[1], @dir)
     assert_equal [0, "Not a failed job: #{ids[1]}\n", ""], lynr("queue:retry", ids[1], @dir), "the second time it is not failed any more"
     assert_equal "Not a failed job: ../../etc\n", lynr("queue:retry", "../../etc", @dir)[1]
+    real = Lyn::Queue.method(:retry)
+    begin
+      Lyn::Queue.define_singleton_method(:retry) { |_id| raise "the disk is full" }
+      assert_equal [1, "", "Couldn't put back #{ids[2]}: the disk is full\n"], lynr("queue:retry", "--all", @dir)
+    ensure
+      Lyn::Queue.define_singleton_method(:retry, real)
+    end
     assert_equal "Queued again: #{ids[2]}\n", lynr("queue:retry", "--all", @dir)[1]
     assert_equal "queued: 2  running: 0  completed: 1  failed: 0\n", lynr("queue:status", @dir)[1]
   end

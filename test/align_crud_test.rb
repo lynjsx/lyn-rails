@@ -253,6 +253,12 @@ class AlignCrudTest < Minitest::Test
       assert_equal [2, 0], [tags.call.where("id", "<", 3).delete_count, tags.call.delete_count], driver
       assert_nil tags.call.update_count({})
     end
+    # Connections of the app's own: ActiveRecord, the sqlite3 gem, and one that can't say
+    ran = []
+    natives = [{ exec_query: ->(sql) { ran << sql && [] }, exec_update: ->(sql) { ran << sql && 0 } }, { execute: ->(sql, _params) { ran << sql }, changes: -> { 4 } },
+               { execute: ->(sql, _params) { ran << sql } }].map { |methods| Object.new.tap { |o| methods.each { |name, body| o.define_singleton_method(name, &body) } } }
+    assert_equal [0, 4, nil], natives.map { |native| Lyn::Db.connect(native: native).table("tags").where("id", 3).update_count("name" => "x") }
+    assert_equal 3, ran.grep(/\AUPDATE "tags" SET "name" = /).length
   end
 
   def test_an_insert_that_the_database_leaves_out
