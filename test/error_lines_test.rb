@@ -13,7 +13,7 @@ class ErrorLinesTest < Minitest::Test
     TOP = at("a constant")
 
     def helper(
-      value,
+      value = at("a default by position"),
       other: at("a default")
     )
       text = <<~TEXT
@@ -86,7 +86,7 @@ class ErrorLinesTest < Minitest::Test
             at("in an if")
           end}
           <Row
-            label={helper(1)}
+            label={helper()}
           />
           <></>
           <After />
@@ -171,6 +171,15 @@ class ErrorLinesTest < Minitest::Test
     assert_match(/index\.lynr:#{SPOTS['in a condition']}\b/, err)
   ensure
     File.unlink(link)
+  end
+
+  # A call with too few arguments: Ruby names the def
+  def test_a_call_that_does_not_fit
+    app = make_app({ "ui/pages/index.lynr" => "def Index\n  <p>{pair(1)}</p>\nend\n\n\ndef pair(one, two)\n  one\nend\n" })
+    logged = nil
+    app.project.config.error_logger = ->(error, _req) { logged = error }
+    capture_io { assert_equal 500, app.handle(request("GET", "/")).status }
+    assert_equal %w[6 2], logged.backtrace.grep(/index\.lynr:/).first(2).map { |frame| frame[/lynr:(\d+)/, 1] }
   end
 
   # What only Ruby's compiler finds names lines of the compiled code
