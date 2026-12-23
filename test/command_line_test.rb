@@ -141,7 +141,8 @@ class CommandLineTest < Minitest::Test
     assert_match(%r{Service billing +-> http://127.0.0.1:9 \(from app/boot.rb, not started\)}, out)
 
     Lyn::Service.reset!
-    @dir = File.join(@dir, "broken")
+    outer = @dir
+    @dir = File.join(outer, "broken")
     write("ui/api/bills.lynr", "service \"billing\"\ndef pay(id)\n  { \"id\" => id }\nend\n")
     app_with("abort \"no database here\" if ENV[\"LYN_SPLIT_ROLE\"] == \"billing\"\n")
     status = nil
@@ -150,6 +151,7 @@ class CommandLineTest < Minitest::Test
     assert_includes err, "no database here"
     assert_includes err, "The billing service stopped while starting"
   ensure
+    @dir = outer if outer
     Lyn::Http::DevServer.define_method(:start, real) if real
     Lyn::Service.reset!
   end

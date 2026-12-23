@@ -37,6 +37,8 @@ class CliLspAndDevServerTest < Minitest::Test
       assert Dir.exist?(File.join(app_dir, ".lyn-cache/compiled"))
       assert_equal 0, capture_stdout { Lyn::Cli.run(["clear", app_dir]) }
       refute Dir.exist?(File.join(app_dir, ".lyn-cache"))
+    ensure
+      Lyn::Db.reset! # (else a later test that asks the database makes the folder again)
     end
   end
 
