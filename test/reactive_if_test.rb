@@ -65,6 +65,40 @@ class ReactiveIfTest < Minitest::Test
     end
   end
 
+  def test_comments_and_defaults_with_quotes_and_brackets
+    page("index", <<~LYNR)
+      # it's a comment above an import
+      require "json" # it's one behind it
+      # and "one" below
+
+      def Tag(
+        n: 5, # it's five, (really)
+        t: "a, )",
+        b: true
+      )
+        return <b>{n}|{t}|{b ? "yes" : "no"}</b>
+      end
+
+      def Index
+        n = state(0)
+        return (
+          <main>
+            {/* it's a "comment } */}{# it's one
+            }
+      require "zero"
+            <input id="field" pattern="\\d+" />
+            #{INC}<p id="out">{n > 0 ? <i>don't {/* it's */}<Tag /><Tag n={0} b={false} /></i> : "none"}</p>
+          </main>
+        )
+      end
+    LYNR
+    body = get("/").body
+    assert_includes body, 'require "zero"'
+    assert_includes body, 'pattern="\\d+"'
+    refute_includes body, "it's"
+    assert_equal ["none", "don't 5|a, )|yes0|a, )|no"], click("/", "inc", 1)["out"]
+  end
+
   def test_a_value_in_attributes_text_and_lists
     page("index", <<~LYNR)
       def Index

@@ -101,6 +101,8 @@ The markup inside `return ( ... )` is **JSX**: HTML with Ruby expressions in cur
 - Tags with no content must close themselves: `<br />`, `<input />`, `<Badge label="x" />`.
 - Wrap multi-line markup in parentheses: `return ( ... )`. One-line markup can skip them: `return <p>Hi</p>`.
 - To return several elements without a wrapper, use a fragment: `<>...</>`.
+- A comment is `{/* … */}`, or braces with nothing but Ruby comments (`# …`, the `}` on the next line). Nothing of it
+  reaches the page.
 - Line breaks and indentation between tags are dropped, as in other JSX templates. Put text that must stay together
   on one line, or inside its own element.
 

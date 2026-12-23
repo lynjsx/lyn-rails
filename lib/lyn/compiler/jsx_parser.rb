@@ -13,6 +13,7 @@ module Lyn
 
       ParseResult = Struct.new(:ruby_source, :nodes, keyword_init: true)
 
+      JSX_COMMENT = %r{\A\{\s*(?:/\*.*?\*/\s*|(?:#[^\n]*\n\s*)+)\}}m
       EXPR_KEYWORDS = %w[
         return if elsif unless else when then while until case in do
         begin rescue ensure and or not yield defined?
@@ -546,6 +547,12 @@ module Lyn
           # Nested JSX element / fragment
           if peek == "<"
             children << parse_jsx_node
+            next
+          end
+
+          # {/* a comment, whatever is in it */}, or braces with nothing but Ruby comments
+          if peek == "{" && (comment = @src[@pos..][JSX_COMMENT])
+            advance(comment.length)
             next
           end
 
