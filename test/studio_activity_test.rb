@@ -536,9 +536,21 @@ class StudioActivityTest < Minitest::Test
       lock.flock(File::LOCK_EX)
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       assert_equal ["a"], Lyn::Schedule.run_due!
-      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 1
+      assert_operator Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0, :<, 3
     end
     assert_nil task("0:a")["lastRun"]
+  end
+
+  def test_the_end_of_a_run_waits_for_a_lock_that_is_held_for_a_moment
+    keeping!
+    Lyn::Schedule.every_minute("a") { }
+    File.open(kept("schedule.lock"), "w") do |lock|
+      lock.flock(File::LOCK_EX)
+      other = Thread.new { sleep 0.2; lock.flock(File::LOCK_UN) }
+      assert_equal ["a"], Lyn::Schedule.run_due!
+      other.join
+    end
+    assert_equal "ran", task("0:a").dig("lastRun", "status")
   end
 
   # --- Sent mail ---------------------------------------------------------------------------------------------------------

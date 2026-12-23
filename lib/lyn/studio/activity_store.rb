@@ -23,9 +23,10 @@ module Lyn
     # - the process is a web server or one of the `lynr` commands (keep_in), not a test run.
     #
     # Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than
-    # 100 ms. (lyn-php: Lyn\Dev\ActivityStore)
+    # half a second. (lyn-php: Lyn\Dev\ActivityStore)
     class ActivityStore
       SECONDS = 86_400
+      LOCK_WAIT = 0.5
       MAILS = 50
       MAIL_BYTES = 8 * 1024 * 1024
       BODY_BYTES = 256 * 1024
@@ -239,9 +240,10 @@ module Lyn
 
       def remember(runs, tasks)
         File.open(File.join(@dir, "schedule.lock"), File::WRONLY | File::CREAT, 0o600) do |lock|
-          tries = 0
+          begun = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           until lock.flock(File::LOCK_EX | File::LOCK_NB)
-            return if (tries += 1) > 20 # (the task isn't held up for this)
+            # (enough on a busy computer; the task isn't held up for longer)
+            return if Process.clock_gettime(Process::CLOCK_MONOTONIC) - begun >= LOCK_WAIT
             sleep 0.005
           end
           _, dead, files = marks
