@@ -659,8 +659,12 @@ class SecurityHardeningTest < Minitest::Test
     gone, good = Array.new(2) { Lyn::Auth.sign_token({ "id" => 1 }, purpose: "api") }
     assert Lyn::Auth.revoke_token(gone)
     assert_nil Lyn::Auth.verify_token(gone, purpose: "api")
-    File.write(Dir.glob("#{dir}/*.cache").first, "") # (as a power cut can leave it)
-    assert_nil Lyn::Auth.verify_token(gone, purpose: "api")
+    list = Dir.glob("#{dir}/*.cache").first
+    ["", "{", "null", "5", "[]", '"true"', "{}", '{"expires_at": null}'].each do |damaged| # (as a power cut can leave it)
+      File.write(list, damaged)
+      assert_nil Lyn::Auth.verify_token(gone, purpose: "api"), damaged
+      assert_nil Lyn::Cache.get("lyn:revoked:#{Lyn::Auth.send(:token_claims, gone)["_jti"]}"), "an ordinary look finds nothing"
+    end
     assert_equal 1, Lyn::Auth.verify_token(good, purpose: "api")["id"]
     # Redis that hangs up: no answer isn't "there is no such key"
     ["", "$4\r\ntr"].each do |answer|

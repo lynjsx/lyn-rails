@@ -104,6 +104,7 @@ module Lyn
       # an error, not "none": for what lets somebody in when there is none, such as the list of revoked tokens
       def get!(key)
         payload = JSON.parse(File.read(file_for(key), encoding: "UTF-8"))
+        raise "The cache's file for #{key} is damaged" unless payload.is_a?(Hash) && payload.key?("value")
         # (prune deletes the file: deleting it here could take a value another process stores at this moment)
         return nil if payload["expires_at"] && Time.now.to_f > payload["expires_at"].to_f
         payload["value"]
