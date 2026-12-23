@@ -168,6 +168,7 @@ standard layout:
   `require_login: false` go on working.
 - **`Response.redirect` and `Page.redirect` refuse an address that begins with a space or a control character**, and send
   every character outside ASCII percent-encoded (`/café` is `/caf%C3%A9`). `headers["location"]` shows it as it is sent.
+- **A form with more than 20,000 fields is refused** with a 413.
 - **An OAuth profile without an id is refused** with `Lyn::Auth::OAuth::Error`.
 - **`Lyn::Schedule.cron` and `daily_at` raise nothing** for an expression, a time or a time zone they can't read: that task shows
   its error and never runs, the others do.
