@@ -99,9 +99,10 @@ module Lyn
       end
 
       # Whether url stays on this site: a path ("/x", "x", "?q", "#f"), not a scheme or a scheme-relative //host.
-      # Browsers ignore tabs and newlines in URLs and read \ as /, so those are taken out before looking.
+      # Browsers ignore tabs and newlines in URLs and read \ as /, and a header is written without NUL ("/\0/x" would
+      # become "//x"), so control characters are taken out before looking.
       def self.local_url?(url)
-        bare = url.to_s.sub(/\A[\x00-\x20]+/, "").delete("\t\n\r").tr("\\", "/")
+        bare = url.to_s.b.gsub(/[\x00-\x1f\x7f]/n, "").lstrip.tr("\\", "/")
         return false if bare.start_with?("//")
         !bare.match?(/\A[a-z][a-z0-9+.\-]*:/i)
       end
