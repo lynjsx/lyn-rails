@@ -95,6 +95,23 @@ module Lyn
         id.to_s.match?(/\A\d+\z/) ? id.to_i : id
       end
 
+      # Runs an UPDATE or DELETE and returns how many rows it changed, or nil when the connection can't say (the write
+      # waits for a sqlite3 CLI transaction's COMMIT, or the native connection has no exec_update and no changes)
+      def change(sql, params = [])
+        if @ffi
+          return connection_lock do
+            execute(sql, params)
+            ffi_db.run("SELECT changes() AS n").first["n"]
+          end
+        end
+        if @driver == :sqlite_cli && !in_transaction?
+          return query_one("#{sql}; SELECT changes() AS n;", params).to_h["n"]
+        end
+        return @native.exec_update(interpolate(sql, params)) if @native.respond_to?(:exec_update)
+        execute(sql, params)
+        @native.changes if @native.respond_to?(:changes) # (sqlite3 gem)
+      end
+
       # The id of the row the last INSERT made on this connection (in-process SQLite driver only)
       def last_insert_id
         @ffi ? ffi_db.last_insert_rowid : nil
@@ -847,6 +864,10 @@ module Lyn
       end
 
       def insert(sql, params = [])
+        QueryLog.timed(self, sql, params) { super }
+      end
+
+      def change(sql, params = [])
         QueryLog.timed(self, sql, params) { super }
       end
 

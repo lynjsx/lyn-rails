@@ -154,6 +154,20 @@ if ENV["TEST_POSTGRES_URL"]
     end
 
     # Studio's SQL runner: a read that never ends must not hold the connection
+    # ActiveRecord's own count, also of a row that a trigger leaves out, and ids that a browser would round
+    def test_how_many_rows_a_write_changed
+      @events.execute("CREATE TABLE parcels (id BIGINT PRIMARY KEY, name TEXT)")
+      @events.execute("CREATE FUNCTION no_change() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'")
+      one = 9_007_199_254_740_993
+      [one, one - 1].each { |id| @events.table("parcels").insert("id" => id, "name" => "a") }
+      rows = @events.table("parcels").where("id", one)
+      assert_equal [1, 1, 0], [rows.update_count("name" => "b"), rows.delete_count, rows.delete_count]
+      assert_equal [{ "id" => one - 1, "name" => "a" }], @events.table("parcels").get
+      @events.execute("CREATE TRIGGER t BEFORE UPDATE OR DELETE ON parcels FOR EACH ROW EXECUTE FUNCTION no_change()")
+      rows = @events.table("parcels")
+      assert_equal [0, 0, 1], [rows.update_count("name" => "b"), rows.delete_count, rows.count]
+    end
+
     def test_the_sql_runner_stops_after_its_time
       since = Process.clock_gettime(Process::CLOCK_MONOTONIC)
       error = assert_raises(StandardError) { @events.read_only_query("SELECT pg_sleep(20)", seconds: 0.3) }

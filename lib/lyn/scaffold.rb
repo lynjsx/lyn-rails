@@ -164,7 +164,8 @@ module Lyn
           "SPAN" => (crud.fields.length + 1).to_s,
           "INSERT" => insert_code(crud, "    "), "LEFT_OUT" => left_out_note(crud),
           **(%i[text default].include?(crud.id) ? { "ID" => "id.to_s", "HAS_ID" => 'id.to_s != ""', "NONE" => '""', "EDITING" => 'editing != ""' }
-                                                : { "ID" => "id.to_i", "HAS_ID" => "id.to_i > 0", "NONE" => "0", "EDITING" => "editing > 0" })
+                                                : { "ID" => "id", "HAS_ID" => "id != 0", "NONE" => "0", "EDITING" => "editing != 0" }),
+          "WHOLE_ID" => %i[text default].include?(crud.id) ? "" : WHOLE_ID.gsub("NOUN", crud.noun)
         }
         TEMPLATE.gsub(/__([A-Z_]+?)__/) { subs.fetch(Regexp.last_match(1)) }
       end
@@ -457,6 +458,12 @@ module Lyn
       end
     end
 
+    # Of an id that comes from the browser: text when it is a large one, and never "12abc" or 1.5 for another row's
+    WHOLE_ID = <<-'RUBY'
+  id = Integer(id.to_s, 10, exception: false)
+  raise Lyn::RpcError.new("This NOUN isn't there any more", 404) unless id && id.abs < 2**63
+    RUBY
+
     SEARCH_BOX = %(\n            <input type="search" placeholder="Search" value={search} onInput={->(e) { search = e.target.value; reload.call(1) }} />)
 
     VIRTUAL_TEMPLATE = <<~'LYNR'
@@ -466,8 +473,8 @@ module Lyn
       # The rows, newest first (up to 10,000). Only the page below reads them, so its guard is theirs
       def __LIST__
         rows = Db.table("__TABLE__").select(__COLUMNS__).order_by("id", :desc).limit(10_000).get
-        # (a browser rounds whole numbers past 2 ** 53: they are sent as text)
-        rows.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs > 2**53 ? value.to_s : value } }
+        # (a browser rounds whole numbers from 2 ** 53 on: they are sent as text)
+        rows.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs >= 2**53 ? value.to_s : value } }
       end
 
       # Server function: checks the form, then inserts a row. Only the columns named here are written.
@@ -538,35 +545,36 @@ module Lyn
         columns = [__COLUMNS__]
         sort = "id" unless columns.include?(sort)
         items = rows.select(*columns).order_by(sort, dir == "asc" ? :asc : :desc).limit(per_page).offset((page - 1) * per_page).get
-        # (a browser rounds whole numbers past 2 ** 53: they are sent as text)
-        items = items.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs > 2**53 ? value.to_s : value } }
+        # (a browser rounds whole numbers from 2 ** 53 on: they are sent as text)
+        items = items.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs >= 2**53 ? value.to_s : value } }
         { "items" => items, "total" => total, "page" => page, "pages" => pages }
       end
 
       # Server function: checks the form, then inserts a row (no id) or updates one. Only the columns named here are written.
       __GUARD__rate_limit max: 60, per: 60
       def __SAVE__(id, input)
-        clean = validate(input, {
+      __WHOLE_ID__        clean = validate(input, {
       __RULES__
         })
         row = {
       __ROW__
         }
-        if __HAS_ID__
+        saved = if __HAS_ID__
           rows = Db.table("__TABLE__").where("id", __ID__)
           raise Lyn::RpcError.new("This __NOUN__ isn't there any more", 404) if rows.count.zero?
-          rows.update(row)
+          raise Lyn::RpcError.new("The database didn't change the __NOUN__", 422) if rows.update_count(row) == 0
           __ID__
         else
       __INSERT__
         end
+        saved.is_a?(Integer) && saved.abs >= 2**53 ? saved.to_s : saved
       end
 
       __GUARD__rate_limit max: 60, per: 60
       def __DELETE__(id)
-        rows = Db.table("__TABLE__").where("id", __ID__)
-        rows.delete
-        raise Lyn::RpcError.new("The database didn't delete the __NOUN__", 422) if rows.count > 0
+      __WHOLE_ID__  rows = Db.table("__TABLE__").where("id", __ID__)
+        raise Lyn::RpcError.new("This __NOUN__ isn't there any more", 404) if rows.count.zero?
+        raise Lyn::RpcError.new("The database didn't delete the __NOUN__", 422) if rows.delete_count == 0
         true
       end
 

@@ -205,8 +205,54 @@ class AlignCrudTest < Minitest::Test
     assert_equal 200, t.rpc("save_guarded", [0, { "name" => "yes" }]).status
     assert_equal [422, "The database didn't take the guarded"], t.rpc("save_guarded", [0, { "name" => "no" }]).then { |res| [res.status, res.json["error"]] }
     assert_equal 422, t.rpc("delete_guarded", [1]).status
+    db.execute("CREATE TRIGGER no_update BEFORE UPDATE ON guarded BEGIN SELECT RAISE(IGNORE); END")
+    assert_equal [422, "The database didn't change the guarded"], t.rpc("save_guarded", [1, { "name" => "other" }]).then { |res| [res.status, res.json["error"]] }
     assert_equal 1, db.table("guarded").count
     assert_match(/^# Left out, .*: remember_digest, pw_hash\.$/, File.read(File.join(@dir, "ui/pages/guarded.lynr")))
+  end
+
+  # Two rows whose ids a browser reads as the same number: what is done to the one leaves the other as it is
+  def test_ids_that_a_browser_would_round
+    db = database_app
+    db.execute("CREATE TABLE parcels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, code INTEGER)")
+    one, other = 9_007_199_254_740_993, 9_007_199_254_740_992
+    db.table("parcels").insert("id" => one, "name" => "the one", "code" => one)
+    db.table("parcels").insert("id" => other, "name" => "the other", "code" => -other)
+    db.table("parcels").insert("id" => -5, "name" => "below zero", "code" => 9_007_199_254_740_991)
+    assert_equal 0, cli("make:crud", "parcels", @dir, "--public")[0]
+    t = tester(@dir)
+    rows = t.rpc("list_parcels", []).assert_ok.json["result"]["items"]
+    assert_equal [[one.to_s, one.to_s], [other.to_s, (-other).to_s], [-5, 9_007_199_254_740_991]], rows.map { |r| r.values_at("id", "code") }
+
+    @browser = b = t.browser("/parcels")
+    b.click("Edit").assert_see("Edit parcel ##{one}").fill("input[name=\"name\"]", "changed").click("Save").assert_see("changed")
+    assert_equal [["below zero", 9_007_199_254_740_991], ["the other", -other], ["changed", one]], db.table("parcels").order_by("id").get.map { |r| r.values_at("name", "code") }
+    b.click("Edit", index: 2).fill("input[name=\"name\"]", "minus").click("Save").assert_see("minus")
+    b.click("Delete").click("Really delete?").assert_see("2 in all").assert_no_errors
+    assert_equal [[-5, "minus"], [other, "the other"]], db.table("parcels").order_by("id").get.map { |r| r.values_at("id", "name") }
+
+    [one, one.to_s, "12abc", "#{other}.5", -5.5, "", nil, 2**64].each { |id| assert_equal 404, t.rpc("delete_parcel", [id]).status, id.inspect }
+    ["#{other}x", 1.5, 2**64].each { |id| assert_equal 404, t.rpc("save_parcel", [id, { "name" => "x" }]).status, id.inspect }
+    assert_equal 2, db.table("parcels").count
+    assert_equal other.to_s, t.rpc("save_parcel", [other.to_s, { "name" => "again" }]).assert_ok.json["result"]
+    t.rpc("delete_parcel", [other.to_s]).assert_ok
+    t.rpc("delete_parcel", [-5]).assert_ok
+  end
+
+  # "Saved" is said only when a row was changed, whatever connection the app has
+  def test_how_many_rows_a_write_changed
+    [:sqlite, :sqlite_cli].each do |driver|
+      db = Lyn::Db.connect(File.join(@dir, "n#{driver}.sqlite3"), driver: driver)
+      db.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)")
+      db.execute("CREATE TABLE log (name TEXT)")
+      %w[a b kept].each { |name| db.table("tags").insert("name" => name) }
+      %w[UPDATE DELETE].each { |w| db.execute("CREATE TRIGGER t#{w} BEFORE #{w} ON tags WHEN OLD.name = 'kept' BEGIN INSERT INTO log VALUES ('x'); SELECT RAISE(IGNORE); END") }
+      tags = -> { db.table("tags") }
+      assert_equal [3, 1, 0, 0], [tags.call.where("id", "<", 3).or_where("id", 3).count, tags.call.where("id", 1).update_count("name" => "a"),
+                                  tags.call.where("id", 3).update_count("name" => "x"), tags.call.where("id", 9).update_count("name" => "x")], driver
+      assert_equal [2, 0], [tags.call.where("id", "<", 3).delete_count, tags.call.delete_count], driver
+      assert_nil tags.call.update_count({})
+    end
   end
 
   def test_an_insert_that_the_database_leaves_out

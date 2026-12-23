@@ -253,6 +253,29 @@ class StudioGeneratorsTest < Minitest::Test
     Lyn::Db::Migrator.define_method(:run, broken) if broken
   end
 
+  # "Overwrite" while the app has the page loaded, and names that make trouble: a table with a space, very many columns
+  # with long names, more rows than a page shows
+  def test_overwrite_and_a_table_of_many_long_columns
+    names = (1..300).map { |i| "a_rather_long_name_of_a_column_that_goes_on_and_on_#{i}" }
+    app = app_with("CREATE TABLE wide (id INTEGER PRIMARY KEY, #{names.map { |n| "#{n} TEXT" }.join(', ')})", "CREATE TABLE \"my table\" (id INTEGER PRIMARY KEY, a TEXT)")
+    101.times { |i| Lyn::Db.table("wide").insert(names.first => "first #{i}", names.last => "last #{i}") }
+    [false, true, false].each_with_index do |virtual, i|
+      status, res = crud(app, { model: "wide", virtual: virtual, force: i.positive? })
+      assert_equal [200, true], [status, res["ok"]], res.to_s
+      page = app.handle(request("GET", "/wide"))
+      assert_equal 200, page.status
+      assert_includes page.body_string, "last 100"
+      refute_includes page.body_string, "last 1<" unless virtual
+    end
+    list = rpc(app, "list_wide", "last 1", names.last, "asc", 99)[1]["result"]
+    assert_equal [12, 1, "last 1"], [list["total"], list["page"], list["items"][0][names.last]]
+    assert_equal 200, rpc(app, "save_wide", 1, names.to_h { |n| [n, "x"] })[0]
+    assert_equal ["x"], Lyn::Db.table("wide").where("id", 1).first.values_at(*names).uniq
+    status, res = crud(app, { model: "my table" })
+    assert_equal 422, status
+    assert_match(/my table/, res["error"])
+  end
+
   def test_the_same_page_twice_at_once
     app = app_with
     answers = 4.times.map { Thread.new { crud(app, { model: "Note", fields: "text:string" }) } }.map(&:value)
