@@ -214,6 +214,15 @@ class CommonHardeningTest < Minitest::Test
     assert_equal "https://idp.example/x",
                  Lyn::Http::Response.redirect("https://idp.example/x", allow_external: true).headers["location"]
 
+    # What a header is written without mustn't hide the second slash
+    ["/\0/other.example", "/\t/other.example", "/\r\n/other.example", "/\x01/other.example", "\0//other.example", " \0 //other.example",
+     "ht\0tps://other.example", "/\0\\other.example"].each do |url|
+      assert_raises(ArgumentError, url.inspect) { Lyn::Http::Response.redirect(url) }
+      assert_raises(ArgumentError, url.inspect) { Lyn::Runtime::Page.redirect(url) }
+    end
+    assert_equal "/caf\u00e9?q=a b", Lyn::Http::Response.redirect("/caf\u00e9?q=a b").headers["location"]
+    assert_equal "/x", Lyn::Http::Response.redirect("/x\0").headers["location"], "stays on the site either way"
+
     Lyn::Runtime::Page.reset!
     assert_raises(ArgumentError) { Lyn::Runtime::Page.redirect("//evil.example") }
     Lyn::Runtime::Page.redirect(nil)
