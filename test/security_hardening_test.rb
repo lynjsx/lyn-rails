@@ -641,6 +641,41 @@ class SecurityHardeningTest < Minitest::Test
     assert_same txt, txt.validate!(mimes: ["text/plain"])
   end
 
+  # A file named in Japanese lost its whole name, and with it the extension: "unsupported file extension"
+  def test_a_form_with_names_that_are_not_ascii
+    part = ->(disposition, data) { "--xy\r\nContent-Disposition: form-data; #{disposition}\r\n\r\n".b + data.b + "\r\n".b }
+    body = part.('name="titré"', "hé") + part.('name="photo"; filename="写真.png"', "\x89PNG\r\n\x1A\n") +
+           part.('filename="résumé.pdf"; name="cv"', "%PDF-1") + part.('name="latin"', "caf\xE9") + "--xy--\r\n"
+    form = Lyn::Http::Request.build(method: "POST", path: "/", headers: { "content-type" => "multipart/form-data; boundary=xy" }, body: body)
+    assert_equal({ "titré" => "hé", "latin" => "caf\u{FFFD}" }, form.params)
+    assert_equal({ "photo" => "写真.png", "cv" => "résumé.pdf" }, form.files.transform_values(&:filename))
+    form.file("photo").validate!(extensions: %w[png])
+  end
+
+  # Revoked tokens: a list that can't be read must not mean "nothing is on it"
+  def test_a_revoked_token_stays_out_when_the_list_cannot_be_read
+    dir = Dir.mktmpdir
+    Lyn::Cache.use(Lyn::Cache::FileStore.new(dir))
+    gone, good = Array.new(2) { Lyn::Auth.sign_token({ "id" => 1 }, purpose: "api") }
+    assert Lyn::Auth.revoke_token(gone)
+    assert_nil Lyn::Auth.verify_token(gone, purpose: "api")
+    File.write(Dir.glob("#{dir}/*.cache").first, "") # (as a power cut can leave it)
+    assert_nil Lyn::Auth.verify_token(gone, purpose: "api")
+    assert_equal 1, Lyn::Auth.verify_token(good, purpose: "api")["id"]
+    # Redis that hangs up: no answer isn't "there is no such key"
+    ["", "$4\r\ntr"].each do |answer|
+      server = TCPServer.new("127.0.0.1", 0)
+      thread = Thread.new { server.accept.then { |io| io.readpartial(1000); io.write(answer); io.close } }
+      Lyn::Cache.use(Lyn::Cache::RedisStore.new(port: server.addr[1]))
+      assert_nil Lyn::Auth.verify_token(good, purpose: "api"), answer
+      thread.join
+      server.close
+    end
+  ensure
+    Lyn::Cache.reset!
+    FileUtils.remove_entry(dir)
+  end
+
   def test_19_live_channel_cap_and_security_headers
     app = make_app
     many = (1..65).map { |i| "c#{i}" }.join(",")

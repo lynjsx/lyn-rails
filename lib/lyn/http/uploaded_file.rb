@@ -21,7 +21,7 @@ module Lyn
       # A filename as the client sent it, reduced to its last path part (either separator: a Windows browser
       # may send C:\\Users\\x\\..\\evil.php), without control characters
       def self.clean_filename(name)
-        base = name.to_s.encode("UTF-8", invalid: :replace, undef: :replace, replace: "")
+        base = name.to_s.dup.force_encoding(Encoding::UTF_8).scrub("")
                    .split(%r{[/\\]}).last.to_s
                    .gsub(/[\x00-\x1F\x7F]/, "")
                    .strip

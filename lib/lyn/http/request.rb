@@ -412,10 +412,11 @@ module Lyn
           next unless head && data
           data = data.sub(/\r?\n\z/, "")
 
-          disp = head[/Content-Disposition:\s*([^\r\n]+)/i, 1].to_s
-          name = disp[/name="([^"]+)"/i, 1]
+          # (names are UTF-8, as browsers send them)
+          disp = head[/Content-Disposition:\s*([^\r\n]+)/i, 1].to_s.force_encoding(Encoding::UTF_8).scrub
+          name = disp[/(?:\A|[;\s])name="([^"]+)"/i, 1] # (filename="..." may come first)
           next unless name
-          filename = disp[/filename="([^"]*)"/i, 1]
+          filename = disp[/(?:\A|[;\s])filename="([^"]*)"/i, 1]
           ctype = head[/Content-Type:\s*([^\r\n]+)/i, 1]&.strip
 
           if filename && !filename.empty?
@@ -426,7 +427,7 @@ module Lyn
               bytes: data
             )
           else
-            @multipart_fields[name] = data.force_encoding("UTF-8")
+            @multipart_fields[name] = data.force_encoding(Encoding::UTF_8).scrub
           end
         end
       end
