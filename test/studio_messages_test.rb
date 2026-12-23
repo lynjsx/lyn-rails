@@ -122,7 +122,7 @@ class StudioMessagesTest < Minitest::Test
     res = admin(app, "POST", "/api/rbac/permissions", { key: "app:#{SECRET}@host" })
     assert_equal 422, res.status
     clean(parse(res), "rbac/permissions")
-    Lyn::Db.connection.singleton_class.send(:define_method, :query) { |*| raise SAYS }
+    Lyn::Db.connection.singleton_class.send(:define_method, :query) { |sql, *rest| /SELECT 1 AS ok/.match?(sql) ? raise(SAYS) : super(sql, *rest) }
     ["rbac", "rbac/inspect?userId=1"].each { |action| assert_equal [500, SHOWN], admin(app, "GET", "/api/#{action}").then { |r| [r.status, parse(r)["error"]] }, action }
   end
 

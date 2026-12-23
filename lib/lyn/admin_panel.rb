@@ -252,7 +252,15 @@ module Lyn
       end
 
       # Hydrate active user (from admin session cookie, auth_resolver, or middleware)
-      active_user = resolve_active_user(request)
+      active_user = begin
+        resolve_active_user(request)
+      rescue StandardError => e
+        # Not known who it is: nobody gets in, unless a guard or require_login: false decides, or the console has a
+        # sign-in of its own (which then asks)
+        return with_security_headers(accounts_unreachable(e, request, is_api)) unless @guard || @require_login == false || @authenticate || self.class.env_credentials?
+        log_error(e, request)
+        nil
+      end
 
       Lyn::Auth.with_user(active_user) do
         if (refused = access_error(request, is_api, active_user))
@@ -763,8 +771,20 @@ module Lyn
     rescue AuthError, RpcError => e
       Http::Response.json({ "ok" => false, "error" => Studio::Mask.message(e.message) }, status: e.status)
     rescue StandardError => e
-      msg = (@allow_loopback_dev || @project.config.debug?) ? Studio::Mask.message(e.message) : "Internal Server Error"
+      log_error(e, request)
+      msg = tells_errors?(request) ? Studio::Mask.message(e.message) : "Internal Server Error"
       Http::Response.json({ "ok" => false, "error" => msg }, status: 500)
+    end
+
+    # Whether an answer may say what failed: in development, to a visitor at this computer (as Http::App#tells_errors?)
+    def tells_errors?(request)
+      (@allow_loopback_dev || @project.config.debug?) && request.local_visitor?
+    end
+
+    def log_error(error, request)
+      @project.config.error_logger&.call(error, request)
+    rescue StandardError
+      nil
     end
 
     # -------------------------------------------------------------------------
@@ -864,7 +884,7 @@ module Lyn
         "loggedIn" => logged_in,
         "loginAvailable" => has_auth_backend?,
         "user" => user_summary,
-        "framework" => Lyn::PortInfo.framework,
+        "framework" => Lyn::PortInfo.framework(@project.config.extension),
         "features" => Lyn::PortInfo::ADMIN_FEATURES,
         "text" => Lyn::PortInfo.admin_text,
         "rbacSummary" => {
@@ -959,7 +979,8 @@ module Lyn
         Http::Response.json(body, status: e.status)
       rescue StandardError => e
         ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0).round(2)
-        msg = (@allow_loopback_dev || @project.config.debug?) ? Studio::Mask.message(e.message) : "Internal Server Error"
+        log_error(e, request)
+        msg = tells_errors?(request) ? Studio::Mask.message(e.message) : "Internal Server Error"
         Http::Response.json({ "ok" => false, "status" => 500, "error" => msg, "durationMs" => ms }, status: 500)
       end
     end
@@ -1198,6 +1219,14 @@ module Lyn
           status: 429,
           headers: { "retry-after" => retry_in.to_s }
         )
+      end
+
+      unless @authenticate || self.class.env_credentials?
+        begin
+          users_table_there?
+        rescue StandardError => e
+          return accounts_unreachable(e, request, true)
+        end
       end
 
       body = Http::JsonBody.of(request)
@@ -1515,7 +1544,12 @@ module Lyn
         return nil
       end
 
-      needs_login = should_require_login?
+      # Without an answer nobody gets in, the developer included: "no accounts" would open the console
+      needs_login = begin
+        should_require_login?
+      rescue StandardError => e
+        return accounts_unreachable(e, request, is_api)
+      end
       admin_sess = admin_session_user(request)
 
       if @ability
@@ -1573,7 +1607,15 @@ module Lyn
       return @require_login unless @require_login.nil?
       return true if @ability || @authenticate || self.class.env_credentials?
 
-      has_db_users_table?
+      users_table_there?
+    end
+
+    # Whether the app has accounts can't be told until its database answers
+    def accounts_unreachable(error, request, is_api)
+      log_error(error, request)
+      reason = "The accounts can't be read (often because the database can't be reached), so Lyn can't check who may use this console. The server's terminal or log has the reason."
+      return Http::Response.json({ "ok" => false, "error" => reason }, status: 503) if is_api
+      Http::Response.html(render_forbidden_html(reason), status: 403)
     end
 
     def has_auth_backend?
@@ -1581,9 +1623,14 @@ module Lyn
     end
 
     def has_db_users_table?
-      Lyn::Db.connected? && Lyn::Db.table_exists?(Lyn::Auth.table_name)
+      users_table_there?
     rescue StandardError
       false
+    end
+
+    # As above, but a database that can't answer is an error, not "no"
+    def users_table_there?
+      Lyn::Db.connected? && Lyn::Db.connection.table_there?(Lyn::Auth.table_name)
     end
 
     # The console is open without a password only at this computer (Http::LocalVisitor)

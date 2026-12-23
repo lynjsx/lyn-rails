@@ -81,7 +81,7 @@ Session cookies are signed with a secret key. Whoever knows it can sign a cookie
 Lyn uses `Lyn::Auth.secret` when you set it, else the `LYN_APP_SECRET` environment variable, else `APP_KEY` (the random
 key that `lynr new` writes to `.env`):
 
-- **In production** (when `APP_ENV`, `RACK_ENV`, `RAILS_ENV` or `LYN_ENV` is `production`), a missing secret is
+- **In production** ([what counts as production](cli.md#development-or-production)), a missing secret is
   an error. Signing a session raises
   `Lyn::Error: LYN_APP_SECRET is not set: set it (or Lyn::Auth.secret) to a long random value`.
 - **In development**, Lyn prints a warning and signs with a random key that lasts until the process exits. Every

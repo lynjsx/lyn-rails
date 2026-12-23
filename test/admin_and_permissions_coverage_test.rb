@@ -415,12 +415,11 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
       assert_equal 200, app_db.handle(build_req("POST", "/_lyn/admin/api/login", body: { "email" => "uhandle", "password" => "provpass" }, headers: hdr)).status
 
       # has_db_users_table? rescue StandardError branch
-      orig_te = Lyn::Db.method(:table_exists?)
-      Lyn::Db.define_singleton_method(:table_exists?) { |_| raise RuntimeError, "db broken" }
+      Lyn::Db.connection.define_singleton_method(:table_there?) { |_| raise "db broken" }
       begin
         refute app_db.admin_panel.send(:has_db_users_table?)
       ensure
-        Lyn::Db.define_singleton_method(:table_exists?, orig_te)
+        Lyn::Db.connection.singleton_class.remove_method(:table_there?)
       end
       Lyn::Db.reset!
 

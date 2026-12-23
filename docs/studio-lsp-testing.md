@@ -61,7 +61,7 @@ HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn 
 
 HMR is strictly a local development feature:
 
-- Passing `--no-hot` to `lynr serve` or running with `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`,
+- Passing `--no-hot` to `lynr serve` or running [in production](cli.md#development-or-production),
   also when only `.env` says so,
   omits `<meta name="lyn-hmr">` and `hmr.js`, keeps static pages at **0 bytes of JS**, and returns `404` for
   `/_lyn/hmr`.

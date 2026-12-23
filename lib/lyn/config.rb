@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require_relative "source_file"
 
 module Lyn
   class Config
@@ -10,7 +11,7 @@ module Lyn
                   :csrf_verifier, :auth_resolver, :impersonation_resolver, :rpc_guard,
                   :studio_hosts, :allowed_origins, :trusted_proxies, :max_body_bytes, :login_path,
                   :security_headers, :error_logger, :require_service_signature, :max_json_bytes, :hsts,
-                  :migrations_dir, :middleware, :name, :components_dir, :database, :port
+                  :migrations_dir, :middleware, :name, :components_dir, :extension, :database, :port
     attr_writer :service_secret
 
     # Peers whose X-Forwarded-For is believed: loopback and private networks (a reverse proxy on the same host or LAN)
@@ -61,6 +62,7 @@ module Lyn
       @migrations_dir = nil       # lyn.json "migrations"; nil: database/migrations (db/migrations in older apps)
       @middleware = [] # names of middleware `lynr serve` installs (lyn.json "middleware"), see Lyn::Middleware
       @name = nil                 # lyn.json "name": the app's name, the Admin Console's title ("<name> Admin")
+      @extension = SourceFile::EXTENSIONS.first # lyn.json "extension": what the generators name source files
       @components_dir = nil       # lyn.json "components"; nil: components/ in the first source folder
       @database = nil             # lyn.json "database": the SQLite file used when the bootstrap connects none
       @port = nil                 # lyn.json "port": what `lynr serve` listens on without --port (8080)
@@ -95,7 +97,8 @@ module Lyn
 
     def database_path
       return nil if @database.nil? || @database.to_s.empty?
-      File.expand_path(@database.to_s, @root)
+      # ("sqlite:database/app.sqlite", as other ports write it, is the file, not a new one of that name)
+      File.expand_path(@database.to_s.sub(%r{\Asqlite:(?://(?=/))?}i, ""), @root)
     end
 
     DEFAULT_PORT = 8080
@@ -138,10 +141,26 @@ module Lyn
       text.to_s.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD").split(/\r?\n/).map { |l| log_safe(l) }.join("\n    | ")
     end
 
-    # LYN_ENV / APP_ENV / RAILS_ENV / RACK_ENV says production
+    STAGE_KEYS = %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].freeze
+    DEVELOPMENT = %w[development dev local test testing].freeze
+
+    # Whether LYN_ENV, APP_ENV, RAILS_ENV or RACK_ENV says that this isn't a developer's computer: production, prod, and
+    # every name that isn't known (staging, preview, a typing mistake), as nobody but the developer may have Studio and
+    # error details. So the environments a Rails app adds count as production too. Nothing set: development.
     def self.production?
-      %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].any? { |k| ENV[k].to_s.downcase == "production" }
+      return true if Env.unreadable?
+      STAGE_KEYS.any? do |key|
+        stage = ENV[key].to_s.dup.force_encoding(Encoding::UTF_8).scrub.strip
+        next false if stage.empty? || DEVELOPMENT.include?(stage.downcase)
+        unknown_stage(key, stage) unless %w[production prod].include?(stage.downcase)
+        true
+      end
     end
+
+    def self.unknown_stage(key, stage)
+      report("#{key}=#{log_safe(stage)[0, 60]} counts as production. Where you develop, write local, development or test")
+    end
+    private_class_method :unknown_stage
 
     # Reads lyn.json (docs/project-structure.md). path: the file, or its folder. A key with a wrong value is named once
     # and its default used, and the other keys still count (`lynr check` fails until it is right). Three stop the app,
@@ -243,6 +262,7 @@ module Lyn
       read(data, "cache", "a folder's path", path) { |v| @cache_dir = v }
       read(data, "public", "a folder's path", path) { |v| @public_dir = v }
       read(data, "components", "a folder's path", path) { |v| @components_dir = v }
+      read(data, "extension", SourceFile::EXTENSIONS.map { |e| "\"#{e}\"" }.join(" or "), ->(v) { SourceFile::EXTENSIONS.include?(v) }) { |v| @extension = v }
       read(data, "migrations", "a folder's path", path) { |v| @migrations_dir = v }
       read(data, "database", "the path of an SQLite file", path) { |v| @database = v }
       port = ->(v) { (v.is_a?(Integer) || (v.is_a?(String) && v.match?(/\A\d{1,5}\z/))) && v.to_i.between?(1, 65_535) }

@@ -186,9 +186,9 @@ a real run of a CSV import (defined [below](#live-progress-bar-in-ui-components)
 with `max_attempts: 3`:
 
 ```text
-status "queued",  attempts 1, message "Retry 1/3: Row 3: missing email"
-status "queued",  attempts 2, message "Retry 2/3: Row 3: missing email"
-status "failed",  attempts 3, message "Failed: Row 3: missing email"
+status "queued",  attempts 1, message "Retry 1/3: The job failed"
+status "queued",  attempts 2, message "Retry 2/3: The job failed"
+status "failed",  attempts 3, message "The job failed"
 ```
 
 Each retry runs the **whole block again** from the start. Write jobs so that running them twice does no harm
@@ -196,10 +196,16 @@ Each retry runs the **whole block again** from the start. Write jobs so that run
 
 ### Dead letters
 
-A job that used all its attempts keeps status `"failed"`, with the last error in `"error"`. In production,
-`job_progress` and live events show browsers only that the job failed; the real error (which may hold paths or SQL) is in
-`Lyn::Queue.failed_jobs`. List them with
-`Lyn::Queue.failed_jobs` (full job records), or open **Lyn Studio → Database → Queue & Jobs**.
+A job that used all its attempts keeps status `"failed"`, with the last error in `"error"`.
+What pages can read of it (`job_progress` and the live events) is only "The job failed", in development too: the real error
+may hold paths, SQL or an address with its password. It is in the worker's log, in `Lyn::Queue.failed_jobs` (full job
+records) and in Lyn Studio. An error that is meant for visitors is told: `raise Lyn::RpcError, "Row 3 has no email"`.
+
+A record that can't be read (written by another program, or cut off) becomes a failed job, and the others still run. A job
+that finished while its database didn't answer is written down as finished as soon as it does, so it doesn't run twice.
+
+List the failed ones with
+`Lyn::Queue.failed_jobs`, or open **Lyn Studio → Database → Queue & Jobs**.
 
 Lyn has no "retry this failed job" command. To try again, dispatch a new job with the same name and payload; the
 old record stays in the failed list as history. This admin page shows the counts live and offers a Retry button:
@@ -469,11 +475,11 @@ and the failed ones. The same data is available as JSON (real output after the e
 
 ```bash
 curl -s http://127.0.0.1:8741/_lyn/studio/api/queue
-# {"queued":0,"running":0,"completed":3,"failed":1,"recent":[{"id":"job_48763ad07e37","name":"import_contacts",
-#  "status":"failed","message":"Failed: Row 3: missing email",...}, ...]}
+# {"connected":true,"initialized":true,"stats":{"pending":0,"delayed":0,"reserved":0,"failed":1,"queues":{}},
+#  "jobs":[],"failed":[{"id":...,"name":"import_contacts","error_message":"Row 3: missing email",...}],"progress":[...]}
 ```
 
-`Lyn::Queue.stats` returns the same Hash in Ruby.
+`Lyn::Queue.stats` returns the counts and the most recent jobs in Ruby.
 
 ## Cron Task Scheduler (`Lyn::Schedule`)
 
@@ -554,8 +560,9 @@ The five fields of a cron expression are `minute hour day-of-month month day-of-
 
 Each field may be `*` (any), a number, a range `a-b`, a step `*/n` ("every n") or `a-b/n` ("every n in this range"), or a
 comma list of those (`0,30`). Names (`MON`, `JAN`) and shortcuts like `@daily` can't be read. **A task whose expression has
-a part that can't be read never runs**: Lyn prints a warning when it is registered, and `Lyn::Schedule.problem(expression)`
-and Studio's list say which part it is. (Up to 0.11.1 such a part counted as a number, mostly 0: `0 9 * * MON` ran on
+a part that can't be read never runs**, and neither does one whose time (`daily_at("...", "25:00")`) or time zone can't be
+read. The app starts all the same, and the other tasks run: Lyn prints a warning when the task is registered,
+`lynr schedule:list` and Studio's list say which part it is, and `schedule:run` reports it as failed. (Up to 0.11.1 such a part counted as a number, mostly 0: `0 9 * * MON` ran on
 Sundays, `1-30/5` was `1-30`, and `7` never came.) Use `Lyn::Schedule.matches?` to check one:
 
 ```ruby

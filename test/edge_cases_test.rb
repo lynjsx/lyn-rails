@@ -89,7 +89,7 @@ class EdgeCasesTest < Minitest::Test
     write("database/migrations/002_seed.sql", "INSERT INTO posts (title) VALUES ('one\r\ntwo');\r\n-- down\r\nDELETE FROM posts;\r\n")
     write("lyn.json", crlf.(JSON.pretty_generate("name" => "Win", "pages" => "ui/pages", "bootstrap" => "app/boot.rb", "database" => "database/app.sqlite")))
     app = Lyn::Http::App.from_config(@dir, hot: true)
-    assert_equal ["Sh\u00f6p", "abcdefghijklmnop", "caf\xE9".b], %w[APP_NAME MAIL_TOKEN LATIN].map { |k| ENV[k] }.then { |a, b, c| [a, b, c.b] }
+    assert_equal ["Sh\u00f6p", "abcdefghijklmnop", "caf\u00e9"], %w[APP_NAME MAIL_TOKEN LATIN].map { |k| ENV[k] }
     page = app.handle(request("GET", "/"))
     assert_equal 200, page.status, page.body_string
     assert_includes page.body_string, "<h1>Hello</h1>"

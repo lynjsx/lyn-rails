@@ -172,7 +172,7 @@ module Lyn
     # prints it, a form or a URL's query, a page's fields, and password hashes and signed tokens anywhere
     def redact_text(text, secrets)
       text = forget(secrets, utf8(text))
-      mask = ->(m) { sensitive?(decoded(m[:key])) ? "#{m[:before]}#{MASK}" : m[0] }
+      mask = ->(m) { sensitive?(decoded(m[:key])) || address_with_secret?(m[0][m[:before].length..]) ? "#{m[:before]}#{MASK}" : m[0] }
       # "password": "abc or password: "abc, whose end may be missing
       text = text.gsub(/(?<before>(?:"(?<key>(?:[^"\\]|\\.)*+)"\s*(?::|=>)|\b(?<key>\w+):)\s*)(?:"(?:[^"\\]|\\.)*+"?|[^\s,}\]"\[{:]+)/m) { mask.($~) }
       # "tokens": [... or "args": [...: where it ends isn't known, and arguments go by position. All that follows goes
@@ -271,7 +271,7 @@ module Lyn
             out["…"] = "(#{value.size - 100} more)"
             break
           end
-          out[k.to_s] = sensitive?(k.to_s) ? MASK : sanitize(v, depth + 1)
+          out[k.to_s] = sensitive?(k.to_s) || (v.is_a?(String) && address_with_secret?(v)) ? MASK : sanitize(v, depth + 1)
         end
         out
       when Array then value.first(100).map { |v| sanitize(v, depth + 1) }
@@ -279,6 +279,12 @@ module Lyn
       when Numeric, true, false, nil then value
       else value.class.name
       end
+    end
+
+    # /reset?token=abc as the value of another name (next, return_to), encoded or not. (Of a text only its first part is
+    # looked at that has no space: a letter with an address in it isn't one.)
+    def address_with_secret?(value)
+      (value.include?("?") || value.include?("%")) && value.length <= 4096 && !value.match?(/\s/) && Studio::Mask.holds_secret?(value) { |name| sensitive?(name) }
     end
 
     def sensitive?(key)

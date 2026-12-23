@@ -127,6 +127,11 @@ module Lyn
           raise Error, "Fetching the user failed (HTTP #{status})" if status.to_i >= 400
           raw = parse_json(body)
           profile = conf[:map].call(raw).transform_keys(&:to_s)
+          # Everyone without an id would share one account
+          id = profile["id"]
+          unless (id.is_a?(String) && !id.strip.empty?) || id.is_a?(Integer)
+            raise Error, "The provider's answer has no id for this user, so the sign-in was refused"
+          end
           if profile["email"].nil? && conf[:emails_url]
             _s, list = http.call("GET", conf[:emails_url], auth, nil)
             emails = JSON.parse(list.to_s) rescue [] # rubocop:disable Style/RescueModifier

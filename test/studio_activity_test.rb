@@ -231,7 +231,6 @@ class StudioActivityTest < Minitest::Test
     end
     ["* * * * *", "0-59/1 0 1 1 0", "*/5,7 1-3,9 */2 1,12 0-7"].each { |expression| assert_nil Lyn::Schedule.problem(expression) }
     assert_match(/3 fields, not 5/, Lyn::Schedule.problem("not a cron"))
-    assert_raises(ArgumentError) { Lyn::Schedule.cron("x", "not a cron") { } }
     assert_equal "Invalid cron expression", studio(@app, "schedules")[1]["tasks"][0]["problem"][0, 23], "and the others are still listed"
   end
 
@@ -392,6 +391,7 @@ class StudioActivityTest < Minitest::Test
     assert_equal ["failed", "No lock against overlapping: can't reach redis://••••••••@10.0.0.9"], [result["status"], Store.reason(result["error"])]
     # It goes down while the task runs: the task ran all the same
     Lyn::Cache.use(Class.new { def add(*, **) = true
+                               def get(*) = Process.pid
                                def forget(*) = raise("gone") }.new)
     _out, err = capture_io { assert_equal %w[alone other], Lyn::Schedule.run_due! }
     assert_match(/alone: the lock against overlapping stays until it expires: RuntimeError: gone/, err)

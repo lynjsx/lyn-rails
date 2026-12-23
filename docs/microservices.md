@@ -251,7 +251,7 @@ set also refuses **unsigned** RPC; elsewhere, set `config.require_service_signat
 `500 {"ok":false,"error":"Service secret not configured"}`.
 
 The receiving side reads `LYN_SERVICE_SECRET` when it checks a call, so a secret loaded from `.env` in
-`app/boot.rb` counts. In production (`LYN_ENV`/`RACK_ENV`/`RAILS_ENV`/`APP_ENV` = `production`),
+`app/boot.rb` counts. In production ([what counts](cli.md#development-or-production)),
 `lynr serve --split=<role>` refuses to start a service node without a secret.
 
 A signature proves who sent a request; it does not hide it. Use `https://` URLs between machines.

@@ -220,7 +220,7 @@ class CommonHardeningTest < Minitest::Test
       assert_raises(ArgumentError, url.inspect) { Lyn::Http::Response.redirect(url) }
       assert_raises(ArgumentError, url.inspect) { Lyn::Runtime::Page.redirect(url) }
     end
-    assert_equal "/caf\u00e9?q=a b", Lyn::Http::Response.redirect("/caf\u00e9?q=a b").headers["location"]
+    assert_equal "/caf%C3%A9?q=a b", Lyn::Http::Response.redirect("/caf\u00e9?q=a b").headers["location"]
     assert_equal "/x", Lyn::Http::Response.redirect("/x\0").headers["location"], "stays on the site either way"
 
     Lyn::Runtime::Page.reset!

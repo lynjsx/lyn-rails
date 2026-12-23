@@ -37,7 +37,7 @@ module Lyn
           runs = store.runs
           keys = ActivityStore.task_keys(tasks)
           tasks.each_with_index.map do |task, index|
-            problem = Schedule.problem(task.expression)
+            problem = Schedule.problem_of(task)
             run = runs[keys[index]]
             { "id" => id(index, task), "name" => Text.utf8(task.name), "description" => nil, "expression" => Text.utf8(task.expression),
               "timezone" => zone_name(task.timezone), "problem" => problem && Mask.message(problem),
@@ -80,7 +80,29 @@ module Lyn
           { "status" => "failed", "durationMs" => nil, "error" => error }
         end
 
+        # Removes the request files of servers that died before they could. (An hour old: another container may share the
+        # folder, and its processes can't be seen from here)
+        def sweep(dir = PrivateDir.temp("task-runs"))
+          Dir.children(dir).each do |name|
+            pid = name[/\A(\d+)-\h{24}\.json\z/, 1] || (name.match?(/\A\h{24}\.json\z/) && "0") or next
+            file = File.join(dir, name)
+            File.delete(file) if File.mtime(file) < Time.now - 3600 && !alive?(pid.to_i)
+          rescue SystemCallError
+            nil
+          end
+        rescue SystemCallError, Lyn::Error
+          nil
+        end
+
         private
+
+        def alive?(pid)
+          pid.positive? && Process.kill(0, pid) == 1
+        rescue Errno::EPERM
+          true
+        rescue SystemCallError
+          false
+        end
 
         def skipped
           { "status" => "skipped", "durationMs" => nil, "error" => STILL_RUNNING }
@@ -107,7 +129,8 @@ module Lyn
           return result_of(self.class.failed("Studio runs a task as `lynr schedule:run` does, and that needs a lyn.json: there is none in #{project.config.root}"))
         end
         # The id goes in a file and the result comes back in it: a name can have characters that a command line can't
-        file = File.join(PrivateDir.temp("task-runs"), "#{SecureRandom.hex(12)}.json")
+        self.class.sweep
+        file = File.join(PrivateDir.temp("task-runs"), "#{Process.pid}-#{SecureRandom.hex(12)}.json")
         File.open(file, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(JSON.generate({ "id" => id })) }
         waiter = waiting_for(start(config, file), self.class.find(id))
         waiter.join(alone ? @wait_alone : @wait)
@@ -123,10 +146,10 @@ module Lyn
         ended = waiter.value
         why = ended.signaled? ? "signal #{ended.termsig}" : "exit code #{ended.exitstatus}"
         result_of(self.class.failed("The task ended its process (#{why})"))
-      rescue SystemCallError => e
+      rescue SystemCallError, Lyn::Error => e
         result_of(self.class.failed("The task didn't run: #{Mask.message(e.message)}"))
       ensure
-        File.delete(file) if file && File.exist?(file)
+        (File.delete(file) rescue nil) if file # (the task may have deleted it)
       end
 
       private

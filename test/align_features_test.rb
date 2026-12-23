@@ -433,6 +433,30 @@ class AlignFeaturesTest < Minitest::Test
     Lyn::Auth.secret = nil
   end
 
+  def test_oauth_refuses_a_profile_without_an_id
+    Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
+    oauth = Lyn::Auth::OAuth
+    oauth.reset!
+    oauth.provider(:github, client_id: "cid", client_secret: "csecret", redirect_uri: "http://localhost/cb")
+    answer = nil
+    oauth.http = ->(_method, url, _headers, _body) { [200, url.include?("access_token") ? '{"access_token":"gho_1"}' : answer] }
+    res = oauth.redirect(:github, req: nil)
+    state = URI.decode_www_form(URI(res.headers["location"]).query).to_h["state"]
+    req = Lyn::Http::Request.build(method: "GET", path: "/cb?code=c1&state=#{state}", headers: { "Cookie" => res.headers["set-cookie"][/\A[^;]+/] })
+    ['{"email":"a@x.io"}', '{"id":null}', '{"id":""}', '{"id":"  "}', '{"id":true}', '{"id":1.5}', '{"id":{"a":1}}', '{"id":[42]}'].each do |body|
+      answer = body
+      e = assert_raises(oauth::Error, body) { oauth.callback(:github, req) }
+      assert_match(/no id for this user/, e.message)
+    end
+    { '{"id":42,"email":"a@x.io"}' => "42", '{"id":0,"email":"a@x.io"}' => "0", '{"id":"u-1","email":"a@x.io"}' => "u-1" }.each do |body, id|
+      answer = body
+      assert_equal id, oauth.callback(:github, req)["id"]
+    end
+  ensure
+    Lyn::Auth::OAuth.reset!
+    Lyn::Auth.secret = nil
+  end
+
   def test_oauth_email_is_only_an_address_the_provider_verified
     Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
     oauth = Lyn::Auth::OAuth
@@ -669,7 +693,8 @@ class AlignFeaturesTest < Minitest::Test
     assert_operator Lyn::Queue.stats["queued"], :>=, 1, "the job task dispatched its job"
     nxt = Lyn::Schedule.next_runs(Lyn::Schedule.tasks.first, from: Time.utc(2026, 1, 1, 1, 0)).first
     assert_equal Time.utc(2026, 1, 2, 0, 0), nxt.utc
-    assert_raises(ArgumentError) { Lyn::Schedule.cron("bad", "* * *") {} }
+    _o, err = capture_io { Lyn::Schedule.cron("bad", "* * *") {} }
+    assert_includes err, "bad will not run: Invalid cron expression \"* * *\": it has 3 fields, not 5"
   ensure
     Lyn::Schedule.reset!
     Lyn::Queue.reset!

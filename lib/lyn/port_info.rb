@@ -33,13 +33,14 @@ module Lyn
     COMPONENTS_REPO = "lynjsx/ruby-components"
 
     class << self
-      def framework
+      # extension: the project's, which the generators write
+      def framework(extension = SourceFile::EXTENSIONS.first)
         {
           "name" => "Lyn Ruby",
           "id" => "lyn-ruby",
           "lang" => "ruby",
           "version" => Lyn::VERSION,
-          "fileExt" => ".lynr",
+          "fileExt" => ".#{extension}",
           "runtime" => "Ruby",
           "runtimeVersion" => RUBY_VERSION,
           "componentsRepo" => COMPONENTS_REPO,

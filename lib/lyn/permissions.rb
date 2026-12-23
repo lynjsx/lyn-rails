@@ -300,8 +300,7 @@ module Lyn
         # 1. Scan every `.lynr` source file for JSX `permission="..."`, `is_allowed(...)`, `isAllowed(...)`, `Permissions.allowed?(...)`
         files = project.compiled_files.keys.dup
         project.config.source_paths.each do |dir|
-          next unless Dir.exist?(dir)
-          Dir.glob("**/*.lynr", base: dir).sort.each { |f| files << File.expand_path(File.join(dir, f)) }
+          files.concat(SourceFile.in(dir))
         end
 
         files.uniq.each do |abs_path|

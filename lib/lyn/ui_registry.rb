@@ -7,6 +7,7 @@ require "net/http"
 require "uri"
 require "time"
 require_relative "errors"
+require_relative "source_file"
 
 module Lyn
   # The UI kit (lib/lyn/ui_kit: lynr ui:list / ui:add, Studio's UI Kit) and shareable component bundles
@@ -32,8 +33,8 @@ module Lyn
 
     # [{name, version, category, description, tags, file}]
     def catalog
-      Dir.glob(File.join(DIR, "*.lynr")).sort.map do |file|
-        name = File.basename(file, ".lynr")
+      SourceFile.in(DIR).map do |file|
+        name = SourceFile.name(file)
         info = INFO.fetch(name, { "category" => "General", "tags" => [] })
         { "name" => name, "version" => "1.0.0", "category" => info["category"],
           "description" => File.foreach(file).first.to_s.delete_prefix("#").strip,
@@ -41,23 +42,23 @@ module Lyn
       end
     end
 
-    # Copies a kit component into dest_dir as <Name>.lynr; the path written
-    def add(component, dest_dir, overwrite: false)
+    # Copies a kit component into dest_dir as <Name>.<extension>; the path written
+    def add(component, dest_dir, overwrite: false, extension: SourceFile::EXTENSIONS.first)
       found = catalog.find { |c| c["name"].casecmp?(component.to_s) }
       raise Error, "Unknown UI component '#{component}'. Available: #{catalog.map { |c| c['name'] }.join(', ')}" unless found
-      path = File.join(dest_dir, "#{found['name']}.lynr")
+      path = SourceFile.target(dest_dir, found["name"], extension)
       write_new(path, File.read(found["file"], encoding: "UTF-8"), overwrite)
       path
     end
 
-    # A project .lynr file as a lyn-ui/v1 bundle (it must compile and hold a component). requires: the components of
+    # A project's source file as a lyn-ui/v1 bundle (it must compile and hold a component). requires: the components of
     # other files that it uses, which an app needs as well
     def export(file, meta = {}, requires: [])
       raise Error, "Component file not found: #{file}" unless File.file?(file)
       source = File.read(file, encoding: "UTF-8")
       components = compile!(source, file)
       raise Error, "No Lyn components found in #{file}" if components.empty?
-      name = sanitize_name(meta["name"].to_s.empty? ? File.basename(file, ".lynr").split("_").map(&:capitalize).join : meta["name"])
+      name = sanitize_name(meta["name"].to_s.empty? ? SourceFile.component(file) : meta["name"])
       {
         "schema" => SCHEMA,
         "name" => name,
@@ -71,9 +72,9 @@ module Lyn
       }.merge(requires.empty? ? {} : { "requires" => requires })
     end
 
-    # Installs a bundle (its JSON text) into dest_dir as <Name>.lynr, after checking that it compiles. have: whether the
+    # Installs a bundle (its JSON text) into dest_dir as <Name>.<extension>, after checking that it compiles. have: whether the
     # app has a component of this name, to check what the bundle requires
-    def install(json, dest_dir, overwrite: false, have: nil)
+    def install(json, dest_dir, overwrite: false, have: nil, extension: SourceFile::EXTENSIONS.first)
       bundle = begin
         JSON.parse(json.to_s, max_nesting: 32)
       rescue JSON::ParserError => e
@@ -87,7 +88,7 @@ module Lyn
       check_new!(source, name)
       missing = have ? Array(bundle["requires"]).grep(String).reject { |needed| have.call(needed) } : []
       raise Error, "#{name} needs #{missing.join(', ')}, which this app doesn't have: install that first" if missing.any?
-      path = File.join(dest_dir, "#{name}.lynr")
+      path = SourceFile.target(dest_dir, name, extension)
       write_new(path, source, overwrite)
       path
     end
@@ -159,7 +160,6 @@ module Lyn
     CACHE_TTL = 300
     COMMIT_TTL = 60
     LOCK_FILE = "lyn-ui.lock.json"
-    EXT = ".lynr"
 
     class << self
       # A callable(url) => {status:, body:} used instead of the network (tests)
@@ -225,9 +225,9 @@ module Lyn
       INSTALLING = Mutex.new
       private_constant :INSTALLING
 
-      def install_one(file, dest_dir, repo: DEFAULT_REPO, branch: DEFAULT_BRANCH, overwrite: false, commit: nil, lock_file: nil, have: nil)
+      def install_one(file, dest_dir, repo: DEFAULT_REPO, branch: DEFAULT_BRANCH, overwrite: false, commit: nil, lock_file: nil, have: nil, extension: SourceFile::EXTENSIONS.first)
         file = file.to_s.delete_prefix("/")
-        raise Error, "Only #{EXT} or .lyn-ui.json component files can be installed: '#{file}'" unless component_file?(file)
+        raise Error, "Only .#{SourceFile::EXTENSIONS.join(', .')} or .lyn-ui.json component files can be installed: '#{file}'" unless component_file?(file)
         raise Error, "Not a commit SHA: '#{commit}'" if commit && !commit_sha?(commit)
         pv = preview(file, repo, commit || branch)
         pv["branch"] = validate_branch(branch) if commit
@@ -240,11 +240,11 @@ module Lyn
                        "was changed on the way, nothing was installed"
         end
         path = if pv["kind"] == "bundle"
-                 UiKit.install(pv["bundle"] ? JSON.generate(pv["bundle"]) : pv["source"], dest_dir, overwrite: overwrite, have: have)
+                 UiKit.install(pv["bundle"] ? JSON.generate(pv["bundle"]) : pv["source"], dest_dir, overwrite: overwrite, have: have, extension: extension)
                else
-                 name = UiKit.sanitize_name(File.basename(file, EXT))
+                 name = UiKit.sanitize_name(SourceFile.name(file))
                  UiKit.check_new!(pv["source"], name)
-                 target = File.join(dest_dir, "#{name}#{EXT}")
+                 target = SourceFile.target(dest_dir, name, extension)
                  UiKit.write_new(target, pv["source"], overwrite)
                  target
                end
@@ -280,6 +280,11 @@ module Lyn
         raise Error, "Could not resolve #{repo}@#{branch} to a commit (HTTP #{resp[:status]})" unless sha.is_a?(String) && commit_sha?(sha)
         @commits[key] = [sha.downcase, Time.now.to_f]
         sha.downcase
+      end
+
+      # What a component file of a repository is called: without .lyn-ui.json, or a source file's extension
+      def name_of(file)
+        SourceFile.name(File.basename(file.to_s).delete_suffix(".lyn-ui.json"))
       end
 
       def commit_sha?(ref)
@@ -320,7 +325,7 @@ module Lyn
         image = pick.call("image", :image_file?)
         contrib = entry["contributor"].is_a?(Hash) ? entry["contributor"] : {}
         {
-          "name" => text(entry["name"], File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(EXT)),
+          "name" => text(entry["name"], UiRemote.name_of(file)),
           "version" => text(entry["version"], "1.0.0"),
           "description" => text(entry["description"]),
           "category" => text(entry["category"], "General"),
@@ -378,7 +383,7 @@ module Lyn
           bundle = file.end_with?(".lyn-ui.json")
           dir = File.dirname(file)
           category = dir == "." ? "General" : File.basename(dir).capitalize
-          items << { "name" => File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(EXT), "version" => "1.0.0",
+          items << { "name" => UiRemote.name_of(file), "version" => "1.0.0",
                      "description" => "Component from #{repo} (#{file})", "category" => category, "author" => owner,
                      "website" => "https://github.com/#{owner}", "contributedAt" => "",
                      "tags" => [category.downcase, bundle ? "bundle" : "lyn"], "file" => file, "demo" => nil,
@@ -444,7 +449,7 @@ module Lyn
       end
 
       def component_file?(file)
-        safe_path?(file) && (file.end_with?(EXT) || file.end_with?(".lyn-ui.json"))
+        safe_path?(file) && (SourceFile.source?(file) || file.end_with?(".lyn-ui.json"))
       end
 
       def asset_file?(file)

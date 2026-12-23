@@ -95,9 +95,14 @@ class ScheduleZonesTest < Minitest::Test
   def test_names_need_tzinfo
     had = Object.const_defined?(:TZInfo)
     skip "TZInfo is loaded" if had
-    error = assert_raises(ArgumentError) { Lyn::Schedule.cron("t", "* * * * *", timezone: "Europe/Paris") { nil } }
-    assert_equal 'timezone "Europe/Paris": use an offset ("+09:00") or load the tzinfo gem for zone names', error.message
-    assert_empty Lyn::Schedule.tasks
+    ran = false
+    _, err = capture_io { Lyn::Schedule.cron("t", "* * * * *", timezone: "Europe/Paris") { ran = true } }
+    problem = 'Timezone "Europe/Paris": use an offset ("+09:00") or load the tzinfo gem for zone names'
+    assert_includes err, "t will not run: #{problem}"
+    assert_equal problem, Lyn::Schedule.problem_of(Lyn::Schedule.tasks.first)
+    capture_io { Lyn::Schedule.run_due!(Time.now) }
+    refute ran
+    Lyn::Schedule.reset!
 
     Object.const_set(:TZInfo, Module.new.tap { |m| m.const_set(:Timezone, Class.new { def self.get(name) = name == "Europe/Paris" ? Paris.new : raise(ArgumentError, "no zone #{name}") }) })
     make_app

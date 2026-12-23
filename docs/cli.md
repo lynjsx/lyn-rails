@@ -160,8 +160,7 @@ refresh needed:
   `app/boot.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
   when changing startup configuration.
 
-What changes with `--no-hot` (or in production when `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`, in the
-environment or in the `.env` that `app/boot.rb` loads):
+What changes with `--no-hot` (or [in production](#development-or-production)):
 
 ```bash
 lynr serve --no-hot
@@ -177,6 +176,24 @@ lynr serve --no-hot
 - An unexpected error in a server function or endpoint answers `{"ok":false,"error":"Internal Server Error"}`
   instead of the real message and stack trace. This is what you want in production, because error messages can
   reveal details about your code.
+
+### Error details are for this computer
+
+While you develop, the answer to an unexpected error says what went wrong: a page with the message, the line of the `.lynr`
+file and the stack, or JSON with the message for a server function and an endpoint. Only a browser on this computer gets
+them, by the same rule as Lyn Studio. Everybody else, such as a phone in your network or a visitor of a tunnel, gets
+status 500 and a plain answer without them. The terminal always has the details. Passwords and keys in a message are
+hidden for everybody. What your code tells its visitors (`Lyn::RpcError`, a validation error) is told to everybody.
+
+### Development or production
+
+Lyn reads `LYN_ENV`, `APP_ENV`, `RAILS_ENV` and `RACK_ENV`, in the environment or in the `.env` that `app/boot.rb` loads.
+It is production when one of them is `production` or `prod`, or a name Lyn doesn't know, such as `staging`: Lyn then says so
+in one line. Development has these names: `development`, `dev`, `local`, `test`, `testing`. When none of the four is set, it is
+development. A `.env` file that is there but can't be read counts as production.
+
+A Rails app with environments of its own (`staging`, `review`) is therefore a production app for Lyn: no Lyn Studio, no
+hot reload, no error details, and a missing secret is an error.
 
 With `--split`, the server prints the role first. When `LYN_SERVICE_SECRET` is set and the role is not `ui`, server
 function calls must carry a valid signature:

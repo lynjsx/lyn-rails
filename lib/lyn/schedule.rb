@@ -8,34 +8,30 @@ module Lyn
     # timezone: a UTC offset ("+09:00") or a timezone object (TZInfo, ActiveSupport); a name ("Asia/Tokyo") needs
     # TZInfo loaded. without_overlapping: skip a run while the previous one (in any process sharing Lyn::Cache)
     # is still going; the lock expires after lock_minutes.
-    Task = Struct.new(:name, :expression, :block, :timezone, :without_overlapping, :lock_minutes, keyword_init: true)
+    # mistake: why its time or timezone can't be read, or nil (see Schedule.problem_of)
+    Task = Struct.new(:name, :expression, :block, :timezone, :without_overlapping, :lock_minutes, :mistake, keyword_init: true)
 
     class << self
       def tasks
         @tasks ||= []
       end
 
-      def cron(name, expression, timezone: nil, without_overlapping: false, lock_minutes: 1440, &block)
-        raise ArgumentError, "#{name}: not a 5-field cron expression" unless expression.to_s.strip.split(/\s+/).length == 5
-        why = problem(expression)
+      # An expression, a time or a timezone that can't be read doesn't keep the app from starting: that task doesn't run,
+      # and says why here, at each run of the scheduler, in `lynr schedule:list` and in Lyn Studio.
+      def cron(name, expression, timezone: nil, without_overlapping: false, lock_minutes: 1440, mistake: nil, &block)
+        zone, bad_zone = zone_for(timezone)
+        task = Task.new(name: name.to_s, expression: expression.to_s, block: block, timezone: zone, without_overlapping: without_overlapping,
+                        lock_minutes: lock_minutes, mistake: mistake || bad_zone)
+        why = problem_of(task)
         warn "[Lyn::Schedule] #{name} will not run: #{why}" if why
-        tasks << Task.new(name: name.to_s, expression: expression.to_s, block: block, timezone: zone_for(timezone),
-                          without_overlapping: without_overlapping, lock_minutes: lock_minutes)
+        tasks << task
       end
 
       def every_minute(name, **opts, &block) = cron(name, "* * * * *", **opts, &block)
       def every_five_minutes(name, **opts, &block) = cron(name, "*/5 * * * *", **opts, &block)
-      def hourly(name, minute: 0, **opts, &block) = cron(name, "#{minute.to_i} * * * *", **opts, &block)
-
-      def daily_at(name, hhmm = "00:00", **opts, &block)
-        h, m = hhmm.to_s.split(":", 2).map(&:to_i)
-        cron(name, "#{m} #{h} * * *", **opts, &block)
-      end
-
-      def weekly(name, day: 0, hhmm: "00:00", **opts, &block)
-        h, m = hhmm.to_s.split(":", 2).map(&:to_i)
-        cron(name, "#{m} #{h} * * #{day.to_i}", **opts, &block)
-      end
+      def hourly(name, minute: 0, **opts, &block) = cron(name, "#{minute} * * * *", **opts, &block)
+      def daily_at(name, hhmm = "00:00", **opts, &block) = at(name, hhmm, "* * *", opts, &block)
+      def weekly(name, day: 0, hhmm: "00:00", **opts, &block) = at(name, hhmm, "* * #{day}", opts, &block)
 
       # A task that dispatches a queue job (the worker runs it, with retries)
       def job(name, expression, job_name, payload = {}, **opts)
@@ -46,14 +42,15 @@ module Lyn
       # of matches?, minute by minute, so it is what the scheduler does; a day that can't match is skipped whole.
       def next_runs(task, from: Time.now, count: 1)
         fields = task.expression.to_s.strip.split(/\s+/)
-        return [] if problem(task.expression)
+        return [] if problem_of(task)
         out = []
         t = from.to_i / 60 * 60 + 60
         ends = t + FOUR_YEARS
         while t <= ends && out.length < count
           local = in_zone(Time.at(t), task.timezone)
-          if day_matches?(fields, local)
-            out << local if matches?(task.expression, local)
+          due = matches?(task.expression, local) # (also of a day that the clocks skipped: Samoa had no 30 December 2011)
+          out << local if due
+          if due || day_matches?(fields, local)
             t += 60
           else
             t = next_day(t, task.timezone)
@@ -70,6 +67,15 @@ module Lyn
         return "Invalid cron expression \"#{expression}\": it has #{fields.length} fields, not 5" unless fields.length == 5
         bad = fields.each_with_index.flat_map { |field, i| field.split(",", -1).reject { |part| values_of(part, FIELDS[i]) } }.first
         bad && "Invalid cron expression \"#{expression}\": \"#{bad}\" isn't *, a number, a range (1-5) or a step (*/5) that this field can have"
+      end
+
+      # Why it can't be told when a task runs, or nil: its expression, its time of the day or its timezone can't be read
+      def problem_of(task)
+        return task.mistake || problem(task.expression) if task.mistake || problem(task.expression)
+        in_zone(Time.now, task.timezone)
+        nil
+      rescue StandardError => e
+        "The timezone can't be read: #{e.message}"
       end
 
       # Runs due tasks every minute until stopped (lynr schedule:work)
@@ -105,12 +111,22 @@ module Lyn
       end
 
       def due_tasks(time = Time.now)
-        tasks.select { |t| matches?(t.expression, in_zone(time, t.timezone)) }
+        tasks.select { |t| problem_of(t).nil? && due?(t, time) }
       end
 
-      # Runs every due task; one that raises is reported (warn) and the others still run. Returns the names run.
+      # Runs every due task; one that raises is reported (warn) and the others still run, and so is one whose time can't be
+      # read. Returns the names run.
       def run_due!(time = Time.now)
-        due_tasks(time).filter_map { |t| t.name if run_now(t, time)["status"] == "ran" }
+        tasks.dup.filter_map do |t|
+          if (why = problem_of(t))
+            warn "[Lyn::Schedule] #{t.name} failed: #{why}"
+            next
+          end
+          t.name if due?(t, time) && run_now(t, time)["status"] == "ran"
+        rescue StandardError => e
+          warn "[Lyn::Schedule] #{t.name} failed: #{e.class}: #{e.message}"
+          nil
+        end
       end
 
       # Runs one task, due or not, with its lock against overlapping. Returns {"status" => "ran", "failed" or "skipped"
@@ -132,24 +148,27 @@ module Lyn
           began = Process.clock_gettime(Process::CLOCK_MONOTONIC)
           status = "failed"
           begin
-            task.block.call(in_zone(time, task.timezone))
+            task.block.call(problem_of(task) ? time : in_zone(time, task.timezone))
             status = "ran"
           rescue StandardError, ScriptError, SystemStackError, NoMemoryError => e # (one bad task doesn't end the scheduler)
             error = e.message.to_s.empty? ? e.class.name : e.message
             warn "[Lyn::Schedule] #{task.name} failed: #{e.class}: #{e.message}"
           end
           ms = ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - began) * 1000).round(2)
+          # (before it shows as ended: who sees that may start it again)
+          give_back_lock(task, Process.pid)
+          given_back = true
           store&.run_ended(run, status, ms, error, keys)
           { "status" => status, "durationMs" => ms, "error" => error }
         ensure
-          give_back_lock(task)
+          give_back_lock(task, Process.pid) unless given_back
         end
       end
 
-      # Gives back the lock that process `holder` has of a task (it ended without doing so), or this process its own
-      def give_back_lock(task, holder = nil)
+      # Gives back the lock that process `holder` has of a task. (One that expired meanwhile may be another process's now)
+      def give_back_lock(task, holder)
         return unless task.without_overlapping
-        Lyn::Cache.forget(lock_of(task)) if holder.nil? || Lyn::Cache.get(lock_of(task)) == holder
+        Lyn::Cache.forget(lock_of(task)) if Lyn::Cache.get(lock_of(task)) == holder
       rescue StandardError => e
         warn "[Lyn::Schedule] #{task.name}: the lock against overlapping stays until it expires: #{e.class}: #{e.message}"
       end
@@ -162,12 +181,27 @@ module Lyn
 
       def lock_of(task) = "lyn:schedule:lock:#{task.name}"
 
+      def due?(task, time) = matches?(task.expression, in_zone(time, task.timezone))
+
+      # A task at a time of the day ("9:30", "18:05")
+      def at(name, hhmm, days, opts, &block)
+        if (m = hhmm.to_s.strip.match(/\A(\d{1,2}):(\d{2})\z/)) && m[1].to_i < 24 && m[2].to_i < 60
+          return cron(name, "#{m[2].to_i} #{m[1].to_i} #{days}", **opts, &block)
+        end
+        cron(name, "#{hhmm} #{days}", mistake: "#{hhmm.to_s.inspect} isn't a time of the day (HH:MM, 00:00 to 23:59)", **opts, &block)
+      end
+
+      # [the timezone, why it can't be read or nil]
       def zone_for(tz)
-        return nil if tz.nil?
-        return tz unless tz.is_a?(String)
-        return tz if tz.match?(/\A[+-]\d{2}:\d{2}\z/) || tz.casecmp?("UTC")
-        return ::TZInfo::Timezone.get(tz) if defined?(::TZInfo::Timezone)
-        raise ArgumentError, "timezone #{tz.inspect}: use an offset (\"+09:00\") or load the tzinfo gem for zone names"
+        return [tz, nil] if !tz.is_a?(String) || tz.casecmp?("UTC")
+        if tz.match?(/\A[+-]\d{2}:\d{2}\z/)
+          Time.now.getlocal(tz)
+          return [tz, nil]
+        end
+        return [::TZInfo::Timezone.get(tz), nil] if defined?(::TZInfo::Timezone)
+        [tz, "Timezone #{tz.inspect}: use an offset (\"+09:00\") or load the tzinfo gem for zone names"]
+      rescue StandardError => e
+        [tz, "Timezone #{tz.inspect} can't be read: #{e.message}"]
       end
 
       def in_zone(time, tz)
@@ -251,10 +285,8 @@ module Lyn
       def next_day(t, zone)
         local = in_zone(Time.at(t), zone)
         ahead = t + 86_400 - (local.hour * 3600) - (local.min * 60)
-        # (that day may have had 23 or 25 hours)
-        late = in_zone(Time.at(ahead), zone)
-        ahead -= (late.hour * 3600) + (late.min * 60) if late.day != local.day && late.hour < 12
-        [ahead, t + 60].max
+        # The clocks change on the way (that day has 23 or 25 hours, or no midnight): minute by minute
+        in_zone(Time.at(ahead), zone).utc_offset == local.utc_offset ? ahead : t + 60
       end
 
       def field_matches?(expr, value, index)

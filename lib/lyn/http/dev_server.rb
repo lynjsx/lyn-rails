@@ -45,6 +45,7 @@ module Lyn
         @sse_mutex = Mutex.new
         @sse_sockets = []
         @connections = 0
+        @refusing = 0
         @connections_mutex = Mutex.new
       end
 
@@ -115,7 +116,14 @@ module Lyn
         unless admitted
           client.timeout = 1
           write_error(client, 503, "Too many connections")
-          client.close rescue nil
+          # (not on this thread, which takes the connections; when there are very many, some may miss the answer)
+          return client.close if @connections_mutex.synchronize { @refusing >= MAX_REFUSING || !(@refusing += 1) }
+          Thread.new do
+            read_on(client)
+            client.close
+          ensure
+            @connections_mutex.synchronize { @refusing -= 1 }
+          end
           return
         end
         Thread.new(client) do |sock|
@@ -141,6 +149,11 @@ module Lyn
                         else
                           256
                         end
+      # Refused connections that are read for a moment more
+      MAX_REFUSING = 32
+      # What a client may still send after an answer that came before its request was read
+      READ_ON_SECONDS = 3
+      READ_ON_BYTES = 64 * 1024 * 1024
       # Headers a request can have only once: which of two counts is a guess, and a proxy in front may guess otherwise
       SINGLE_HEADERS = %w[host content-length content-type transfer-encoding authorization].freeze
 
@@ -258,11 +271,25 @@ module Lyn
         nil
       end
 
+      # After an answer that came before the whole request was read: a connection closed while the client still sends is
+      # reset, and the client may never see the answer. So the writing side is closed, and the rest read and dropped.
+      def read_on(sock, seconds: READ_ON_SECONDS, left: READ_ON_BYTES)
+        sock.close_write
+        ends = now + seconds
+        while left.positive? && now < ends
+          chunk = sock.read_nonblock(64 * 1024, exception: false)
+          return if chunk.nil?
+          chunk == :wait_readable ? (sock.wait_readable(ends - now) or return) : left -= chunk.bytesize
+        end
+      rescue SystemCallError, IOError
+        nil
+      end
+
       def write_headers(sock, headers)
         headers.each do |k, v|
           name = k.to_s
           next unless Response::HEADER_NAME.match?(name)
-          Array(v).each { |one| sock.write("#{name}: #{Response.clean_header_value(one)}\r\n") }
+          Array(Response.header_bytes(name, v)).each { |one| sock.write("#{name}: #{one}\r\n") }
         end
       end
 
@@ -276,7 +303,7 @@ module Lyn
         return unless lines
 
         method, raw_target, _proto = lines.shift.split(" ", 3)
-        return write_error(sock, 400, "Bad Request") unless method && raw_target && method.match?(/\A[A-Za-z]{1,20}\z/)
+        raise BadRequest.new("Bad Request") unless method && raw_target && method.match?(/\A[A-Za-z]{1,20}\z/)
         raw_target.force_encoding(Encoding::UTF_8)
         raise BadRequest.new("Bad Request") unless raw_target.valid_encoding?
 
@@ -355,6 +382,7 @@ module Lyn
         end
       rescue BadRequest => e
         write_error(sock, e.status, e.message)
+        read_on(sock) unless e.status == 408 # (that one has stopped sending)
       rescue Errno::EPIPE, Errno::ECONNRESET, IO::TimeoutError
         nil # the client went away, or stopped reading
       rescue StandardError, SystemStackError, NoMemoryError, ScriptError, SecurityError, SignalException, SystemExit => e

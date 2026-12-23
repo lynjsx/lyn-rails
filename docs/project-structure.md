@@ -31,6 +31,19 @@ gems.
 Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
 `.lynr` file under a source folder belongs to the project.
 
+## File extensions
+
+A source file ends in `.lynr` or in `.lrb`: `card.lynr` and `card.lrb` are the same kind of file. Use the one you like, or
+both in one project; components, pages, layouts and hot reloading work across them. To switch, rename the files:
+nothing in them changes, and addresses stay the same (`ui/pages/about.lrb` is still `/about`).
+
+`"extension"` in lyn.json says which one the generators write (`lynr make:page`, `lynr make:crud`, `lynr ui:add`,
+Studio's UI kit). `lynr new my-app --ext=lrb` starts an app with it. A component can't be in two files, so having both
+`card.lynr` and `card.lrb` declare `Card` is an error that names both files; the generators replace or refuse the
+file that is there, whichever extension it has.
+
+Every Lyn port has two extensions: its own `.lyn…` one, and `l` with the language's (`.lpy`, `.lrs`, `.lgo`).
+
 ## lyn.json
 
 ```json
@@ -39,6 +52,7 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
   "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lynr",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -58,6 +72,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `sources` | The source folders. Ruby has no namespaces, so it is a list (`["ui"]`) | `["ui"]` |
 | `pages` | The pages folder; `false` for none (`route` lines still work) | `ui/pages` |
 | `components` | The components folder: where `lynr ui:add`, Studio's UI kit and the generators put components | `ui/components` |
+| `extension` | What the generators name source files: `"lynr"` or `"lrb"`. Files of both are always read | `"lynr"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
 | `cache` | Compiled files and the cache's data | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
@@ -129,6 +144,33 @@ standard layout:
 2. Move `db/migrations` to `database/migrations` (`git mv db/migrations database/migrations`), and SQLite files
    to `database/` if you like (change the path in `Lyn::Db.connect`, or drop the connect and set `database`).
 3. Add the keys you want: `name`, `components`, `database`, `migrations`, `port`.
+
+### After 0.11.2
+
+- **An environment name Lyn doesn't know is production.** `LYN_ENV`, `APP_ENV`, `RAILS_ENV` or `RACK_ENV` with a name such as
+  `staging` turns off Lyn Studio, hot reload and error details, and a missing `LYN_APP_SECRET` is an error there. Before,
+  such an app ran with the development tools. Development is `development`, `dev`, `local`, `test` or `testing`
+  ([more](cli.md#development-or-production)).
+- **Error details of a development server are shown only on this computer** ([more](cli.md#error-details-are-for-this-computer)).
+- **Pages read only "The job failed" of a job that failed**, in development too. Raise `Lyn::RpcError` with a text that
+  visitors may read. The worker prints each failure in its log.
+- **Pages made with `make:crud` or Studio's "Create CRUD"**: the queries ask for the page's own columns only, as before; columns
+  that hold secrets or decide who may do what are left out, and the page names the ones a new row needs. Pages made
+  with an older version stay as they are.
+- **Live events have larger numbers**: clock milliseconds, so they never start over after a restart. A page that is open
+  during the update goes on. Events of a transaction are stored after its COMMIT, and dropped by a ROLLBACK
+  ([more](live.md)).
+- **The Admin Console is closed while its accounts can't be read**: pages answer 403 and its API 503. Before, a
+  database that was down opened it to the developer's computer. `LYN_ADMIN_PASSWORD`, `guard:`, `authenticate:` and
+  `require_login: false` go on working.
+- **`Response.redirect` and `Page.redirect` refuse an address that begins with a space or a control character**, and send
+  every character outside ASCII percent-encoded (`/café` is `/caf%C3%A9`). `headers["location"]` shows it as it is sent.
+- **An OAuth profile without an id is refused** with `Lyn::Auth::OAuth::Error`.
+- **`Lyn::Schedule.cron` and `daily_at` raise nothing** for an expression, a time or a time zone they can't read: that task shows
+  its error and never runs, the others do.
+- **A failed migration names its file** in its message, and the error is always a `Lyn::Db::Error`; `cause` is the original one.
+- **Two files that declare the same component are an error that names both** ([file extensions](#file-extensions)). So are
+  two layouts or two 404 pages in one folder.
 
 ### After 0.11.1: Studio's Activity tab and what goes with it
 

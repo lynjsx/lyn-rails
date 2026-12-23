@@ -131,7 +131,8 @@ else
 end
 ```
 
-`Lyn::Auth.production?` is true when `APP_ENV`, `RACK_ENV`, `RAILS_ENV` or `LYN_ENV` is `production`.
+`Lyn::Auth.production?` is true when `APP_ENV`, `RACK_ENV`, `RAILS_ENV` or `LYN_ENV` is `production` or a name Lyn doesn't
+know ([more](cli.md#development-or-production)).
 
 ---
 

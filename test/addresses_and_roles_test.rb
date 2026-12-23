@@ -21,7 +21,7 @@ class AddressesAndRolesTest < Minitest::Test
       refute Lyn::Http::Response.local_url?(url)
       assert_nil Lyn::Http::Response.address(url), url.inspect unless url.start_with?("HTTP://")
     end
-    ["/", "/a//b", "a", "?q=http://x", "#f", "/x?next=//y", "/é", "/a:b", " /a", "./a:b"].each { |url| assert_equal url, Lyn::Http::Response.redirect(url).headers["location"] }
+    ["/", "/a//b", "a", "?q=http://x", "#f", "/x?next=//y", "/a:b", "./a:b"].each { |url| assert_equal url, Lyn::Http::Response.redirect(url).headers["location"] }
   ensure
     Lyn::Runtime::Page.reset!
   end

@@ -56,6 +56,9 @@ module Lyn
     rescue ConfigError, CompileError => e
       warn "[lyn-ruby] #{e.message}"
       1
+    rescue Db::Error => e
+      warn "[lyn-ruby] #{Config.log_message(e.message)}"
+      1
     end
 
     private
@@ -93,13 +96,19 @@ module Lyn
       pos, opts = parse_opts(@argv)
       dir = pos.first
       unless dir
-        warn "Usage: lynr new <directory> [--preset=minimal|api|saas]"
+        warn "Usage: lynr new <directory> [--preset=minimal|api|saas] [--ext=#{SourceFile::EXTENSIONS.join('|')}]"
         return 1
       end
       preset = (opts["preset"] || PRESETS.find { |p| opts[p] } || "minimal").to_s
-      unknown = opts.keys - ["preset", *PRESETS]
+      unknown = opts.keys - ["preset", "ext", *PRESETS]
       unless PRESETS.include?(preset) && unknown.empty?
         warn "Unknown #{unknown.empty? ? "preset '#{preset}'" : "option --#{unknown.first}"}: presets are #{PRESETS.join(', ')}"
+        return 1
+      end
+
+      ext = (opts["ext"] || SourceFile::EXTENSIONS.first).to_s.delete_prefix(".")
+      unless SourceFile::EXTENSIONS.include?(ext)
+        warn "Unknown extension '#{ext}': --ext is #{SourceFile::EXTENSIONS.join(' or ')}"
         return 1
       end
 
@@ -117,6 +126,7 @@ module Lyn
         "sources" => ["ui"],
         "pages" => "ui/pages",
         "components" => "ui/components",
+        "extension" => ext,
         "public" => "public",
         "cache" => ".lyn-cache",
         "navigation" => "spa",
@@ -156,7 +166,7 @@ module Lyn
         input { background: #0f172a; border: 1px solid #475569; color: #f8fafc; padding: 8px 12px; border-radius: 6px; }
       CSS
 
-      write_new(File.join(target, "ui/pages/layout.lynr"), <<~LYNR)
+      write_new(File.join(target, "ui/pages/layout.#{ext}"), <<~LYNR)
         def Layout(children:)
           Page.head('<link rel="stylesheet" href="/style.css">')
           return (
@@ -172,7 +182,7 @@ module Lyn
         end
       LYNR
 
-      write_new(File.join(target, "ui/components/counter.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/components/counter.#{ext}"), <<~'LYNR')
         # A component: use it as <Counter /> on any page (start: the first value)
         def Counter(start: 0)
           count = state(start)
@@ -180,7 +190,7 @@ module Lyn
         end
       LYNR
 
-      write_new(File.join(target, "ui/pages/index.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/index.#{ext}"), <<~'LYNR')
         def greet_server(name)
           clean = name.to_s.strip
           clean = "Rubyist" if clean.empty?
@@ -207,7 +217,7 @@ module Lyn
         end
       LYNR
 
-      write_new(File.join(target, "ui/pages/about.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/about.#{ext}"), <<~'LYNR')
         def About
           Page.title("About — lyn-ruby")
           return (
@@ -219,7 +229,7 @@ module Lyn
         end
       LYNR
 
-      write_preset(target, preset)
+      write_preset(target, preset, ext)
       %w[database/migrations public].each do |d|
         folder = File.join(target, d)
         File.write(File.join(folder, ".gitkeep"), "") if Dir.empty?(folder)
@@ -258,11 +268,11 @@ module Lyn
       words.empty? ? "My App" : words.map { |w| w[0].upcase + w[1..] }.join(" ")
     end
 
-    def write_preset(target, preset)
+    def write_preset(target, preset, ext)
       return if preset == "minimal"
       if preset == "api"
         FileUtils.mkdir_p(File.join(target, "ui/api"))
-        write_new(File.join(target, "ui/api/health.lynr"), <<~'LYNR')
+        write_new(File.join(target, "ui/api/health.#{ext}"), <<~'LYNR')
           route "/api/health", method: "GET"
           def health
             { "ok" => true, "time" => Time.now.utc.iso8601 }
@@ -296,7 +306,7 @@ module Lyn
         end
       RUBY
       FileUtils.mkdir_p(File.join(target, "ui/api"))
-      write_new(File.join(target, "ui/api/auth.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/api/auth.#{ext}"), <<~'LYNR')
         rate_limit max: 5, per: 60
         route "/signup", method: "POST"
         def signup(email, password)
@@ -319,7 +329,7 @@ module Lyn
           Lyn::Http::Response.redirect("/")
         end
       LYNR
-      write_new(File.join(target, "ui/pages/auth/login.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/auth/login.#{ext}"), <<~'LYNR')
         def Login(error: false)
           Page.title("Sign in")
           return (
@@ -334,7 +344,7 @@ module Lyn
           )
         end
       LYNR
-      write_new(File.join(target, "ui/pages/auth/signup.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/auth/signup.#{ext}"), <<~'LYNR')
         def Signup
           Page.title("Create an account")
           return (
@@ -347,7 +357,7 @@ module Lyn
           )
         end
       LYNR
-      write_new(File.join(target, "ui/pages/dashboard.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/dashboard.#{ext}"), <<~'LYNR')
         auth
         def Dashboard
           Page.title("Dashboard")
@@ -445,9 +455,9 @@ module Lyn
       path, body = case kind
                    when "page"
                      dir = File.join(cfg.pages_path || File.join(root, "ui/pages"), *folders)
-                     [File.join(dir, "#{snake}.lynr"), "def #{name}\n  Page.title(\"#{name}\")\n  return <section><h1>#{name}</h1></section>\nend\n"]
+                     [SourceFile.target(dir, snake, cfg.extension), "def #{name}\n  Page.title(\"#{name}\")\n  return <section><h1>#{name}</h1></section>\nend\n"]
                    when "component"
-                     [File.join(cfg.components_path, "#{snake}.lynr"),
+                     [SourceFile.target(cfg.components_path, snake, cfg.extension),
                       "def #{name}(children: nil)\n  return <div class=\"#{snake.tr('_', '-')}\">{children}</div>\nend\n"]
                    when "model"
                      [File.join(root, "app/models/#{snake}.rb"),
@@ -495,7 +505,7 @@ module Lyn
     UI_KIT = File.expand_path("ui_kit", __dir__)
 
     def ui_kit
-      Dir.glob(File.join(UI_KIT, "*.lynr")).sort.to_h { |file| [File.basename(file, ".lynr"), file] }
+      SourceFile.in(UI_KIT).to_h { |file| [SourceFile.name(file), file] }
     end
 
     def cmd_ui_list
@@ -511,7 +521,8 @@ module Lyn
         warn "Usage: lynr ui:add <#{ui_kit.keys.join('|')}> [target] [--force]"
         return 1
       end
-      path = UiKit.add(name, Config.load_file(pos[1] || Dir.pwd).components_path, overwrite: !!opts["force"])
+      cfg = Config.load_file(pos[1] || Dir.pwd)
+      path = UiKit.add(name, cfg.components_path, overwrite: !!opts["force"], extension: cfg.extension)
       puts "Created #{path}: use it as <#{name} ... /> on any page"
       0
     rescue UiKit::Error => e
@@ -522,6 +533,7 @@ module Lyn
     # Writes a file of the new project, unless there is one already: `lynr new .` in an existing app must not replace
     # its pages with the sample ones. Whether it was written.
     def write_new(path, content)
+      path = SourceFile.target(File.dirname(path), SourceFile.name(path), File.extname(path)[1..]) if SourceFile.source?(path)
       File.open(path, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(content) }
       true
     rescue Errno::EEXIST
@@ -654,10 +666,7 @@ module Lyn
         return 0
       end
       puts "Lyn Ruby queue worker started (Ctrl+C to stop)..."
-      loop do
-        job = Queue.work_next
-        sleep(job ? 0.05 : 0.5)
-      end
+      Queue.work
     end
 
     def cmd_queue_status
@@ -703,10 +712,11 @@ module Lyn
       Project.from_config(pos.first || Dir.pwd)
       puts "No scheduled tasks." if Schedule.tasks.empty?
       Schedule.tasks.each do |t|
+        why = Schedule.problem_of(t)
         nxt = Schedule.next_runs(t).first
         flags = [t.timezone && "tz #{t.timezone.respond_to?(:name) ? t.timezone.name : t.timezone}",
                  t.without_overlapping && "no overlap"].select(&:itself).join(", ")
-        puts format("%-24s %-16s next %s%s", t.name, t.expression, nxt ? nxt.strftime("%Y-%m-%d %H:%M") : "-",
+        puts format("%-24s %-16s %s%s", t.name, t.expression, why ? "never: #{why}" : "next #{nxt ? nxt.strftime('%Y-%m-%d %H:%M') : '-'}",
                     flags.empty? ? "" : "  (#{flags})")
       end
       0
@@ -847,14 +857,14 @@ module Lyn
         lyn-ruby #{Lyn::VERSION} — JSX-in-Ruby (.lynr) reactive components for Rails & standalone Rack
 
         Usage:
-          lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-ruby project
+          lynr new <dir> [--preset=minimal|api|saas] [--ext=lynr|lrb]  Scaffold a new lyn-ruby project
           lynr serve [target] [--port 8080]      Start dev server with hot reload
           lynr build [target]                    Compile every file for production
           lynr serve [target] --prod [--host 0.0.0.0]  Production: from the build, no hot reload, Studio or error details
           lynr serve [target] --split [--replicas=N] [--split-port=N]  The app, and a process for each of its services
           lynr serve [target] --split=billing    Run as one service: takes only signed calls from the other nodes
           lynr split:plan [target] [--json]      The app's services and their functions
-          lynr check [target] [--format=text]    Static-check all .lynr files (text|json|github)
+          lynr check [target] [--format=text]    Static-check all .lynr and .lrb files (text|json|github)
           lynr list [target] [--json]            List pages, endpoints, components, and server RPCs
           lynr compile <file.lynr>               Inspect compiled Ruby & JS for a single .lynr file
           lynr cache [target] / clear [target]   Precompile or clear .lyn-cache

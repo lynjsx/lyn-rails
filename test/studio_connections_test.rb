@@ -169,7 +169,7 @@ class StudioConnectionsTest < Minitest::Test
     write("database/migrations/001_bad.sql", "CREATE TABLE ok (id INTEGER); INSERT INTO nowhere VALUES ('x');")
     write("database/migrations/000_bad.rb", "Lyn::Db.migration { up { |_s, _db| raise 'password=S3cr/et@1 is wrong' } }")
     before = everything(@main)
-    assert_equal [422, { "error" => "password=•••••••• is wrong" }], ask("migrations/run", { "connection" => "reports" })
+    assert_equal [422, { "error" => "Migration 000_bad.rb failed: password=•••••••• is wrong" }], ask("migrations/run", { "connection" => "reports" })
     File.delete(File.join(@dir, "database/migrations/000_bad.rb"))
     status, data = ask("migrations/run", { "connection" => "reports" })
     assert_equal 422, status

@@ -85,8 +85,7 @@ module Lyn
 
       code_files = []
       @config.source_paths.each do |dir|
-        next unless Dir.exist?(dir)
-        Dir.glob("**/*.lynr", base: dir).each { |f| code_files << File.expand_path(File.join(dir, f)) }
+        code_files.concat(SourceFile.in(dir))
       end
 
       lyn_json = File.join(root, "lyn.json")
@@ -164,7 +163,7 @@ module Lyn
         if (err = new_compiled.values.filter_map { |cf| misplaced_guard(cf) }.first)
           raise err
         end
-        if (err = same_name_error(new_compiled.values))
+        if (err = same_component_error(new_compiled.values) || same_name_error(new_compiled.values))
           raise err
         end
         if (err = Compiler::BrowserComponents.new(new_compiled.values).errors.first)
@@ -210,7 +209,7 @@ module Lyn
           errors << e
         end
       end
-      err = same_name_error(compiled)
+      err = same_component_error(compiled) || same_name_error(compiled)
       errors << err if err
       # (not with a file missing: its components would be reported as unknown)
       errors.concat(Compiler::BrowserComponents.new(compiled).errors) if errors.empty?
@@ -221,8 +220,10 @@ module Lyn
     def write_cache!
       cache_dir = @config.cache_path
       FileUtils.mkdir_p(File.join(cache_dir, "compiled"))
+      # (nothing stays of files that changed, moved or are gone)
+      Dir.glob(File.join(cache_dir, "compiled", "*.{rb,js}")).each { |old| FileUtils.rm_f(old) }
       @compiled_files.each_value do |cf|
-        base = "#{File.basename(cf.file, '.lynr')}.#{cf.fingerprint}"
+        base = "#{SourceFile.name(cf.file)}.#{cf.fingerprint}"
         File.write(File.join(cache_dir, "compiled", "#{base}.rb"), cf.ruby_code)
         File.write(File.join(cache_dir, "compiled", "#{base}.js"), cf.js_code) unless cf.js_code.strip.empty?
       end
@@ -372,12 +373,7 @@ module Lyn
     end
 
     def discover_files
-      found = []
-      @config.source_paths.each do |dir|
-        next unless Dir.exist?(dir)
-        Dir.glob("**/*.lynr", base: dir).sort.each { |f| found << File.expand_path(File.join(dir, f)) }
-      end
-      found.uniq.select { |f| File.file?(f) } # (not a link to a file that isn't there)
+      @config.source_paths.flat_map { |dir| SourceFile.in(dir) }.uniq
     end
 
     HMR_SKIP_SEGMENTS = %w[node_modules vendor .git .lyn-cache tmp].freeze
@@ -447,7 +443,9 @@ module Lyn
         mod = @modules[file]
 
         cf.components.each do |comp|
-          @components[comp.name] = { mod: mod, name: comp.name, file: file, def: comp }
+          # (a small component beside another one, for its own file, doesn't take the place of one with a file of its own)
+          own = own_component?(cf, comp)
+          @components[comp.name] = { mod: mod, name: comp.name, file: file, def: comp, own: own } if own || !@components.dig(comp.name, :own)
           if pages_dir && file.start_with?(pages_dir + File::SEPARATOR) && comp.name == "Layout"
             layouts_by_dir[File.dirname(file)] = [mod, comp.name, comp]
             @layout_files[comp] = file
@@ -517,6 +515,35 @@ module Lyn
       @endpoint_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
     end
 
+    # A file's own component: the one it is named after, or the only one in it
+    def own_component?(cf, comp)
+      cf.components.length == 1 || SourceFile.component(cf.file).casecmp?(comp.name)
+    end
+
+    # A component is used by its name alone, whatever file it is in, so of two files for one name nobody could say which one
+    # shows. (Pages are found by their address: users/index and posts/index both have an Index. A small component that
+    # only its own file uses may have the name of another file's.) A CompileError that names both files, or nil.
+    def same_component_error(compiled_files)
+      dir = @config.pages_path
+      seen = {}
+      compiled_files.sort_by(&:file).each do |cf|
+        in_pages = dir && cf.file.start_with?(dir + File::SEPARATOR)
+        cf.components.each do |comp|
+          keys = [[SourceFile.stem(cf.file), comp.name]] # (card.lynr and card.lrb)
+          keys << [File.dirname(cf.file), comp.name] if in_pages && %w[Layout NotFound].include?(comp.name)
+          keys << [nil, comp.name] if !in_pages && own_component?(cf, comp)
+          other = keys.filter_map { |key| seen[key] }.find { |file, _| file != cf.file }
+          if other
+            what = in_pages && comp.name == "Layout" ? "the layout of this folder" : in_pages && comp.name == "NotFound" ? "the 404 page of this folder" : comp.name
+            return CompileError.new("#{what} is also in #{other[0]}:#{other[1]}: keep one of the two files, or give one component another name",
+                                    file: cf.file, line: comp.line, col: comp.col)
+          end
+          keys.each { |key| seen[key] = [cf.file, comp.line] }
+        end
+      end
+      nil
+    end
+
     # The browser names a server function by its name alone, whatever file it is in. Of two with one name, the file read
     # last took the calls of both, with its guards (or without any): a CompileError that names the two places, or nil.
     def same_name_error(compiled_files)
@@ -568,10 +595,10 @@ module Lyn
     end
 
     def derive_page_pattern(file, pages_dir, comp)
-      rel = file.delete_prefix(pages_dir + File::SEPARATOR).delete_suffix(".lynr")
+      rel = SourceFile.stem(file.delete_prefix(pages_dir + File::SEPARATOR))
       segs = rel.split(File::SEPARATOR).map { |s| s.gsub(/([A-Z]+)([A-Z][a-z])/, '\1-\2').gsub(/([a-z\d])([A-Z])/, '\1-\2').tr("_", "-").downcase }
       # Only the component matching the file's basename (or Index) gets the file-based route
-      base_camel = File.basename(file, ".lynr").split(/[_-]/).map(&:capitalize).join
+      base_camel = SourceFile.component(file)
       return nil unless comp.name.downcase == base_camel.downcase
 
       segs.pop if segs.last == "index"
@@ -643,9 +670,9 @@ module Lyn
     end
 
     # A layout's name in <lyn-slot data-pe-slot> and <meta name="lyn-layouts">: its file, relative to the pages
-    # directory and without .lynr, and the component ("layout:Layout", "admin/layout:Layout")
+    # directory and without its extension, and the component ("layout:Layout", "admin/layout:Layout")
     def layout_key(comp, name)
-      rel = @layout_files[comp].to_s.delete_prefix(@config.pages_path.to_s + File::SEPARATOR).delete_suffix(".lynr")
+      rel = SourceFile.stem(@layout_files[comp].to_s.delete_prefix(@config.pages_path.to_s + File::SEPARATOR))
       "#{rel.tr(File::SEPARATOR, '/')}:#{name}"
     end
 

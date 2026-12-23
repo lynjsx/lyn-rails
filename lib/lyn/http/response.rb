@@ -21,7 +21,7 @@ module Lyn
       def []=(name, value)
         key = name.to_s.downcase
         raise ArgumentError, "Invalid header name #{name.inspect}" unless HEADER_NAME.match?(key)
-        @headers[key] = value.is_a?(Array) ? value.map { |v| self.class.clean_header_value(v) } : self.class.clean_header_value(value)
+        @headers[key] = self.class.header_bytes(key, value)
       end
 
       # Adds a value to a header that may be sent several times (set-cookie): the value becomes an Array, which Rack 3
@@ -36,8 +36,21 @@ module Lyn
         value.to_s.delete("\r\n\0")
       end
 
+      # A header's value as it is sent. An address (location) has every byte that isn't ASCII percent-encoded: a server
+      # that wrote one byte for a character would turn \u010A into a line break and \u012F into a slash.
+      def self.header_bytes(name, value)
+        return value.map { |v| header_bytes(name, v) } if value.is_a?(Array)
+        value = clean_header_value(value)
+        return value unless name.to_s.casecmp?("location") && !value.ascii_only?
+        value.encode(Encoding::UTF_8).b.gsub(/[^\x00-\x7F]/n) { |byte| format("%%%02X", byte.ord) }.force_encoding(Encoding::UTF_8)
+      rescue EncodingError
+        value.b.gsub(/[^\x00-\x7F]/n) { |byte| format("%%%02X", byte.ord) }
+      end
+
       def to_rack
         headers = @headers
+        # (also one that was put into the headers by hand)
+        headers = headers.to_h { |k, v| [k, k.to_s.casecmp?("location") ? self.class.header_bytes(k, v) : v] } if headers.any? { |k, _| k.to_s.casecmp?("location") }
         # Rack 2 takes repeated headers as one value with a newline between them
         if defined?(::Rack::RELEASE) && ::Rack::RELEASE.to_i < 3 && headers.values.any?(Array)
           headers = headers.transform_values { |v| v.is_a?(Array) ? v.join("\n") : v }
@@ -102,7 +115,10 @@ module Lyn
       # Browsers ignore tabs and newlines in URLs and read \ as /, and a header's value is sent without NUL, so all control
       # characters are taken out before looking.
       def self.local_url?(url)
-        bare = url.to_s.b.gsub(/[\x00-\x1f\x7f]/n, "").lstrip.tr("\\", "/")
+        bare = url.to_s.b.tr("\\", "/")
+        # (one that begins with a space or a control character is no address that a page of this site was given)
+        return false if bare.match?(/\A[\x00-\x20\x7f]/n)
+        bare = bare.gsub(/[\x00-\x1f\x7f]/n, "")
         return false if bare.start_with?("//")
         !bare.match?(/\A[a-z][a-z0-9+.\-]*:/i)
       end

@@ -339,6 +339,25 @@ module Lyn
         </html>
       HTML
 
+      # For the visitors of a development server who aren't at this computer. (hmr.js shows this text over an open page: it
+      # knows the title, and keeps the line breaks)
+      DEV_ERROR_PAGE_HTML = <<~HTML
+        <!DOCTYPE html>
+        <html lang="en">
+        <head><meta charset="utf-8"><title>Lyn error</title></head>
+        <body>
+        <h1>Something went wrong</h1>
+        <p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>
+        </body>
+        </html>
+      HTML
+
+      # Whether an answer may tell what went wrong (class, message, code, paths): in development, to a visitor at this
+      # computer, by Studio's rule. `lynr serve --host 0.0.0.0` and tunnels let others in too. The log has it for everyone.
+      def tells_errors?(req)
+        @project.config.debug? && req.local_visitor?
+      end
+
       def internal_error(err, req)
         cfg = @project.config
         Thread.current[:lyn_request_error] = "#{err.class}: #{err.message}"
@@ -348,9 +367,11 @@ module Lyn
         rescue StandardError
           nil
         end
-        unless cfg.debug?
+        unless tells_errors?(req)
           # A page answers a page, also when it fails: a visitor saw {"ok":false,...} before
-          return Response.html(ERROR_PAGE_HTML, status: 500, headers: { "cache-control" => "no-store" }) if req.env["lyn.page"]
+          if cfg.debug? ? wants_html_error?(err, req) : req.env["lyn.page"]
+            return Response.html(cfg.debug? ? DEV_ERROR_PAGE_HTML : ERROR_PAGE_HTML, status: 500, headers: { "cache-control" => "no-store" })
+          end
           return Response.json({ "ok" => false, "error" => "Internal Server Error" }, status: 500)
         end
 
@@ -358,7 +379,7 @@ module Lyn
         root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
         trace = Lyn::SourceMap.app_frames(err, limit: 5).map { |f| f.delete_prefix(root) }
         return render_dev_error_html(err, trace) if wants_html_error?(err, req)
-        Response.json({ "ok" => false, "error" => err.message, "exception" => err.class.name, "trace" => trace }, status: 500)
+        Response.json({ "ok" => false, "error" => Studio::Mask.secrets(err.message), "exception" => err.class.name, "trace" => trace }, status: 500)
       end
 
       def wants_html_error?(err, req)
@@ -376,8 +397,10 @@ module Lyn
         cfg = @project.config
         kind = err.is_a?(CompileError) ? "Compile error" : err.class.name
         root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
-        msg = err.message.to_s.gsub(root, "")
+        msg = Studio::Mask.secrets(err.message).gsub(root, "")
         lines = ["#{kind}: #{msg}"]
+        code = source_lines(err, trace)
+        lines << "" << Studio::Mask.secrets(code.join("\n")) unless code.empty?
         unless trace.empty?
           lines << ""
           trace.each { |frame| lines << "  #{frame}" }
@@ -401,6 +424,20 @@ module Lyn
           </html>
         HTML
         Response.html(html, status: 500, headers: { "cache-control" => "no-store" })
+      end
+
+      # The line that failed with the three around it, numbered: of the .lynr file a compile error names, else of the first
+      # file of the app in the trace
+      def source_lines(err, trace)
+        file, line = err.is_a?(CompileError) ? [err.file, err.line] : trace.first.to_s.match(/\A(.+?):(\d+)/)&.captures
+        path = file && File.expand_path(file, @project.config.root)
+        return [] unless path&.start_with?("#{@project.config.root.chomp('/')}/") && File.file?(path)
+        lines = Studio::Text.utf8(File.binread(path)).lines(chomp: true)
+        at = line.to_i
+        first = [at - 3, 1].max
+        lines[first - 1..at + 2].to_a.each_with_index.map { |text, i| format("%s %4d | %s", first + i == at ? ">" : " ", first + i, text) }
+      rescue SystemCallError
+        []
       end
 
       # The signed-in user. With config.auth_resolver, its answer is final: nil means signed out, even if a

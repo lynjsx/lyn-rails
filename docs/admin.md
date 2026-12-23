@@ -327,7 +327,7 @@ A session made this way works only from this machine, and ends when you configur
 
 ### Production Configuration (Fail-Closed)
 
-In production (`LYN_ENV=production`, `RAILS_ENV=production`, `RACK_ENV=production`, or `APP_ENV=production`), `app.admin` refuses to start (raising `Lyn::Error`) unless at least one of `ability:`, `guard:`, `authenticate:`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured:
+In production ([what counts as production](cli.md#development-or-production)), `app.admin` refuses to start (raising `Lyn::Error`) unless at least one of `ability:`, `guard:`, `authenticate:`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured:
 
 ```ruby
 # Option 1: Gate with Lyn::Auth ability (built-in login screen; pass built_in_login: false for 302 redirect)

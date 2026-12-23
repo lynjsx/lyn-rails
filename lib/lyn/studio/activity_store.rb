@@ -76,7 +76,7 @@ module Lyn
 
         # The environment of tests, also when they start a server (system tests)
         def test_run?
-          %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].any? { |key| ENV[key].to_s.casecmp?("test") }
+          Config::STAGE_KEYS.any? { |key| %w[test testing].include?(ENV[key].to_s.strip.downcase) }
         end
 
         # Why a task failed, for Studio: its message without secrets, or that it has none
@@ -102,6 +102,7 @@ module Lyn
       def start
         renew
         prune_mails
+        TaskRuns.sweep
         self
       rescue StandardError
         self

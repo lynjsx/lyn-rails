@@ -11,7 +11,7 @@ module Lyn
   #     Sentry.capture_exception(Lyn::SourceMap.remap!(e))
   module SourceMap
     # path.lynr:LINE, then ":in 'Lyn::Compiled::M_Name_fingerprint.method'" (or older Rubies' `method')
-    FRAME_RE = /\A(.+?\.lynr):(\d+)(:.*)?\z/m
+    FRAME_RE = /\A(.+?\.(?:lynr|lrb)):(\d+)(:.*)?\z/m
     MODULE_RE = /Lyn::Compiled::(M_\w+)/
 
     @maps = {}      # "Lyn::Compiled::M_x" => [file, line_map]

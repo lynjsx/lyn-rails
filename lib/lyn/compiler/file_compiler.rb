@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "digest"
+require_relative "../source_file"
 require_relative "analyzer"
 require_relative "ruby_emitter"
 require_relative "js_emitter"
@@ -27,7 +28,8 @@ module Lyn
       def initialize(source, file: "<eval>", module_name: nil)
         @source = source.to_s
         @file = file
-        @fingerprint = Digest::SHA256.hexdigest(@source)[0, 12]
+        # (with the file's path: two files with the same text are two modules)
+        @fingerprint = Digest::SHA256.hexdigest("#{file}\0#{@source}")[0, 12]
         @module_name = module_name || derive_module_name(file, @fingerprint)
       end
 
@@ -189,7 +191,7 @@ module Lyn
       end
 
       def derive_module_name(file, fp)
-        clean = File.basename(file, ".lynr").gsub(/[^A-Za-z0-9]/, "_").split("_").map(&:capitalize).join
+        clean = SourceFile.name(file).gsub(/[^A-Za-z0-9]/, "_").split("_").map(&:capitalize).join
         clean = "Page" if clean.empty?
         "Lyn::Compiled::M_#{clean}_#{fp}"
       end

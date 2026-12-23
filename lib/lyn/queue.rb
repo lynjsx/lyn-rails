@@ -125,6 +125,10 @@ module Lyn
         end
       end
 
+      # What pages can read of a job that failed, in development too: what went wrong (paths, host names, SQL) is in Lyn
+      # Studio, failed_jobs and the worker's log. An error that is meant for visitors (Lyn::RpcError) is told.
+      FAILED = "The job failed"
+
       # The job's progress as the store has it now: also what a worker in another process wrote
       def progress(id)
         rec = @mutex.synchronize { load(id.to_s) }
@@ -134,9 +138,9 @@ module Lyn
           "name" => rec["name"],
           "status" => rec["status"],
           "percent" => rec["percent"],
-          "message" => rec["message"],
+          "message" => rec["error"] && !rec["told"] ? FAILED : rec["message"], # (a job of an earlier version)
           "attempts" => rec["attempts"],
-          "error" => rec["error"] && (Lyn::Config.production? ? "Job failed" : rec["error"]),
+          "error" => rec["error"] && (rec["told"] || FAILED),
           "result" => rec["result"]
         }
       end
@@ -194,25 +198,31 @@ module Lyn
         publish_progress(rec)
         spec = @handlers[rec["name"]] || Queue.builtins[rec["name"]]
         return fail_job(rec, "No job handler defined for '#{rec['name']}'") unless spec
+        return fail_job(rec, "Its payload can't be read") unless rec.key?("payload")
 
         begin
-          ctx = JobContext.new(self, rec)
-          res = json_safe(spec[:handler].call(rec["payload"], ctx))
-          @mutex.synchronize do
-            # Progress reports went through the store: start from what it has now
-            rec = load(rec["id"]) || rec
-            rec["status"] = "completed"
-            rec["percent"] = 100
-            rec["message"] = "Completed" if [nil, "Queued"].include?(rec["message"])
-            rec["result"] = res
-            rec["error"] = nil
-            rec["lease_until"] = nil
-            save(rec)
+          res = json_safe(spec[:handler].call(rec["payload"], JobContext.new(self, rec)))
+        rescue StandardError, ScriptError, SystemStackError, NoMemoryError => e # (one bad job doesn't end the worker)
+          return fail_job(rec, e.message.to_s.empty? ? e.class.name : e.message, e.class.name, told: e.is_a?(RpcError) ? e.message : nil)
+        end
+        complete_job(rec, res)
+      end
+
+      # The worker: runs jobs as they come, until stopped (`lynr queue:work`). It goes on when the store can't be asked (the
+      # database is away for a while), and says so once.
+      def work(stop: -> { false }, pause: 0.5)
+        down = nil
+        until stop.call
+          begin
+            job = work_next
+            warn "[Lyn::Queue] The jobs can be read again" if down
+            down = nil
+            sleep(job ? pause / 10.0 : pause)
+          rescue StandardError => e
+            warn "[Lyn::Queue] The jobs can't be read: #{e.message.lines.first.to_s.strip}" unless down == e.class
+            down = e.class
+            sleep(pause * 2)
           end
-          publish_progress(rec)
-          rec
-        rescue StandardError => e
-          fail_job(rec, e.message, e.class.name)
         end
       end
 
@@ -293,14 +303,48 @@ module Lyn
         nil
       end
 
-      def fail_job(rec, err_msg, error_class = nil)
-        # The message goes to browsers that follow the job (progress, live events). In production what went wrong (paths,
-        # host names, SQL) stays on the server, in failed_jobs and the job's record
-        shown = Lyn::Config.production? ? "the job raised an error" : err_msg
-        @mutex.synchronize do
+      # Seconds a worker tries to write down that a job is done
+      STORE_SECONDS = 30
+
+      # The job has run: a store that can't be written for a moment must not make it run again
+      def complete_job(rec, result)
+        until_stored do
+          # Progress reports went through the store: start from what it has now
+          rec = load(rec["id"]) || rec
+          rec["status"] = "completed"
+          rec["percent"] = 100
+          rec["message"] = "Completed" if [nil, "Queued"].include?(rec["message"])
+          rec["result"] = result
+          rec["error"] = nil
+          rec["lease_until"] = nil
+          save(rec)
+        end
+        publish_progress(rec)
+        rec
+      end
+
+      def until_stored
+        ends = Process.clock_gettime(Process::CLOCK_MONOTONIC) + STORE_SECONDS
+        wait = 0.1
+        begin
+          @mutex.synchronize { yield }
+        rescue StandardError => e
+          raise if Process.clock_gettime(Process::CLOCK_MONOTONIC) + wait > ends
+          warn "[Lyn::Queue] A job's end couldn't be stored, trying again: #{e.message.lines.first.to_s.strip}" if wait == 0.1
+          sleep(wait)
+          wait = [wait * 2, 5].min
+          retry
+        end
+      end
+
+      # told: what the job says to visitors itself
+      def fail_job(rec, err_msg, error_class = nil, told: nil)
+        shown = told || FAILED
+        until_stored do
           rec = load(rec["id"]) || rec
           rec["error"] = err_msg
           rec["error_class"] = error_class
+          rec["told"] = shown
           rec["lease_until"] = nil
           if rec["attempts"] < rec["max_attempts"]
             rec["status"] = "queued"
@@ -308,10 +352,12 @@ module Lyn
             rec["message"] = "Retry #{rec['attempts']}/#{rec['max_attempts']}: #{shown}"
           else
             rec["status"] = "failed"
-            rec["message"] = "Failed: #{shown}"
+            rec["message"] = shown
           end
           save(rec)
         end
+        what = [error_class, err_msg].compact.join(": ")
+        warn "[Lyn::Queue] #{rec['name']} (#{rec['id']}) failed, attempt #{rec['attempts']} of #{rec['max_attempts']}: #{Config.log_message(what)}"
         publish_progress(rec)
         rec
       end
@@ -319,6 +365,8 @@ module Lyn
       def publish_progress(rec)
         Runtime::LiveHub.notify("job:#{rec['id']}", progress(rec["id"]))
         Runtime::LiveHub.notify("jobs", { id: rec["id"], name: rec["name"], status: rec["status"], percent: rec["percent"] })
+      rescue StandardError => e # (the job goes on: pages see its state at their next look)
+        warn "[Lyn::Queue] The progress of #{rec['id']} wasn't sent: #{e.message.lines.first.to_s.strip}"
       end
 
       def with_store_lock
@@ -555,19 +603,21 @@ module Lyn
       # same row, only the one whose token is there has it. Works on every driver (no affected-row count needed).
       def claim_next(now)
         ensure_table!
-        sql = "SELECT record FROM #{TABLE} WHERE (status = 'queued' AND available_at <= ?) OR " \
+        sql = "SELECT id, name, record, claim FROM #{TABLE} WHERE (status = 'queued' AND available_at <= ?) OR " \
               "(status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?) " \
               "ORDER BY priority DESC, available_at ASC, created_at ASC LIMIT 1"
-        row = conn.query_one(sql.sub("SELECT record", "SELECT record, claim"), [now, now])
+        row = conn.query_one(sql, [now, now]) or return nil
         rec = decode(row)
-        return nil unless rec
+        # A record that can't be read isn't run with nothing, and doesn't stand in the way of the jobs behind it
+        rec = { "id" => row["id"], "name" => row["name"], "attempts" => 0, "max_attempts" => 1, "created_at" => now, "available_at" => now } unless rec.is_a?(Hash) && rec["id"] == row["id"]
         token = SecureRandom.hex(8)
         # Every claim writes a new token, so a second worker holding the same old row matches nothing
         conn.execute("UPDATE #{TABLE} SET claim = ? WHERE id = ? AND COALESCE(claim, '') = ?",
                      [token, rec["id"], row["claim"].to_s])
         mine = conn.query_one("SELECT claim, record FROM #{TABLE} WHERE id = ?", [rec["id"]])
         return nil unless mine && mine["claim"] == token
-        decode(mine)
+        decoded = decode(mine)
+        decoded.is_a?(Hash) && decoded["id"] == row["id"] ? decoded : rec
       end
     end
 
@@ -599,6 +649,7 @@ module Lyn
       def progress(id) = manager.progress(id)
       def work_next(**opts) = manager.work_next(**opts)
       def work_all(**opts) = manager.work_all(**opts)
+      def work(**opts) = manager.work(**opts)
       def stats = manager.stats
       def failed_jobs = manager.failed_jobs
       def retry(id) = manager.retry(id)

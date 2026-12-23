@@ -19,7 +19,7 @@ module Lyn
       end
 
       # migrations: [[name, step], ...], a step being SQL or a callable given (schema, connection)
-      def run(migrations)
+      def run(migrations, dir: nil)
         LOCK.synchronize do
           ensure_table!
           applied = applied_names
@@ -29,7 +29,7 @@ module Lyn
             # The migration and its record together: one that fails partway leaves neither
             @conn.transaction do
               next if applied?(name) # by another process, while this one waited for the database
-              step(up)
+              naming(name, dir) { step(up) }
               @conn.execute("INSERT INTO #{TABLE} (name, applied_at, batch) VALUES (?, ?, ?);",
                             [name.to_s, Time.now.utc.iso8601, batch])
               name.to_s
@@ -64,7 +64,7 @@ module Lyn
       private_class_method :load_ruby
 
       def run_dir(dir)
-        run(self.class.files(dir).map { |name, up, _down| [name, up] })
+        run(self.class.files(dir).map { |name, up, _down| [name, up] }, dir: dir)
       end
 
       # Undoes the last batch (or `steps` batches) with the files' down parts; returns the names undone
@@ -93,7 +93,7 @@ module Lyn
             down = downs[name]
             raise Error, "Migration #{name} has no down part (or its file is gone): can't roll it back" if down.nil? || down == ""
             @conn.transaction do
-              step(down)
+              naming(name, dir) { step(down) }
               @conn.execute("DELETE FROM _lyn_migrations WHERE name = ?", [name])
             end
             undone << name
@@ -115,6 +115,16 @@ module Lyn
 
       def step(work)
         work.respond_to?(:call) ? work.call(Schema.new(@conn), @conn) : @conn.execute(work)
+      end
+
+      # An error in a migration says which file it is in: the database only knows the statement
+      def naming(name, dir)
+        yield
+      rescue StandardError => e
+        file = dir && %w[sql rb].map { |ext| File.join(dir.to_s, "#{name}.#{ext}") }.find { |f| File.file?(f) }
+        reason = e.message.to_s
+        reason = "#{e.class}: #{reason}" unless e.is_a?(Error) || e.instance_of?(RuntimeError)
+        raise Error, "Migration #{file ? File.basename(file) : name} failed: #{reason}"
       end
 
       def ensure_table!

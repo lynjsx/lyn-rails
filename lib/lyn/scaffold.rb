@@ -28,6 +28,7 @@ module Lyn
     end
 
     # id: how a new row gets its id (see id_of)
+    # file: the page's name in the pages folder, without its extension
     Crud = Struct.new(:model, :table, :id, :fields, :component, :title, :noun, :list_fn, :save_fn, :delete_fn, :file, :route, keyword_init: true)
 
     class << self
@@ -108,7 +109,7 @@ module Lyn
       # What the page, its functions and its file are called. one, many: snake_case names of a row and of all of them
       def names(one, many, table)
         Crud.new(model: camel(one), table: table, component: camel(many), title: many.tr("_", " ").capitalize, noun: one.tr("_", " "),
-                 list_fn: "list_#{many}", save_fn: "save_#{one}", delete_fn: "delete_#{one}", file: "#{many}.lynr",
+                 list_fn: "list_#{many}", save_fn: "save_#{one}", delete_fn: "delete_#{one}", file: many,
                  route: "/#{many.tr('_', '-')}")
       end
 
@@ -161,7 +162,7 @@ module Lyn
         pages = project.config.pages_path
         raise Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
         crud = own_name(crud, project, pages)
-        path = File.join(pages, crud.file)
+        path = page_file(project, pages, crud)
         raise Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !force
         raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
         taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions)
@@ -221,12 +222,16 @@ module Lyn
       # A page of its own when the usual name is a component of another file (or one with a meaning, such as Layout)
       def own_name(crud, project, pages)
         other = project.components[crud.component]
-        return crud unless RESERVED.include?(crud.component) || (other && other[:file] != File.join(pages, crud.file))
-        many = crud.file.delete_suffix(".lynr")
+        return crud unless RESERVED.include?(crud.component) || (other && other[:file] != page_file(project, pages, crud))
+        many = crud.file
         crud.component = "#{crud.component}Page"
-        crud.file = "#{many}_page.lynr"
+        crud.file = "#{many}_page"
         crud.route = "/#{many.tr('_', '-')}-page"
         crud
+      end
+
+      def page_file(project, pages, crud)
+        SourceFile.target(pages, crud.file, project.config.extension)
       end
 
       RESERVED = %w[Layout NotFound Index].freeze
@@ -290,7 +295,7 @@ module Lyn
 
       # The kit's VirtualList, copied into the app unless it has one: the file written, or nil
       def virtual_list(project)
-        kit = File.join(project.config.components_path, "virtual_list.lynr")
+        kit = SourceFile.target(project.config.components_path, "virtual_list", project.config.extension)
         return nil if File.exist?(kit) || project.components.key?("VirtualList")
         UiKit.write_new(kit, File.read(File.join(UiKit::DIR, "VirtualList.lynr"), encoding: "UTF-8"), false)
         kit
@@ -304,7 +309,7 @@ module Lyn
         File.open(file, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(migration_code(table, migration_columns(fields))) }
         name = File.basename(file, ".rb")
         _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }
-        Db::Migrator.new.run([[name, up]])
+        Db::Migrator.new.run([[name, up]], dir: dir)
         file
       rescue StandardError, ScriptError
         FileUtils.rm_f(file) if name

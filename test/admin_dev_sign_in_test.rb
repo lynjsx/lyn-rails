@@ -41,6 +41,73 @@ class AdminDevSignInTest < Minitest::Test
     assert_equal 403, dev_login(app, id: 2).status, "not an administrator"
   end
 
+  # "Does the app have accounts?" has no answer while its database can't be reached: that is not "no"
+  def test_closed_while_the_accounts_cant_be_read
+    app = make_app
+    session = cookie_of(dev_login(app))
+    logged = []
+    log_to = lambda do |a|
+      a.project.config.error_logger = ->(e, _req) { logged << e.message }
+      a
+    end
+    broken_database!
+    app = log_to.(make_app)
+    credentials = { "email" => "maya@example.com", "password" => "s3cret-pass", "fn" => "x" }
+    [nil, session].each do |cookie|
+      [["GET", "/api/schema"], ["GET", "/api/me"], ["POST", "/api/invoke"], ["POST", "/api/login"]].each do |method, path|
+        res = admin(app, method, path, credentials, cookie: cookie)
+        assert_equal 503, res.status, "#{method} #{path}: #{res.body_string}"
+        assert_equal false, parse(res)["ok"]
+        assert_match(/The accounts can't be read/, parse(res)["error"])
+        refute_match(/unable to open|sqlite/i, res.body_string)
+      end
+      page = admin(app, "GET", "", cookie: cookie)
+      assert_equal 403, page.status
+      assert_match(/The accounts can.{1,6}t be read/, page.body_string)
+      refute_match(/unable to open|sqlite/i, page.body_string)
+      assert_equal 200, admin(app, "GET", "/login", cookie: cookie).status, "the sign-in page itself"
+      assert_equal 403, dev_login(app, cookie: cookie).status
+    end
+    assert_match(/unable to open/, logged.first)
+
+    # What doesn't need the accounts goes on
+    { { require_login: false } => nil, { guard: ->(_req) { true } } => nil, { guard: ->(_req) { true }, require_login: true } => session }.each do |options, cookie|
+      res = admin(log_to.(make_app(admin: options)), "GET", "/api/schema", cookie: cookie)
+      assert_equal 200, res.status, "#{options.keys}: #{res.body_string}"
+      assert_equal [0, 0, 0], parse(res)["permissions"].then { |p| p.is_a?(Hash) ? p.values_at("permissions", "roles", "groups").map(&:size) : [0, 0, 0] }
+    end
+    assert_equal 403, admin(log_to.(make_app(admin: { guard: ->(_req) { false } })), "GET", "/api/schema").status
+    own = make_app(admin: { authenticate: ->(name, password, _req) { { "id" => 7, "name" => name, "role" => "admin" } if password == "right" } })
+    signs_in_without_accounts(log_to.(own), "maya", "right")
+    ENV["LYN_ADMIN_PASSWORD"] = "long-enough-password"
+    signs_in_without_accounts(log_to.(make_app), "admin", "long-enough-password")
+  end
+
+  def signs_in_without_accounts(app, name, password)
+    assert_equal 401, admin(app, "GET", "/api/schema").status
+    assert_equal 401, admin(app, "POST", "/api/login", { "email" => name, "password" => "wrong" }).status
+    res = admin(app, "POST", "/api/login", { "email" => name, "password" => password })
+    assert_equal 200, res.status, res.body_string
+    assert_equal 200, admin(app, "GET", "/api/schema", cookie: cookie_of(res)).status
+  end
+
+  # (a folder can't be opened as a database)
+  def broken_database!
+    Lyn::Db.reset!
+    Lyn::Db.register { Lyn::Db::Connection.new(driver: :sqlite, path: File.join(@dir, "ui")) }
+  end
+
+  def test_closed_when_the_apps_own_lookup_of_the_user_fails
+    Lyn::Db.connection.execute("DROP TABLE users")
+    app = make_app
+    assert_equal 200, admin(app, "GET", "/api/schema").status, "an app without accounts is open to the developer"
+    app.project.config.auth_resolver = ->(_req) { raise "directory: no answer from ldap.example" }
+    res = admin(app, "GET", "/api/schema")
+    assert_equal 503, res.status
+    refute_includes res.body_string, "ldap"
+    assert_equal 403, admin(app, "GET", "").status
+  end
+
   # The developer at a name such as myapp.test reads where the quick sign-in works; nobody else does
   def test_the_login_page_at_another_name
     told = lambda do |host, headers = {}, ip: "127.0.0.1"|

@@ -247,8 +247,7 @@ module Lyn
       comps = @project.components.values
       interactive = comps.count { |c| c[:def].is_interactive }
       entries = @profiler.entries
-      connected = Db.connected?
-      tables = connected ? Db.connection.tables : []
+      connected, driver, tables = database_state
       json({
              "root" => @project.config.root,
              "navigation" => @project.config.navigation,
@@ -260,17 +259,27 @@ module Lyn
              "endpointsCount" => @project.endpoint_routes.size,
              "serverFunctionsCount" => @project.server_registry.names.size,
              "dbConnected" => connected,
-             "dbDriver" => connected ? SqlGuard.driver_of(Db.connection) : nil,
-             "tablesCount" => tables.size,
+             "dbDriver" => driver,
+             "tablesCount" => tables,
              "recentRequests" => entries.size,
              "recentErrors" => entries.count { |e| e["status"].to_i >= 500 || e["error"] },
              "lastCompile" => @project.last_compile,
              "refreshMs" => refresh_ms,
              "env" => env_rows,
-             "framework" => PortInfo.framework,
+             "framework" => PortInfo.framework(@project.config.extension),
              "features" => PortInfo::STUDIO_FEATURES,
              "text" => PortInfo.studio_text
            })
+    end
+
+    # [does it answer?, its kind, how many tables]. The overview is shown also while the database can't be reached: it
+    # is asked again the next time, and the Database page says what is wrong
+    def database_state
+      return [false, nil, 0] unless Db.connected?
+      conn = Db.connection
+      [true, SqlGuard.driver_of(conn), conn.tables.size]
+    rescue StandardError
+      [false, conn ? SqlGuard.driver_of(conn) : (@project.config.database_path && "sqlite"), 0]
     end
 
     # The LYN_ / RAILS_ / RACK_ ... process variables plus every value loaded from a .env file by Lyn::Env.load. A
@@ -604,6 +613,11 @@ module Lyn
       sql = data["sql"].is_a?(String) ? data["sql"].strip : data.text("sql")
       write = data.flag("allowWrite") && data["allowWrite"] == true # (not 1 or "1": nothing but the switch turns writing on)
       return error_json("SQL query is required", 400) if sql.empty?
+      run_query(conn, sql, write)
+    end
+
+    # (what the database says about the statement is a 422; that it can't be reached was a 500 before this)
+    def run_query(conn, sql, write)
       problem = SqlGuard.problem(sql, SqlGuard.driver_of(conn))
       if problem && !write
         return error_json("Not run, because #{problem}. To run it anyway, enable \"Allow write queries\"", 403)
@@ -639,12 +653,14 @@ module Lyn
     def migrating(req)
       conn = connection_for(body(req).text("connection"))
       return error_json("Database is not connected", 400) unless conn
-      done = Db.standing_in(conn) { yield Db::Migrator.new(conn), @project.config.migrations_path }
-      json({ "ok" => true }.merge(done).merge("migrations" => migration_rows(conn)))
-    rescue Lyn::RpcError
-      raise
-    rescue StandardError, ScriptError => e
-      error_json(Mask.message(e.message), 422)
+      begin
+        done = Db.standing_in(conn) { yield Db::Migrator.new(conn), @project.config.migrations_path }
+        json({ "ok" => true }.merge(done).merge("migrations" => migration_rows(conn)))
+      rescue Lyn::RpcError
+        raise
+      rescue StandardError, ScriptError => e
+        error_json(Mask.message(e.message), 422)
+      end
     end
 
     def migrations_run(req)
@@ -777,14 +793,14 @@ module Lyn
     end
 
     def installed?(name)
-      File.exist?(File.join(components_dir, "#{name}.lynr")) || @project.components.key?(name.to_s)
+      File.exist?(SourceFile.target(components_dir, name.to_s)) || @project.components.key?(name.to_s)
     end
 
     # Installs what the block writes. When the app's files no longer compile together with it (a server function of a
     # name another file has), the components folder and the lock file are put back as they were.
     def unless_it_breaks_the_app
       snapshot = lambda do
-        kept = Dir.glob("*.lynr", base: components_dir).map { |f| File.join(components_dir, f) } + [File.join(@project.config.root, UiRemote::LOCK_FILE)]
+        kept = SourceFile.in(components_dir) + [File.join(@project.config.root, UiRemote::LOCK_FILE)]
         kept.select { |f| File.file?(f) }.to_h { |f| [f, File.binread(f)] }
       end
       before = snapshot.call
@@ -831,7 +847,7 @@ module Lyn
       repo, branch = remote_args(req.query)
       data = UiRemote.list(repo, branch, cache_dir: @project.config.cache_path, refresh: req.query["refresh"] == "1")
       data["items"] = data["items"].map do |item|
-        item.merge("installed" => installed?(File.basename(item["file"].to_s).delete_suffix(".lyn-ui.json").delete_suffix(".lynr")))
+        item.merge("installed" => installed?(UiRemote.name_of(item["file"])))
       end
       json(data.merge("componentsDir" => rel_path(components_dir), "componentsNamespace" => COMPONENTS_NAMESPACE))
     rescue UiRemote::Error => e
@@ -858,7 +874,7 @@ module Lyn
       repo, branch = remote_args(req.query)
       comp = UiRemote.preview(file, repo, branch)
       demo_src = UiRemote.preview(demo, repo, comp["commit"])
-      name = UiKit.sanitize_name(File.basename(file).delete_suffix(".lyn-ui.json").delete_suffix(".lynr"))
+      name = UiKit.sanitize_name(UiRemote.name_of(file))
       html = RemoteDemo.page(name: name, component: comp["source"], demo: demo_src["source"],
                              key: [repo, comp["commit"], file, demo])
       Http::Response.html(html, headers: RemoteDemo::HEADERS)
@@ -876,7 +892,7 @@ module Lyn
       return error_json("\"commit\" must be a full commit SHA", 422) unless commit.empty? || UiRemote.commit_sha?(commit)
       res = unless_it_breaks_the_app do
         UiRemote.install_pinned(file, components_dir, repo: repo, branch: branch, overwrite: data.flag("force"),
-                                                      commit: commit.empty? ? nil : commit, have: @project.method(:resolve_component))
+                                                      commit: commit.empty? ? nil : commit, have: @project.method(:resolve_component), extension: @project.config.extension)
       end
       json({ "ok" => true, "path" => rel_path(res["path"]), "namespace" => tag_of(res["path"]), "commit" => res["commit"], "sha256" => res["sha256"] })
     rescue UiRemote::Error, UiKit::Error => e
@@ -887,7 +903,7 @@ module Lyn
       data = body(req)
       name = data.text("name")
       return error_json("Component name is required", 400) if name.empty?
-      path = unless_it_breaks_the_app { UiKit.add(name, components_dir, overwrite: data.flag("force")) }
+      path = unless_it_breaks_the_app { UiKit.add(name, components_dir, overwrite: data.flag("force"), extension: @project.config.extension) }
       json({ "ok" => true, "path" => rel_path(path), "namespace" => tag_of(path) })
     rescue UiKit::Error => e
       error_json(Mask.message(e.message), 422)
@@ -910,7 +926,7 @@ module Lyn
     def ui_export(req)
       data = body(req)
       rel = data.text("file").delete_prefix("/")
-      return error_json("Valid project .lynr file is required", 400) if rel.empty? || rel.include?("..")
+      return error_json("A source file of the project is required", 400) if rel.empty? || rel.include?("..")
       root = File.realpath(@project.config.root)
       abs = begin
         File.realpath(File.join(root, rel))
@@ -918,8 +934,8 @@ module Lyn
         nil
       end
       known = @project.compiled_files.keys.map { |f| File.exist?(f) ? File.realpath(f) : f }
-      unless abs && abs.end_with?(".lynr") && abs.start_with?(root + File::SEPARATOR) && known.include?(abs)
-        return error_json("Only .lynr files inside the project's source folders can be exported", 404)
+      unless abs && SourceFile.source?(abs) && abs.start_with?(root + File::SEPARATOR) && known.include?(abs)
+        return error_json("Only source files inside the project's source folders can be exported", 404)
       end
       meta = %w[name version author description].to_h { |k| [k, data.text(k)] }
       json({ "ok" => true, "bundle" => UiKit.export(abs, meta, requires: used_from_other_files(abs)) })
@@ -939,7 +955,7 @@ module Lyn
       data = body(req)
       raw = data.text("bundle")
       return error_json("Paste a .lyn-ui.json bundle to install", 400) if raw.empty?
-      path = unless_it_breaks_the_app { UiKit.install(raw, components_dir, overwrite: data.flag("force"), have: @project.method(:resolve_component)) }
+      path = unless_it_breaks_the_app { UiKit.install(raw, components_dir, overwrite: data.flag("force"), have: @project.method(:resolve_component), extension: @project.config.extension) }
       json({ "ok" => true, "path" => rel_path(path), "namespace" => tag_of(path) })
     rescue UiKit::Error => e
       error_json(Mask.message(e.message), 422)
