@@ -99,6 +99,24 @@ class AddressesOverTheSocketTest < Minitest::Test
     end
   end
 
+  # Sends for longer than the server waits for a silent client, and reads last
+  def test_an_early_answer_reaches_a_slow_sender
+    make_app
+    serve do |port|
+      sock = TCPSocket.new("127.0.0.1", port)
+      sock.timeout = 10
+      sock.write("POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 50000000\r\n\r\n")
+      16.times do
+        sock.write("y" * 10_000)
+        sleep 0.25
+      end
+      sock.close_write
+      assert_match(%r{\AHTTP/1\.1 413 }, sock.read)
+    ensure
+      sock&.close
+    end
+  end
+
   def test_an_early_answer_waits_only_a_moment_for_the_client
     server = Lyn::Http::DevServer.new(nil)
     ours, theirs = UNIXSocket.pair

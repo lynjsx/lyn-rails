@@ -152,7 +152,8 @@ module Lyn
       # Refused connections that are read for a moment more
       MAX_REFUSING = 32
       # What a client may still send after an answer that came before its request was read
-      READ_ON_SECONDS = 3
+      READ_ON_SECONDS = 3 # without a byte from the client
+      READ_ON_AT_MOST = 30 # in all, for one that sends slowly
       READ_ON_BYTES = 64 * 1024 * 1024
       # Headers a request can have only once: which of two counts is a guess, and a proxy in front may guess otherwise
       SINGLE_HEADERS = %w[host content-length content-type transfer-encoding authorization].freeze
@@ -275,11 +276,11 @@ module Lyn
       # reset, and the client may never see the answer. So the writing side is closed, and the rest read and dropped.
       def read_on(sock, seconds: READ_ON_SECONDS, left: READ_ON_BYTES)
         sock.close_write
-        ends = now + seconds
+        ends = now + READ_ON_AT_MOST
         while left.positive? && now < ends
           chunk = sock.read_nonblock(64 * 1024, exception: false)
           return if chunk.nil?
-          chunk == :wait_readable ? (sock.wait_readable(ends - now) or return) : left -= chunk.bytesize
+          chunk == :wait_readable ? (sock.wait_readable(seconds) or return) : left -= chunk.bytesize
         end
       rescue SystemCallError, IOError
         nil
