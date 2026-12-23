@@ -152,6 +152,7 @@ module Lyn
         body = prism_res.value.statements&.body || []
         body, @private_names = apply_visibility(namespace_body(body))
         @def_names = body.grep(Prism::DefNode).map { |d| d.name.to_s }
+        misplaced_directive_error!(body)
         pending_route = nil
         pending_auth = nil
         pending_rate = nil
@@ -303,6 +304,68 @@ module Lyn
         directive_error!(stmt, "#{name} must stand directly above the def it is for")
       end
 
+      DIRECTIVES = %w[route auth rate_limit permission admin middleware service].freeze
+
+      # A directive where Ruby doesn't read it as one, or under a name that is only nearly one: the app would start, or say
+      # nothing in `lynr check`, and the function wouldn't have its guard
+      def misplaced_directive_error!(body)
+        # (a module that is mixed in can have methods of any name)
+        mixes_in = body.any? { |stmt| stmt.is_a?(Prism::CallNode) && stmt.receiver.nil? && %i[include extend].include?(stmt.name) }
+        body.each_with_index do |stmt, i|
+          if stmt.is_a?(Prism::DefNode)
+            lost_directives(stmt.body, false) { |lost| directive_error!(lost, "#{lost.name} stands above the def it is for, not inside it") }
+          elsif stmt.is_a?(Prism::CallNode)
+            directive_error!(stmt, "#{stmt.name} takes no receiver here: write #{stmt.name} alone") if stmt.receiver.is_a?(Prism::SelfNode) && directive?(stmt)
+            following = body[i + 1..].find { |one| !(one.is_a?(Prism::CallNode) && one.receiver.nil? && DIRECTIVES.include?(one.name.to_s)) }
+            meant = meant_directive(stmt) if following.is_a?(Prism::DefNode) && !mixes_in
+            directive_error!(stmt, "there is no directive #{stmt.name}: did you mean #{meant}?") if meant
+          else
+            lost_directives(stmt, true) { |lost| directive_error!(lost, "#{lost.name} stands alone above the def it is for, without a condition") }
+          end
+        end
+      end
+
+      def directive?(node) = DIRECTIVES.include?(node.name.to_s) && !@def_names.include?(node.name.to_s)
+
+      # The statements in node (those of its conditions and blocks too, not other defs) that can only be directives: their
+      # value isn't used, and what they are given is written out
+      def lost_directives(node, all, &found)
+        case node
+        when Prism::StatementsNode
+          node.body.each_with_index do |stmt, i|
+            next lost_directives(stmt, all, &found) unless stmt.is_a?(Prism::CallNode)
+            next unless stmt.receiver.nil? && stmt.block.nil? && directive?(stmt)
+            given = stmt.arguments&.arguments || []
+            literal = given.all? { |a| literal_name(a) || a.is_a?(Prism::KeywordHashNode) }
+            # (a bare name can be a method of the app's own, and the last statement is what a function returns)
+            found.call(stmt) if all || (literal && (given.any? || (stmt.name == :auth && i < node.body.length - 1)))
+          end
+        when Prism::IfNode, Prism::UnlessNode, Prism::ElseNode, Prism::BeginNode
+          node.compact_child_nodes.each { |child| lost_directives(child, all, &found) }
+        end
+      end
+
+      # The directive that a name is a slip of (atuh, Auth, permision, rate_limits), if it is one
+      def meant_directive(call)
+        name = call.name.to_s
+        return if !call.receiver.nil? || call.block || DIRECTIVES.include?(name) || @def_names.include?(name)
+        return if Object.private_method_defined?(name) || Module.method_defined?(name) || Module.private_method_defined?(name)
+        DIRECTIVES.find { |one| name.downcase.delete("_") == one.delete("_") || slip?(name.downcase, one) }
+      end
+
+      # One letter more, less, another, or two changed places; two of these in a long name
+      def slip?(name, word)
+        rows = [(0..word.length).to_a]
+        name.each_char.with_index(1) do |a, i|
+          rows << word.each_char.with_index(1).inject([i]) do |row, (b, j)|
+            least = [rows[-1][j] + 1, row[-1] + 1, rows[-1][j - 1] + (a == b ? 0 : 1)].min
+            least = [least, rows[-2][j - 2] + 1].min if i > 1 && j > 1 && a == word[j - 2] && name[i - 2] == b
+            row << least
+          end
+        end
+        rows[-1][-1] <= (word.length > 6 ? 2 : 1)
+      end
+
       # `private` (alone, with names, or before a def) marks functions only this file's server code calls. The compiled
       # module's methods are module methods, which Ruby's own `private` leaves public, so it is settled here: the
       # statements without those lines, and { name => true } of the private ones.
@@ -384,6 +447,8 @@ module Lyn
         directive_error!(stmt, "#{stmt.name} #{name}: must be true or false, written out")
       end
 
+      HTTP_METHODS = %w[GET POST PUT PATCH DELETE HEAD OPTIONS ANY].freeze
+
       ADMIN_OPTIONS = %w[group type title description icon order group_order groupOrder ability fields columns confirm
                          danger auto_load autoLoad submit_label submitLabel hidden].freeze
 
@@ -410,21 +475,16 @@ module Lyn
           end
           ServiceAnnotation.new(name: name)
         when :route
-          args = stmt.arguments&.arguments || []
-          return nil if args.empty?
-          path_node = args.first
-          return nil unless path_node.is_a?(Prism::StringNode)
-          methods = ["GET"]
-          if (kw = args.find { |a| a.is_a?(Prism::KeywordHashNode) })
-            kw.elements.each do |el|
-              next unless el.is_a?(Prism::AssocNode)
-              k = el.key.is_a?(Prism::SymbolNode) ? el.key.unescaped : nil
-              if k == "method" || k == "methods"
-                methods = extract_string_list(el.value).map(&:upcase)
-              end
-            end
+          args, kw = directive_args(stmt, %w[method methods])
+          unless args.length == 1 && args.first.is_a?(Prism::StringNode)
+            directive_error!(stmt, "route takes one path written out: route \"/orders\", method: \"POST\"")
           end
-          RouteAnnotation.new(path: path_node.unescaped, methods: methods)
+          # (What it couldn't read became a GET: a function that changes something, open to every link)
+          methods = kw.empty? ? ["GET"] : kw.values.flat_map { |node| extract_string_list(node) }.map { |one| one.to_s.upcase }
+          unless kw.length < 2 && methods.any? && (methods - HTTP_METHODS).empty?
+            directive_error!(stmt, "route method: takes HTTP methods written out (#{HTTP_METHODS.join(", ")})")
+          end
+          RouteAnnotation.new(path: args.first.unescaped, methods: methods)
         when :auth
           args, = directive_args(stmt, [])
           ability = literal_name(args.first)
@@ -580,7 +640,7 @@ module Lyn
         when Prism::ArrayNode
           node.elements.flat_map { |e| extract_string_list(e) }
         else
-          ["GET"]
+          [nil]
         end
       end
 

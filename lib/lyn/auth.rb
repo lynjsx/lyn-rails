@@ -12,6 +12,9 @@ module Lyn
   # Zero-dependency Auth, PBKDF2 password hashing, HMAC-SHA256 signed sessions,
   # CSRF verification, OAuth 2.0 PKCE helper, and Rack/Lyn middleware.
   module Auth
+    # The limit for finding one person among the accounts: "the first 200" don't have everybody
+    EVERYONE = 1_000_000
+
     class << self
       attr_writer :secret
 
@@ -309,7 +312,7 @@ module Lyn
           row ||= rows.where("email", email).first if !email.empty? && Lyn::Db.columns(table_name).include?("email")
           return public_user(row) if row && (id.empty? || row[id_column.to_s].to_s == id)
         end
-        impersonatable_accounts(1000).find do |acc|
+        impersonatable_accounts(EVERYONE).find do |acc|
           (!id.empty? && (acc.key?(id_column.to_s) ? acc[id_column.to_s] : acc["id"]).to_s == id) ||
             (id.empty? && !email.empty? && acc["email"].to_s.casecmp?(email))
         end
@@ -337,9 +340,12 @@ module Lyn
         Array(everyone ? @users_provider.call : @users_provider.call(limit))
       end
 
-      # Lists accounts from DB users table or configured users_provider (excluding password hashes).
-      def impersonatable_accounts(limit = 50)
-        rows = if @users_provider
+      # Lists accounts from DB users table or configured users_provider (excluding password hashes). roles: only accounts
+      # with one of these (in small letters)
+      def impersonatable_accounts(limit = 50, roles: nil)
+        rows = if roles
+                 accounts_with_roles(roles, limit)
+               elsif @users_provider
                  provided_users(limit)
                elsif defined?(Lyn::Db) && Lyn::Db.connected? && Lyn::Db.table_exists?(table_name)
                  Lyn::Db.table(table_name).order_by(id_column, :asc).limit(limit).get
@@ -357,6 +363,18 @@ module Lyn
       rescue StandardError
         []
       end
+
+      # (asked for by role: behind a thousand customers the administrator isn't among the first fifty accounts)
+      def accounts_with_roles(roles, limit)
+        if @users_provider
+          return provided_users(EVERYONE).select { |row| row.is_a?(Hash) && roles.include?((row["role"] || row[:role]).to_s.strip.downcase) }.first(limit)
+        end
+        return [] unless users_table? && Lyn::Db.columns(table_name).include?("role")
+        conn = Lyn::Db.connection
+        conn.query("SELECT * FROM #{conn.quote_ident(table_name)} WHERE LOWER(TRIM(#{conn.quote_ident("role")})) IN (#{(["?"] * roles.length).join(", ")}) " \
+                   "ORDER BY #{conn.quote_ident(id_column)} LIMIT #{limit.to_i}", roles)
+      end
+      private :accounts_with_roles
 
       # Checks whether the current (or given) user has `ability`.
       # Explicit gates registered via `Auth.define_gate` take precedence; otherwise falls back to

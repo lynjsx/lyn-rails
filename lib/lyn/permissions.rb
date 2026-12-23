@@ -994,7 +994,7 @@ module Lyn
         end
 
         if user.nil?
-          matched = Lyn::Auth.impersonatable_accounts(200).find { |u| u[id_col].to_s == uid_str || u["id"].to_s == uid_str }
+          matched = Lyn::Auth.impersonatable_accounts(Lyn::Auth::EVERYONE).find { |u| u[id_col].to_s == uid_str || u["id"].to_s == uid_str }
           user = matched.dup if matched
         end
         user ||= { id_col => user_id }

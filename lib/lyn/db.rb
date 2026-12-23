@@ -133,7 +133,7 @@ module Lyn
 
       # Lyn Studio's SQL runner: runs one statement Studio::SqlGuard took for a read so that the database refuses any
       # write (SQLite's query_only; a read-only transaction that is rolled back on MySQL and PostgreSQL).
-      # [the first `keep` rows, how many there are]. SQLite in this process stops after `seconds`.
+      # [the first `keep` rows, how many there are]. SQLite in this process and PostgreSQL stop after `seconds`.
       def read_only_query(sql, keep: 200, seconds: 30)
         if @ffi
           return with_runner_connection(sql) do |db|
@@ -145,11 +145,11 @@ module Lyn
             end
           end
         end
-        rows = read_only_rows(sql)
+        rows = read_only_rows(sql, seconds)
         [rows.first(keep), rows.length]
       end
 
-      def read_only_rows(sql)
+      def read_only_rows(sql, seconds)
         if @driver == :sqlite_cli
           raw = run_sqlite_cli("PRAGMA query_only = ON;\n#{sql}", json: true)
           return raw.strip.empty? ? [] : JSON.parse(raw)
@@ -168,7 +168,10 @@ module Lyn
           rows = nil
           execute("SET TRANSACTION READ ONLY") if dialect == :mysql # (the next transaction)
           @native.transaction(requires_new: true) do
-            execute("SET TRANSACTION READ ONLY") if dialect == :postgres
+            if dialect == :postgres
+              execute("SET TRANSACTION READ ONLY")
+              execute("SET LOCAL statement_timeout = #{(seconds * 1000).to_i}")
+            end
             rows = query(sql)
             raise rollback
           end

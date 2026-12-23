@@ -189,7 +189,8 @@ class AdminSharedUiTest < Minitest::Test
     app = make_app
     accounts = [{ "id" => 7, "name" => "Ada <Admin>", "email" => "ada@example.com", "role" => "admin" },
                 { "id" => 8, "name" => "Bob", "email" => "bob@example.com", "role" => "member" }]
-    stubbing(Lyn::Auth, :impersonatable_accounts, accounts) do
+    stubbing(Lyn::Auth, :provided_users, accounts) do
+      Lyn::Auth.configure(users_provider: -> { accounts })
       html = get(app, "/_lyn/admin/login", admin: false).body_string
       login = { "studioUrl" => "/_lyn/studio",
                 "devAccounts" => [{ "id" => "7", "name" => "Ada <Admin>", "email" => "ada@example.com", "role" => "admin" }] }

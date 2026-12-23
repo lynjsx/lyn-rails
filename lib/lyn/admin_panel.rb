@@ -1371,7 +1371,7 @@ module Lyn
     end
 
     def verify_provider_user(identity, password)
-      rows = Lyn::Auth.provided_users(200)
+      rows = Lyn::Auth.provided_users(Lyn::Auth::EVERYONE)
       row = rows.find do |r|
         next unless r.is_a?(Hash)
         email = (r["email"] || r[:email]).to_s.downcase
@@ -1416,10 +1416,7 @@ module Lyn
     def dev_admin_accounts(request)
       return [] unless local_dev_quick_login_allowed?(request)
 
-      Lyn::Auth.impersonatable_accounts(50).select do |acc|
-        role = acc["role"].to_s.strip.downcase
-        %w[admin super superadmin super_admin owner].include?(role)
-      end
+      Lyn::Auth.impersonatable_accounts(50, roles: %w[admin super superadmin super_admin owner])
     end
 
     ENV_ADMIN_ID = "env-admin"
@@ -1482,7 +1479,7 @@ module Lyn
       if has_db_users_table?
         Lyn::Db.table(Lyn::Auth.table_name).where(Lyn::Auth.id_column, id).first
       elsif Lyn::Auth.lists_users?
-        Lyn::Auth.provided_users(1000).find do |r|
+        Lyn::Auth.provided_users(Lyn::Auth::EVERYONE).find do |r|
           r.is_a?(Hash) && (r["id"] || r[:id]).to_s == id.to_s
         end
       end

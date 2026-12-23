@@ -238,7 +238,7 @@ class StudioStoresTest < Minitest::Test
   def test_reads_on_mysql_and_postgresql_are_in_a_read_only_transaction_that_is_undone
     rows = Array.new(203) { |i| { "id" => i } }
     with_active_record do
-      { "PostgreSQL" => ["BEGIN (new)", "SET TRANSACTION READ ONLY", "SELECT 1", "ROLLBACK"],
+      { "PostgreSQL" => ["BEGIN (new)", "SET TRANSACTION READ ONLY", "SET LOCAL statement_timeout = 30000", "SELECT 1", "ROLLBACK"],
         "Mysql2" => ["SET TRANSACTION READ ONLY", "BEGIN (new)", "SELECT 1", "ROLLBACK"] }.each do |name, expected|
         adapter = Adapter.new(name, rows)
         got, count = Lyn::Db.connect(native: adapter).read_only_query("SELECT 1", keep: 200)
