@@ -12,7 +12,7 @@ class DriversEdgesTest < Minitest::Test
   # --- Mail over TLS --------------------------------------------------------------------------------------------------
 
   # A mail server with a certificate of its own. seen: what it was told after TLS (and before, in clear)
-  def smtp_server(mode, starttls: true)
+  def smtp_server(mode, starttls: true, hangs_up: false)
     key = OpenSSL::PKey::EC.generate("prime256v1")
     cert = OpenSSL::X509::Certificate.new
     cert.serial = 1
@@ -45,7 +45,7 @@ class DriversEdgesTest < Minitest::Test
           sock.write("354 go\r\n")
           seen[place] << line.chomp while (line = sock.gets) && line != ".\r\n"
           sock.write("250 ok\r\n")
-        when /\AQUIT/ then sock.write("221 bye\r\n")
+        when /\AQUIT/ then hangs_up ? break : sock.write("221 bye\r\n")
         else sock.write("250 ok\r\n")
         end
       end
@@ -74,6 +74,16 @@ class DriversEdgesTest < Minitest::Test
         assert_includes seen[:secret], "AUTH PLAIN #{token}", mode
         assert(seen[:secret].any? { |l| l.include?("Hi") })
         assert_empty seen[:clear].grep(/AUTH|MAIL|RCPT/), "nothing of it in clear"
+      end
+    end
+  end
+
+  # Some servers hang up without a goodbye. The mail was taken: as an error, the queue would send it again
+  def test_a_mail_server_that_hangs_up_after_it_took_the_mail
+    [:ssl, nil].each do |mode|
+      smtp_server(mode, hangs_up: true) do |port, seen|
+        assert driver(port, tls: mode, verify: false, **(mode ? {} : { username: nil })).deliver(letter)
+        assert_equal "QUIT", seen.values.flatten.last
       end
     end
   end

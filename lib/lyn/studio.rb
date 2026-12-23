@@ -297,7 +297,7 @@ module Lyn
           shown = val.empty? ? "•••••••• (redacted)" : Lyn::Env.mask_middle(val)
           masked = true
         else
-          shown = val.gsub(%r{(://)[^/@\s]*@}, "\\1••••@")
+          shown = val.gsub(/\S+/) { |word| Mask.address(word).sub(Mask::TEXT, "••••") } # (S3cr/et@1 is a password somebody has)
           masked = shown != val
         end
         { "key" => k, "value" => shown, "masked" => masked }

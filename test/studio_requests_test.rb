@@ -248,7 +248,7 @@ class StudioRequestsTest < Minitest::Test
   # --- .env -----------------------------------------------------------------------------------------------------------
 
   def test_env_values_are_masked_and_only_env_file_values_revealed
-    write(".env", "DB_PASS=hunter2hunter2\nPLAIN=\"va\\\"l\"\nPASSPHRASE='open sesame now'\nHASH_SALT=saltsaltsalt\nAPI_URL=https://user:pw@api.test/x\nSIGNING_PEM=abcdefghijkl\nEMPTY_SECRET=\n")
+    write(".env", "DB_PASS=hunter2hunter2\nPLAIN=\"va\\\"l\"\nPASSPHRASE='open sesame now'\nHASH_SALT=saltsaltsalt\nAPI_URL=https://user:pw@api.test/x\nSIGNING_PEM=abcdefghijkl\nEMPTY_SECRET=\nBUS_URL=\"amqp://app:S3cr/et@1@bus, app:S3cr/et@1@two\"\n")
     Lyn::Env.load(File.join(@dir, ".env"))
     ENV["LYN_APP_SECRET"] = "process-only-secret-value"
     app = make_app
@@ -260,10 +260,11 @@ class StudioRequestsTest < Minitest::Test
     end
     assert_equal ["va\"l", false], rows["PLAIN"].values_at("value", "masked")
     refute_includes rows["API_URL"]["value"], "pw@"
+    assert_equal ["amqp://••••@bus, ••••@two", true], rows["BUS_URL"].values_at("value", "masked"), "a password with / and @"
     assert_equal "hunter2hunter2", studio(app, "env/reveal", { "key" => "DB_PASS" })[1]["value"]
     ["LYN_APP_SECRET", "PATH", "HOME", "", "db_pass", "../.env"].each { |k| assert_equal 404, studio(app, "env/reveal", { "key" => k })[0], k }
   ensure
-    %w[DB_PASS PLAIN PASSPHRASE HASH_SALT API_URL SIGNING_PEM EMPTY_SECRET].each { |k| ENV.delete(k) }
+    %w[DB_PASS PLAIN PASSPHRASE HASH_SALT API_URL SIGNING_PEM EMPTY_SECRET BUS_URL].each { |k| ENV.delete(k) }
   end
 
   # While a file doesn't compile the app shows the error: Studio must still open, with what is wrong

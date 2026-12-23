@@ -181,7 +181,11 @@ module Lyn
           raw = build_mime(msg)
           sock.write("#{raw}\r\n.\r\n")
           expect_code(sock, "250")
-          cmd(sock, "QUIT", "221")
+          begin
+            cmd(sock, "QUIT", "221")
+          rescue SmtpError, SystemCallError, IOError, OpenSSL::SSL::SSLError
+            nil # (the server has the message: as an error, a queued mail would be sent again)
+          end
         ensure
           sock.close rescue nil
         end
