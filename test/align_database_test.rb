@@ -142,6 +142,7 @@ class AlignDatabaseTest < Minitest::Test
   def test_update_and_delete_refuse_what_they_would_leave_out
     on_each_driver do |db|
       assert_raises(Lyn::Db::Error) { db.table("posts").order_by("id").limit(1).delete }
+      assert_raises(Lyn::Db::Error) { db.table("posts").having("views", ">", 1).delete }
       assert_raises(Lyn::Db::Error) { db.table("posts").join("users", "users.id", "=", "posts.user_id").where("users.name", "Ada").update("views" => 0) }
       assert_equal 3, db.table("posts").count
       db.table("posts").where("title", "One").or_where("title", "Two").update("views" => 1)

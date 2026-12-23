@@ -413,7 +413,7 @@ module Lyn
 
       # A join, group, limit or offset would be left out of an UPDATE or DELETE, which then changes too many rows
       def only_wheres!(what)
-        extra = { "join" => @joins, "group_by" => @groups, "limit" => [@limit_val].compact, "offset" => [@offset_val].compact }
+        extra = { "join" => @joins, "group_by" => @groups, "having" => @havings, "limit" => [@limit_val].compact, "offset" => [@offset_val].compact }
         name, = extra.find { |_, v| !v.empty? }
         raise Error, "#{what} can't follow #{name}: pick the rows with where (for example by id)" if name
       end
