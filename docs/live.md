@@ -14,7 +14,8 @@ If words like "island" or "server function" are new to you, read [concepts](conc
   channel; browsers that follow that channel hear about it.
 - **Subscribe**: a component says "tell me when there is news on channel X". `live(...)` does this.
 - **Notify** (or publish, broadcast): the server posts news to a channel. `live_notify(...)` does this.
-- **Event**: one piece of news on a channel. It has an `id` (a number that only goes up), the `channel`, a
+- **Event**: one piece of news on a channel. It has an `id` (a number that only goes up, and is never
+  below the clock in milliseconds), the `channel`, a
   `payload` (any JSON data you choose) and `ts` (when it happened, in Unix seconds).
 - **Cursor**: the id of the last event a browser has seen. The browser sends it back so it only gets newer events.
 - **Polling**: the browser asks the server "anything new?" every few seconds. This is what Lyn's browser runtime does.
@@ -159,9 +160,9 @@ You can watch the same thing with `curl`, which is a good way to debug. Here is 
 `lynr serve --port 8741`:
 
 ```bash
-# Nothing has happened yet: cursor 0, no events
+# Nothing has happened yet: no events (the cursor is the time the server started, in milliseconds)
 curl -s "http://127.0.0.1:8741/_lyn/live?channels=chat&since=0"
-# {"cursor":0,"etag":"464a7f3193b12f76","events":[]}
+# {"cursor":1797395230114,"etag":"464a7f3193b12f76","events":[]}
 
 # Send a message the way the browser does (JSON body + X-Lyn-Rpc header)
 curl -s -X POST http://127.0.0.1:8741/_lyn/rpc -H 'Content-Type: application/json' -H 'X-Lyn-Rpc: 1' \
@@ -170,7 +171,7 @@ curl -s -X POST http://127.0.0.1:8741/_lyn/rpc -H 'Content-Type: application/jso
 
 # The next poll returns the event
 curl -s "http://127.0.0.1:8741/_lyn/live?channels=chat&since=0"
-# {"cursor":1,"etag":"6c7d136c37952645","events":[{"id":1,"channel":"chat","payload":{"from":"Ada"},"ts":1797395235}]}
+# {"cursor":1797395235020,"etag":"6c7d136c37952645","events":[{"id":1797395235020,"channel":"chat","payload":{"from":"Ada"},"ts":1797395235}]}
 
 # An empty message fails validation: HTTP 422 with the field errors
 curl -s -X POST http://127.0.0.1:8741/_lyn/rpc -H 'Content-Type: application/json' -H 'X-Lyn-Rpc: 1' \
@@ -285,7 +286,7 @@ Lyn stores the arguments with the subscription, so for `<ProjectTasks project_id
 `project_tasks(7)`. This is what the page carries (real output):
 
 ```json
-{"live":{"tasks":{"channels":["project:7"],"rpc":"project_tasks","args":[7],"cursor":0}}}
+{"live":{"tasks":{"channels":["project:7"],"rpc":"project_tasks","args":[7],"cursor":1797395235020}}}
 ```
 
 Publish to the same name when a task in that project changes: `live_notify("project:#{task["project_id"]}")`.
@@ -369,7 +370,7 @@ curl -s -X POST http://127.0.0.1:8741/api/orders -H 'Content-Type: application/j
 # {"id":1,"customer":"Ada","total_cents":4900}
 
 curl -s "http://127.0.0.1:8741/_lyn/live?channels=orders&since=0"
-# {"cursor":1,"etag":"7a1d8794971ba12f","events":[{"id":1,"channel":"orders","payload":{"action":"created","id":1},"ts":1797395261}]}
+# {"cursor":1797395261480,"etag":"7a1d8794971ba12f","events":[{"id":1797395261480,"channel":"orders","payload":{"action":"created","id":1},"ts":1797395261}]}
 
 # What the browser calls next (form 1: it runs order_stats again)
 curl -s -X POST http://127.0.0.1:8741/_lyn/rpc -H 'Content-Type: application/json' -H 'X-Lyn-Rpc: 1' \
@@ -399,6 +400,21 @@ The badge on the open dashboard changes from "0 orders today, revenue $0.00" to 
   ```
 
   `registered` says whether a `Lyn::Live.channel` lets pages follow it.
+
+### In a transaction
+
+Other visitors must not hear of a row that they can't read yet, or of one that is never written. So:
+
+- A model's event (`live_channel`) is sent after the COMMIT of the transaction that the row was written in, and not at
+  all when that is rolled back. It makes no difference in which database the events are kept.
+- With `Lyn::Live.use_database`, `Lyn::Live.notify` in a transaction on the database that keeps the events is stored after
+  its COMMIT; a rollback drops it. The event it returns has no `id` yet. This holds for `Lyn::Db.transaction`,
+  ActiveRecord's `transaction` (7.2 and later) and `execute("BEGIN")`.
+- `Lyn::Live.notify` is sent at once when the events are kept in memory, or in another database than the transaction's.
+  Wrap it in `Lyn::Db.connection.after_commit { ... }` when it is about rows of that transaction.
+- Of a transaction with very many events (an import), the first 1,000 are sent, then the last one of each channel.
+- An event that can't be stored after the COMMIT is written to the server's log. The rows are saved, so the code that saved
+  them gets no error.
 
 ### What to put in the payload
 
@@ -468,14 +484,17 @@ GET /_lyn/live?channels=chat,orders&since=12
 ```
 
 - `since` is the cursor: the browser gets only events with a higher id. The first cursor comes from the page
-  itself, so a fresh page doesn't replay old events.
+  itself, so a fresh page doesn't replay old events. The server takes it before the page's first component with `live()`
+  runs, so a change that comes while the page reads its values is told to it.
+- A page that is more than 1,000 events behind gets the first 1,000, then the newest one of each channel.
+- A page of an app whose events can't be read (the database is down) is still shown. The log says it, once a minute.
 - The answer is `{"cursor": <latest id>, "etag": "...", "events": [...]}`, with only the events of the channels this
   user may follow.
 - **ETag / `304 Not Modified`**: the browser sends back the last ETag in `If-None-Match`. When nothing changed, the
   server answers `304` with an empty body:
 
 ```bash
-curl -s -i "http://127.0.0.1:8741/_lyn/live?channels=chat&since=1" -H 'If-None-Match: "6c7d136c37952645"' | head -1
+curl -s -i "http://127.0.0.1:8741/_lyn/live?channels=chat&since=1797395235020" -H 'If-None-Match: "6c7d136c37952645"' | head -1
 # HTTP/1.1 304 Not Modified
 ```
 
@@ -501,17 +520,17 @@ curl -s -N "http://127.0.0.1:8741/_lyn/live?channels=chat&stream=1&since=0"
 Real output, while someone sent a second chat message:
 
 ```text
-id: 1
-data: {"id":1,"channel":"chat","payload":{"from":"Ada"},"ts":1797395235}
+id: 1797395235020
+data: {"id":1797395235020,"channel":"chat","payload":{"from":"Ada"},"ts":1797395235}
 
-id: 2
-data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
+id: 1797395240377
+data: {"id":1797395240377,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
 
 ```
 
 - Only `stream=1` turns streaming on (an `Accept: text/event-stream` header alone does not).
 - The stream first sends the events after `since` (or after the `Last-Event-ID` header, which a browser's
-  `EventSource` sends when it reconnects), then new ones as they come.
+  `EventSource` sends when it reconnects; the larger one counts), then new ones as they come.
 - Each stream ends after about 25 seconds with a `: keepalive` comment. An `EventSource` reconnects by itself and
   carries on from the last id.
 - At most 256 streams are open at once per process, and 64 per client address; the next one gets `503` with
@@ -532,15 +551,21 @@ data: {"id":2,"channel":"chat","payload":{"from":"Grace"},"ts":1797395240}
   Without it, events live in one process's memory (the last 1000), and a notification from another process (a
   `lynr queue:work` worker, a second server, a console) never reaches this one's browsers. With it, polls and SSE
   streams read the table, so every process that loads `app/boot.rb` shares them.
-- Restarting the server clears the events and restarts the cursor at 0. Open pages keep their higher cursor and
-  may miss events until the counter passes it, so reload open pages after a restart.
+  Events are removed after an hour (`retention_seconds:`); the newest one of each channel stays for a day, for a page on a
+  computer that slept. SQLite, PostgreSQL and MySQL work; the table is made with the first event. A database user without
+  the right to create tables needs the table made before.
+- **Restarting the server** clears the events in memory. Open pages go on: the ids start at the clock, so they are higher
+  than those before, and a page that asks with an older one is told once that each of its channels changed (an event
+  with the payload `null`). It then asks its server functions again; a value that comes from the payload (form 2) stays
+  until the next event. A new or restored database gives ids from the clock too.
+- With events in memory, each channel's newest event is kept beside the last 1,000 (for up to 5,000 channels).
 
 ## `Lyn::Live` reference
 
 | Method | What it does |
 | --- | --- |
 | `Lyn::Live.channel(pattern) { \|user, channel\| ... }` | Opens a channel or wildcard pattern; the block decides who may follow it (no block: everyone) |
-| `Lyn::Live.notify(channel, payload = nil)` | Publishes an event and returns it (`id`, `channel`, `payload`, `ts`) |
+| `Lyn::Live.notify(channel, payload = nil)` | Publishes an event and returns it (`id`, `channel`, `payload`, `ts`; `id` is `nil` while it waits for a COMMIT) |
 | `live_notify(channel, payload = nil)` | The same, inside `.lynr` files |
 | `Lyn::Live.authorized?(channel, user: nil)` | Whether `user` may follow `channel` |
 | `Lyn::Live.cursor` | The id of the latest event |
@@ -573,7 +598,8 @@ Wrap it in a function defined in the same `.lynr` file (form 1).
 **Updates arrive late.** An idle page polls only every 10 seconds; the first event brings it back to 1.5 seconds.
 That is the trade-off of polling. If your own JavaScript needs faster first updates, use the SSE stream.
 
-**Updates stop after a deploy or restart.** Reload the open pages; see [Limits to know](#limits-to-know).
+**A value from the payload is old after a deploy or restart.** Events in memory are gone then, and a page with
+`live("ticker", 0)` waits for the next one. Use `Lyn::Live.use_database`, or a server function (form 1).
 
 **Private data shows up in the browser's network tab.** Payloads go to everyone allowed on the channel. Send ids,
 and let the server function decide what each user may see.

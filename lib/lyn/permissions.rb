@@ -230,80 +230,28 @@ module Lyn
         return :db if @mutex.synchronize { @tables_ensured } && has_tables?
 
         conn = Lyn::Db.connection
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_PERMISSIONS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            perm_key TEXT NOT NULL UNIQUE,
-            label TEXT NOT NULL DEFAULT '',
-            category TEXT NOT NULL DEFAULT 'General',
-            description TEXT,
-            is_custom INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT,
-            updated_at TEXT
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_ROLES} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            slug TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            description TEXT,
-            is_system INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT,
-            updated_at TEXT
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_ROLE_PERMISSIONS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            role_id INTEGER NOT NULL,
-            permission_key TEXT NOT NULL,
-            UNIQUE(role_id, permission_key)
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_GROUPS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            slug TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            description TEXT,
-            created_at TEXT,
-            updated_at TEXT
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_GROUP_MEMBERS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id INTEGER NOT NULL,
-            user_id TEXT NOT NULL,
-            UNIQUE(group_id, user_id)
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_GROUP_ROLES} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id INTEGER NOT NULL,
-            role_id INTEGER NOT NULL,
-            UNIQUE(group_id, role_id)
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_USER_ROLES} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL,
-            role_id INTEGER NOT NULL,
-            UNIQUE(user_id, role_id)
-          );
-        SQL
-
-        @mutex.synchronize { @tables_ensured = true }
+        own_tables(conn).each { |name, columns| conn.make_table(name) { conn.execute("CREATE TABLE IF NOT EXISTS #{name} (#{columns});") } }
+        # (made in a transaction, they may be gone again)
+        @mutex.synchronize { @tables_ensured = true } unless conn.in_transaction?
         :db
+      end
+
+      # An id is never given again: SQLite would give a deleted role's to the next one
+      def own_tables(conn)
+        id = { postgres: "id BIGSERIAL PRIMARY KEY", mysql: "id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY" }
+             .fetch(conn.dialect, "id INTEGER PRIMARY KEY AUTOINCREMENT")
+        key = conn.dialect == :mysql ? "VARCHAR(191)" : "TEXT" # (MySQL can't index a TEXT, nor give it a default)
+        times = "created_at TEXT, updated_at TEXT"
+        {
+          TABLE_PERMISSIONS => "#{id}, perm_key #{key} NOT NULL UNIQUE, label #{key} NOT NULL DEFAULT '', category #{key} NOT NULL DEFAULT 'General', " \
+                               "description TEXT, is_custom INTEGER NOT NULL DEFAULT 1, #{times}",
+          TABLE_ROLES => "#{id}, slug #{key} NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT, is_system INTEGER NOT NULL DEFAULT 0, #{times}",
+          TABLE_ROLE_PERMISSIONS => "#{id}, role_id INTEGER NOT NULL, permission_key #{key} NOT NULL, UNIQUE(role_id, permission_key)",
+          TABLE_GROUPS => "#{id}, slug #{key} NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT, #{times}",
+          TABLE_GROUP_MEMBERS => "#{id}, group_id INTEGER NOT NULL, user_id #{key} NOT NULL, UNIQUE(group_id, user_id)",
+          TABLE_GROUP_ROLES => "#{id}, group_id INTEGER NOT NULL, role_id INTEGER NOT NULL, UNIQUE(group_id, role_id)",
+          TABLE_USER_ROLES => "#{id}, user_id #{key} NOT NULL, role_id INTEGER NOT NULL, UNIQUE(user_id, role_id)"
+        }
       end
 
       # -----------------------------------------------------------------------

@@ -135,6 +135,8 @@ module Lyn
       end
 
       MAX_LIVE_CHANNELS = 64
+      # How long a live stream stays open: the browser opens it again
+      SSE_SECONDS = 25
       MAX_SSE_STREAMS = 256
 
       # Rack entry point
@@ -576,7 +578,8 @@ module Lyn
         if channels.length > MAX_LIVE_CHANNELS
           return Response.json({ "ok" => false, "error" => "Too many channels (max #{MAX_LIVE_CHANNELS})" }, status: 400)
         end
-        since = req.query["since"] || req.header("last-event-id") || 0
+        # (an EventSource that reconnects sends both: its address still has the number it began with)
+        since = [req.query["since"].to_i, req.header("last-event-id").to_i].max
         user = resolve_user(req)
 
         if req.query["stream"] == "1"
@@ -586,50 +589,42 @@ module Lyn
                                                                                      headers: { "retry-after" => "5" })
           end
           # Native Server-Sent Events (SSE) stream!
-          allowed = channels.select { |c| Runtime::LiveHub.authorized?(c, user: user) }
-          allowed_set = allowed.each_with_object({}) { |c, h| h[c] = true }
-          initial = Runtime::LiveHub.events_since(since, channels: allowed, user: user)
+          begin
+            allowed = channels.select { |c| Runtime::LiveHub.authorized?(c, user: user) }
+            initial = Runtime::LiveHub.events_since(since, channels: allowed, user: user)["events"]
+          rescue StandardError
+            release.call
+            raise
+          end
 
           stream_enum = Enumerator.new do |yielder|
-            initial["events"].each do |ev|
-              yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
+            last = since
+            give = lambda do |events|
+              events.each do |ev|
+                last = ev["id"] if ev["id"] && ev["id"] > last
+                yielder << "#{"id: #{ev['id']}\n" if ev['id']}data: #{Response.generate_json(ev)}\n\n"
+              end
             end
             q = ::Thread::Queue.new
             Runtime::LiveHub.register_sse_queue(q, channels: allowed)
             begin
-              deadline = Time.now + 25
-              if (transport = Runtime::LiveHub.transport)
-                # Events from other processes arrive through the transport: look at it every poll interval, and at
-                # once when this process publishes one (its queue wakes up)
-                last = [since.to_i, *initial["events"].map { |e| e["id"] }].max
-                interval = transport.respond_to?(:poll_interval) && transport.poll_interval ? transport.poll_interval : 0.5
-                while Time.now < deadline
-                  woke = begin
-                    q.pop(timeout: interval)
-                  rescue ThreadError
-                    nil
-                  end
-                  break if q.closed? && woke.nil? && q.empty?
-                  fresh = Runtime::LiveHub.events_since(last, channels: allowed, user: user)["events"]
-                  fresh.each do |ev|
-                    last = ev["id"] if ev["id"] > last
-                    yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
-                  end
-                end
-              end
+              give.call(initial)
+              deadline = Time.now + SSE_SECONDS
+              # Events are read where they are kept (the queue only wakes the stream), so those that came before the stream
+              # was registered are given too. Other processes' events arrive through the transport: it is asked every
+              # poll interval.
+              transport = Runtime::LiveHub.transport
+              interval = transport.respond_to?(:poll_interval) && transport.poll_interval ? transport.poll_interval : 0.5
+              woke = nil
               while Time.now < deadline
-                begin
-                  ev = q.pop(true)
-                  # Closed by the hub: this client reads slower than events arrive. It reconnects and catches up
-                  break if ev.nil?
-                  if allowed_set[ev.channel]
-                    data = { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts }
-                    yielder << "id: #{ev.id}\ndata: #{Response.generate_json(data)}\n\n"
-                  end
-                rescue ThreadError
-                  break if q.closed?
-                  sleep 0.1
+                give.call(Runtime::LiveHub.events_since(last, channels: allowed, user: user)["events"])
+                # An event that was stored and lost again, or not stored at all, is still news for this process's visitors
+                if woke && allowed.include?(woke.channel) && (woke.id.nil? || woke.id > last)
+                  give.call([{ "id" => woke.id, "channel" => woke.channel, "payload" => woke.payload, "ts" => woke.ts }])
                 end
+                woke = q.pop(timeout: interval)
+                # Closed by the hub: this client reads slower than events arrive. It reconnects and catches up
+                break if woke.nil? && q.closed?
               end
               yielder << ": keepalive\n\n"
             ensure

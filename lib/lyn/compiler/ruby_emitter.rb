@@ -210,7 +210,8 @@ module Lyn
         if comp.is_interactive
           compiled_lines << "__lyn_island_id = ::Lyn::Runtime::ComponentContext.next_island_id"
           compiled_lines << "__lyn_state = {}"
-          compiled_lines << "__lyn_live = {}"
+          # (before the component reads anything: a change that comes meanwhile is still told to the page)
+          compiled_lines << (comp.live_vars.any? ? "__lyn_live = {}; ::Lyn::Runtime::LiveHub.page_cursor" : "__lyn_live = {}")
           compiled_lines << "__lyn_props = {}"
           comp.params.each do |p|
             next if p.kind == :rest || p.kind == :keyrest
@@ -831,7 +832,9 @@ module Lyn
       def extract_live_rpc(init_code)
         res = Prism.parse(init_code)
         stmt = res.value.statements&.body&.first
-        if stmt.is_a?(Prism::CallNode) && stmt.receiver.nil?
+        # (a bare word may be a prop or a variable of the component: a value, nothing to ask the server for again)
+        variable = stmt.is_a?(Prism::CallNode) && stmt.variable_call? && @comp.prism_node.locals.include?(stmt.name)
+        if stmt.is_a?(Prism::CallNode) && stmt.receiver.nil? && !variable
           args = stmt.arguments&.arguments || []
           args_code = "[#{args.map { |a| init_code.byteslice(a.location.start_offset, a.location.length) }.join(', ')}]"
           return [stmt.name.to_s, args_code]

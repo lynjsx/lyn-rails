@@ -84,6 +84,35 @@ jobs:
       - name: Tests, with their coverage
         run: rake coverage
 
+  # What SQLite can't show: ids given before the COMMIT, locks, a user without the right to create tables
+  postgres:
+    name: PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: lyn
+          POSTGRES_PASSWORD: lyn
+          POSTGRES_DB: lyn_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U lyn" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '4.0'
+      - name: ActiveRecord and the PostgreSQL driver
+        run: |
+          command -v pg_config || { sudo apt-get update && sudo apt-get install -y libpq-dev; }
+          gem install --no-document activerecord:8.1.4.1 pg:1.7.1
+      - name: Tests against PostgreSQL
+        env:
+          TEST_POSTGRES_URL: postgresql://lyn:lyn@127.0.0.1:5432/lyn_test
+        run: ruby test/postgres_test.rb
+
   # What keeps a component demo in is each system's own: Linux's in the jobs above, macOS's sandbox here. And Run now,
   # mail and last runs, whose locks and process ends are the system's too
   macos:

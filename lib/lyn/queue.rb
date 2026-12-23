@@ -480,18 +480,28 @@ module Lyn
         Lyn::Db.connection(@connection)
       end
 
+      # (an earlier table on PostgreSQL has its times as REAL, which rounds them to two minutes)
       def ensure_table!
         conn = self.conn
         return if conn.equal?(@ensured)
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE} (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,
-            available_at REAL NOT NULL, lease_until REAL, unique_key TEXT, owner TEXT, created_at REAL NOT NULL,
-            claim TEXT, record TEXT NOT NULL
-          )
-        SQL
-        conn.execute("CREATE INDEX IF NOT EXISTS #{TABLE}_due ON #{TABLE} (status, priority, available_at)")
-        @ensured = conn
+        conn.table_there?(TABLE) ? widen_times(conn) : conn.make_table(TABLE) { columns_sql(conn.dialect).each { |sql| conn.execute(sql) } }
+        @ensured = conn unless conn.in_transaction? # (made in a transaction, it may be gone again)
+      end
+
+      def columns_sql(dialect)
+        key = dialect == :mysql ? "VARCHAR(191)" : "TEXT" # (MySQL can't index a TEXT)
+        time = dialect == :sqlite ? "REAL" : "DOUBLE PRECISION"
+        ["CREATE TABLE IF NOT EXISTS #{TABLE} (id #{key} PRIMARY KEY, name TEXT NOT NULL, status #{key} NOT NULL, priority INTEGER NOT NULL DEFAULT 0, " \
+         "available_at #{time} NOT NULL, lease_until #{time}, unique_key TEXT, owner TEXT, created_at #{time} NOT NULL, " \
+         "claim TEXT, record #{dialect == :mysql ? 'LONGTEXT' : 'TEXT'} NOT NULL)",
+         "CREATE INDEX #{'IF NOT EXISTS ' unless dialect == :mysql}#{TABLE}_due ON #{TABLE} (status, priority, available_at)"]
+      end
+
+      def widen_times(conn)
+        return unless conn.dialect == :postgres && conn.column_details(TABLE).any? { |c| c["name"] == "available_at" && c["type"] == "real" }
+        conn.execute("ALTER TABLE #{TABLE} #{%w[available_at lease_until created_at].map { |c| "ALTER COLUMN #{c} TYPE DOUBLE PRECISION" }.join(', ')}")
+      rescue StandardError => e
+        warn "[Lyn::Queue] The times in #{TABLE} are rounded, and couldn't be made exact: #{e.message.lines.first.to_s.strip}"
       end
 
       def columns_of(rec)

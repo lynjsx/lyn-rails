@@ -119,7 +119,9 @@ module Lyn
 
       def ensure_table!
         # (VARCHAR: MySQL can't index a TEXT key)
-        @conn.execute("CREATE TABLE IF NOT EXISTS _lyn_migrations (name VARCHAR(255) PRIMARY KEY, applied_at TEXT NOT NULL, batch INTEGER NOT NULL DEFAULT 1);")
+        @conn.make_table(TABLE) do
+          @conn.execute("CREATE TABLE IF NOT EXISTS #{TABLE} (name VARCHAR(255) PRIMARY KEY, applied_at TEXT NOT NULL, batch INTEGER NOT NULL DEFAULT 1);")
+        end
         # Tables made before batches existed
         @conn.execute("ALTER TABLE _lyn_migrations ADD COLUMN batch INTEGER NOT NULL DEFAULT 1;") unless @conn.columns("_lyn_migrations").include?("batch")
       end

@@ -171,6 +171,7 @@ module Lyn
           Thread.current[:lyn_island_seq] = 0
           Thread.current[:lyn_islands] = []
           Thread.current[:lyn_component_resolver] = resolver
+          Thread.current[:lyn_live_cursor] = nil
         end
 
         def next_island_id

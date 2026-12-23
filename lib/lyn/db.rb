@@ -98,11 +98,9 @@ module Lyn
       end
 
       def execute(sql, params = [])
-        if @native
-          return exec_native(sql, params, rows: false)
-        end
-        if @ffi
-          run_ffi(sql, params)
+        if @native || @ffi
+          @native ? exec_native(sql, params, rows: false) : run_ffi(sql, params)
+          follow_statement(sql) if BEGINS_OR_ENDS.match?(sql)
           return true
         end
         if tx.buffer
@@ -209,12 +207,12 @@ module Lyn
         tx.depth
       end
 
-      # Whether a transaction is open: one begun by #transaction, or one begun on the native connection directly
-      # (ActiveRecord::Base.transaction, SQLite3::Database#transaction). Lyn's own depth is checked first: a
+      # Whether a transaction is open: one begun by #transaction, one begun on the native connection directly
+      # (ActiveRecord::Base.transaction, SQLite3::Database#transaction), or one begun with execute("BEGIN"). Lyn's own depth is checked first: a
       # driver's "in transaction" flag can miss a transaction it didn't begin itself (Lyn PHP's pdo_sqlite missed
       # its BEGIN IMMEDIATE), and the sqlite3 CLI driver has no open connection to ask.
       def in_transaction?
-        transaction_level > 0 || native_transaction_open?
+        transaction_level > 0 || native_transaction_open? || statement_transaction_open?
       end
 
       # Runs the block once the #transaction it is called in has committed, or now when none is open. A rollback
@@ -223,19 +221,19 @@ module Lyn
       #
       # In a transaction begun on the native connection directly, ActiveRecord 7.2+ runs the block after that
       # transaction's COMMIT (and drops it on rollback); other adapters can't be followed, so the block is held
-      # until the transaction has ended, however it ended (#flush_deferred), and then runs.
+      # until the transaction has ended, however it ended (#flush_deferred), and then runs. After execute("BEGIN") the
+      # block waits for execute("COMMIT"), and execute("ROLLBACK") drops it.
       def after_commit(&callback)
         raise ArgumentError, "after_commit needs a block" unless callback
         flush_deferred
-        level = transaction_level
-        if level > 0
-          (tx.callbacks[level] ||= []) << callback
-        elsif native_transaction_open?
-          defer_until_native_commit(callback)
-        else
-          callback.call
-        end
+        register_callback(callback)
         nil
+      end
+
+      # As #after_commit, for a live event that is stored on this connection (LiveHub::Held)
+      def hold_event(held)
+        flush_deferred
+        register_callback(held)
       end
 
       # Runs the after_commit blocks that were held for a transaction begun on the native connection directly,
@@ -268,19 +266,12 @@ module Lyn
         ensure
           tx.depth = depth
           callbacks = tx.callbacks.delete(depth + 1) || []
+          # Rolled back (by an error, or by ActiveRecord::Rollback, which the adapter swallows): what was to run after
+          # it won't, only the live events of writes made elsewhere are still sent
+          pass_on(callbacks.select { |cb| kept?(cb) }, depth) unless committed
         end
-        if !committed
-          # Rolled back (ActiveRecord::Rollback, which the adapter swallows): what was to run after it won't
-        elsif depth > 0
-          # A nested transaction ended: its callbacks now wait for the transaction around it
-          (tx.callbacks[depth] ||= []).concat(callbacks) unless callbacks.empty?
-        elsif native_transaction_open?
-          # Our outermost block joined a transaction begun on the native connection: there is no COMMIT yet
-          callbacks.each { |cb| defer_until_native_commit(cb) }
-        else
-          run_callbacks(callbacks)
-          flush_deferred
-        end
+        pass_on(callbacks, depth) if committed
+        flush_deferred if depth.zero?
         result
       ensure
         release_tx
@@ -291,11 +282,26 @@ module Lyn
       end
 
       def table_exists?(name)
-        t = name.to_s
-        return !!@native.table_exists?(t) if @native && @native.respond_to?(:table_exists?)
-        !query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;", [t]).empty?
+        table_there?(name)
       rescue StandardError
         false
+      end
+
+      # As table_exists?, but a database that can't answer is an error, not "no"
+      def table_there?(name)
+        t = name.to_s
+        return !!@native.table_exists?(t) if @native.respond_to?(:table_exists?)
+        !query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?;", [t]).empty?
+      end
+
+      # Makes one of Lyn's own tables when it isn't there: the block runs its CREATE statements. It looks first, since
+      # PostgreSQL refuses CREATE TABLE IF NOT EXISTS to a user without the right to create, also when the table is
+      # there, and lets CREATE INDEX IF NOT EXISTS wait for every open transaction that wrote to the table.
+      def make_table(name)
+        return if table_there?(name)
+        yield
+      rescue StandardError
+        raise unless table_exists?(name) # another process was quicker
       end
 
       # The tables' names, in order
@@ -431,17 +437,13 @@ module Lyn
         end
         db = tx.db
         db.lock.synchronize do
+          raise Error, "The transaction around this one was undone already" if depth.positive? && !db.in_transaction?
           sp = "lyn_sp_#{depth}"
           run_ffi(depth.zero? ? "BEGIN IMMEDIATE" : "SAVEPOINT #{sp}")
           begin
             result = yield self
           rescue Exception # rubocop:disable Lint/RescueException -- re-raised after the rollback
-            if depth.zero?
-              run_ffi("ROLLBACK") if db.in_transaction?
-            else
-              run_ffi("ROLLBACK TO #{sp}")
-              run_ffi("RELEASE #{sp}")
-            end
+            undo_ffi(db, depth.zero? ? nil : sp)
             raise
           end
           run_ffi(depth.zero? ? "COMMIT" : "RELEASE #{sp}")
@@ -452,6 +454,17 @@ module Lyn
           checkin_ffi(tx.db)
           tx.db = nil unless tx.equal?(NO_TX)
         end
+      end
+
+      # A rollback that fails too (the disk is full, SQLite undid the transaction by itself) never hides the error that
+      # led to it
+      def undo_ffi(db, savepoint)
+        return unless db.in_transaction?
+        return run_ffi("ROLLBACK") unless savepoint
+        run_ffi("ROLLBACK TO #{savepoint}")
+        run_ffi("RELEASE #{savepoint}")
+      rescue Error => e
+        warn "[Lyn::Db] The rollback failed: #{e.message}"
       end
 
       # The connection this thread's statements go to: its transaction's, or the shared one
@@ -557,20 +570,92 @@ module Lyn
         false
       end
 
-      def defer_until_native_commit(callback)
-        tx = @native.respond_to?(:current_transaction) ? @native.current_transaction : nil
-        user_tx = tx.respond_to?(:user_transaction) ? tx.user_transaction : nil
-        if user_tx.respond_to?(:after_commit)
-          user_tx.after_commit(&callback) # ActiveRecord 7.2+: after the real COMMIT, dropped on rollback
-        else
-          (@deferred ||= []) << callback
+      # Whether execute("BEGIN") began a transaction that is still open. SQLite says it itself (its connection may also
+      # belong to another thread's #transaction, which isn't this one's); of other databases Lyn follows the statements.
+      def statement_transaction_open?
+        return false if tx.db
+        @ffi ? @ffi.in_transaction? : @begun == true
+      end
+
+      BEGINS_OR_ENDS = /\A\s*(?:BEGIN|START|COMMIT|END|ROLLBACK)\b/i
+      private_constant :BEGINS_OR_ENDS
+
+      def follow_statement(sql)
+        case sql
+        when /\A\s*(?:BEGIN|START\s+TRANSACTION)\b[^;]*;?\s*\z/i then @begun = true
+        when /\A\s*ROLLBACK\b(?!.*\bTO\b)/i
+          @begun = false
+          @deferred = @deferred&.select { |cb| kept?(cb) }
+          flush_deferred
+        when /\A\s*(?:COMMIT|END)\b/i
+          @begun = false
+          flush_deferred
         end
       end
 
-      # In order; if one raises the others still run, and the first error is raised (the data is committed).
+      def register_callback(callback)
+        level = transaction_level
+        if level > 0
+          list = (tx.callbacks[level] ||= [])
+          list << callback
+          # (looked at now and then: an import of a million rows needn't keep a million events)
+          tx.callbacks[level] = fewer_events(list) if list.length >= 2048 && (list.length & (list.length - 1)).zero?
+        elsif native_transaction_open?
+          defer_until_native_commit(callback)
+        elsif statement_transaction_open?
+          (@deferred ||= []) << callback
+        else
+          callback.call
+        end
+      end
+
+      # What a transaction leaves to run: after a nested one ended it waits for the transaction around it, also for one
+      # begun on the native connection that our outermost block joined (there is no COMMIT yet)
+      def pass_on(callbacks, depth)
+        return if callbacks.empty?
+        if depth > 0
+          (tx.callbacks[depth] ||= []).concat(callbacks)
+        elsif native_transaction_open?
+          callbacks.each { |cb| defer_until_native_commit(cb) }
+        else
+          run_callbacks(callbacks)
+        end
+      end
+
+      # A live event of a write that a rollback here doesn't undo
+      def kept?(callback)
+        callback.is_a?(Runtime::LiveHub::Held) && callback.keep
+      end
+
+      # The first 1,000 live events, then the last of each channel
+      def fewer_events(callbacks)
+        events, others = callbacks.partition { |cb| cb.is_a?(Runtime::LiveHub::Held) }
+        return callbacks if events.length <= Runtime::LiveHub::MAX_EVENTS
+        first = events.first(Runtime::LiveHub::MAX_EVENTS)
+        others + first + events.drop(first.length).to_h { |held| [held.event.channel, held] }.values
+      end
+
+      def defer_until_native_commit(callback)
+        tx = @native.respond_to?(:current_transaction) ? @native.current_transaction : nil
+        user_tx = tx.respond_to?(:user_transaction) ? tx.user_transaction : nil
+        return (@deferred ||= []) << callback unless user_tx.respond_to?(:after_commit)
+        # ActiveRecord 7.2+: after the real COMMIT, dropped on rollback
+        waiting = (@waiting ||= {}.compare_by_identity)
+        unless waiting[user_tx]
+          waiting[user_tx] = []
+          user_tx.after_commit { run_callbacks(waiting.delete(user_tx) || []) }
+          user_tx.after_rollback { run_callbacks((waiting.delete(user_tx) || []).select { |cb| kept?(cb) }) } if user_tx.respond_to?(:after_rollback)
+        end
+        waiting[user_tx] << callback
+      end
+
+      # In order, the live events in one step; if one raises the others still run, and the first error is raised (the
+      # data is committed).
       def run_callbacks(callbacks)
         first = nil
-        callbacks.each do |cb|
+        events, others = fewer_events(callbacks).partition { |cb| cb.is_a?(Runtime::LiveHub::Held) }
+        Runtime::LiveHub.release(events)
+        others.each do |cb|
           cb.call
         rescue StandardError => e
           first ||= e

@@ -278,7 +278,8 @@ module Lyn
           return unless @live_channel
           channel = @live_channel
           payload = { action: action.to_s, id: id }
-          Db.connection.after_commit { Runtime::LiveHub.notify(channel, payload) }
+          conn = Db.connection
+          conn.after_commit { Runtime::LiveHub.written(channel, payload, conn) }
         end
       end
     end
