@@ -112,9 +112,8 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
       assert_includes out, "Processed 1 job(s)."
 
       slept = false
-      cli_worker = Lyn::Cli.new([dir])
-      cli_worker.define_singleton_method(:sleep) { |_| slept = true; raise StopIteration }
-      capture_io { cli_worker.send(:cmd_queue_work) }
+      Lyn::Queue.manager.define_singleton_method(:sleep) { |_| slept = true; throw :stopped }
+      capture_io { catch(:stopped) { Lyn::Cli.new([dir]).send(:cmd_queue_work) } }
       assert slept
 
       # `schedule:run` with no due tasks and with a due task

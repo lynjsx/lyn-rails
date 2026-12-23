@@ -1,5 +1,5 @@
 # What every Studio and Admin Console action answers, in every Lyn port: the `shapes` blocks of lyn-php's
-# docs/studio-api.md as they are in its commit a04c1a2 (read by studio_contract_test.rb; copy them again when they change)
+# docs/studio-api.md as they are in its commit 526536b (read by studio_contract_test.rb; copy them again when they change)
 #
 # name: type; name? may be missing; A|B is one of both; [T] a list; {<name>: T} an object with any names; "text" is
 # that text. A number is a JSON number, never a text of digits.
