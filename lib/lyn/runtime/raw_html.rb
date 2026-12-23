@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require "cgi"
+
 module Lyn
   module Runtime
     # Marks already-escaped or explicitly trusted HTML strings (e.g. from JSX or `html={...}`).
@@ -101,6 +103,31 @@ module Lyn
 
       def self.join(parts)
         new(parts.map { |p| render_value(p) }.join)
+      end
+
+      # The content of <textarea value={val}>: the text, as the browser's `value` shows it. Browsers leave out the first
+      # line break after the tag, so a text that starts with one gets another in front
+      def self.textarea_text(val)
+        text = render_value(val == true ? "1" : val)
+        text.match?(/\A[\r\n]/) ? "\n#{text}" : text
+      end
+
+      # The options of <select value={val}> with the one whose value is val marked (several, for a list), and no other
+      def self.select_options(val, html)
+        wanted = (val.is_a?(Array) ? val : [val]).map { |v| v == true ? "1" : v == false ? "" : valid_text(v) }
+        found = false
+        valid_text(html).gsub(%r{<option\b((?:[^>"]|"[^"]*")*)>(.*?)(?=</option>|<option\b|</select>|</optgroup>|\z)}im) do
+          attrs, label = $1, $2
+          attrs = attrs.gsub(/("[^"]*")|\sselected(?:="[^"]*")?(?=[\s>\/]|\z)/i) { $1.to_s }
+          value = attrs[/\svalue="([^"]*)"/i, 1]
+          # (one without a value attribute has its text as the value, with its blanks and line breaks joined)
+          value ||= label.gsub(/<!--.*?-->|<[^>]*>/m, "").split(/[ \t\n\f\r]+/).reject(&:empty?).join(" ")
+          if wanted.include?(CGI.unescapeHTML(value)) && (!found || val.is_a?(Array))
+            found = true
+            attrs += " selected"
+          end
+          "<option#{attrs}>#{label}"
+        end
       end
 
       def self.attr(name, val)

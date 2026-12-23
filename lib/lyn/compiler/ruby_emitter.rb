@@ -620,6 +620,7 @@ module Lyn
         el_id = nil
         attr_parts = []
         raw_html_expr = nil
+        value_ruby = nil # of <textarea value> and <select value>, whose content it is
 
         if is_root && plan
           attr_parts << %(" data-pe-id=\\"" + __lyn_island_id + "\\" data-pe-comp=\\"" + #{plan.component.name.inspect} + "\\"")
@@ -661,6 +662,10 @@ module Lyn
           when :bool
             attr_parts << JSON.generate(" #{html_name}")
           when :string
+            if html_name == "value" && %w[textarea select].include?(tag.downcase)
+              value_ruby = JSON.generate(attr.value)
+              next
+            end
             attr_parts << JSON.generate(" #{html_name}=\"#{escape_attr(attr.value)}\"")
           when :expr
             if plan && expr_reactive?(attr.value)
@@ -668,6 +673,10 @@ module Lyn
               plan.attrs << { el: el_id, attr: attr.name, code: attr.value, line: attr.line, base: attr.code_line || attr.line, **binding_at(attr) }
             end
             ruby_val = markup_ruby(attr)
+            if html_name == "value" && %w[textarea select].include?(tag.downcase)
+              value_ruby = "(#{pad(attr.code_line || attr.line)}#{ruby_val})"
+              next
+            end
             attr_parts << "::Lyn::Runtime::RawHtml.attr(#{html_name.inspect}, (#{pad(attr.code_line || attr.line)}#{ruby_val}))"
           end
         end
@@ -687,9 +696,15 @@ module Lyn
                     "::Lyn::Runtime::RawHtml.new(#{open_tag})"
                   elsif raw_html_expr
                     "::Lyn::Runtime::RawHtml.new(#{open_tag} + (#{raw_html_expr}).to_s + \"</#{tag}>\")"
+                  elsif value_ruby && tag.casecmp?("textarea")
+                    "::Lyn::Runtime::RawHtml.new(#{open_tag} + ::Lyn::Runtime::RawHtml.textarea_text(#{value_ruby}) + \"</#{tag}>\")"
                   else
                     child_exprs = el.children.map { |c| emit_jsx_ruby(c, plan, is_root: false) }
-                    if child_exprs.empty?
+                    if value_ruby
+                      # (the value first: it is written before the options)
+                      "::Lyn::Runtime::RawHtml.new(#{open_tag} + ::Lyn::Runtime::RawHtml.select_options(#{value_ruby}, " \
+                        "::Lyn::Runtime::RawHtml.join([#{child_exprs.join(', ')}]).to_s) + \"</#{tag}>\")"
+                    elsif child_exprs.empty?
                       "::Lyn::Runtime::RawHtml.new(#{open_tag} + \"</#{tag}>\")"
                     else
                       "::Lyn::Runtime::RawHtml.new(#{open_tag} + ::Lyn::Runtime::RawHtml.join([#{child_exprs.join(', ')}]).to_s + \"</#{tag}>\")"
