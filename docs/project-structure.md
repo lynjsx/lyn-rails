@@ -74,7 +74,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `components` | The components folder: where `lynr ui:add`, Studio's UI kit and the generators put components | `ui/components` |
 | `extension` | What the generators name source files: `"lynr"` or `"lrb"`. Files of both are always read | `"lynr"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Compiled files and the cache's data | `.lyn-cache` |
+| `cache` | Compiled files and the cache's data. Give it a folder of its own: `lynr clear` deletes nothing in one that holds something of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The code every entry point runs first: `.env`, the database, auth, context | none |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
@@ -120,16 +120,17 @@ Projects made before this layout keep working unchanged:
 
 ## What `lynr new` writes
 
-Every preset (`--preset=minimal`, the default, `--preset=api` and `--preset=saas`) writes the same base:
+Every starter (the default one, `--minimal`, `--api` and `--saas`) writes the same base:
 `lyn.json` with every key above, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.rb`,
 `public/style.css`, `ui/pages/`, `ui/components/`, `database/migrations/` (empty folders get a `.gitkeep`). The
 presets differ in what is in them:
 
 | Preset | ui/pages | ui/components | Other |
 | --- | --- | --- | --- |
-| `minimal` (default) | layout, index, about | counter | no database code (`database` still works) |
-| `api` | layout, index, about | counter | `ui/api/health.lynr` endpoint |
-| `saas` | default + auth/login, auth/signup, dashboard | counter | users migration, `ui/api/auth.lynr`, the database, queue and live setup in `app/boot.rb` |
+| `default` | layout, index, about, register, login, dashboard | counter | users migration, `ui/api/auth.lynr`, the database, queue and live setup in `app/boot.rb` |
+| `minimal` | layout, index, about | counter | no database code (`database` still works) |
+| `api` | none | none | items migration, `ui/api/endpoints.lynr` |
+| `saas` | those of `default`, projects, settings | counter | those of `default`, projects migration |
 
 The app's name comes from its folder: `lynr new my-shop` names it "My Shop" in `lyn.json` and `.env`.
 
@@ -144,6 +145,27 @@ standard layout:
 2. Move `db/migrations` to `database/migrations` (`git mv db/migrations database/migrations`), and SQLite files
    to `database/` if you like (change the path in `Lyn::Db.connect`, or drop the connect and set `database`).
 3. Add the keys you want: `name`, `components`, `database`, `migrations`, `port`.
+
+### 0.13.0
+
+- **`lynr new` makes an app with sign-up, sign-in and a dashboard.** What it made before is `lynr new my-app --minimal`, and
+  `--api` has no pages now. A folder that holds files is refused.
+- **`lynr make:crud User`** writes a page for the role `admin` only: before, everybody who was signed in could change every
+  account. `--public` still opens it. A page that is there stays as it is: make it again with `--force`, or write
+  `auth "admin"` where it says `auth`.
+- **Commands stop at what they don't know**: an option, an argument too many, a folder without an app (`check` said "No
+  problems in 0 files" there). `lynr queue:retry --all` with no failed job is no error any more.
+- **A bootstrap that runs migrations does that when the app is served, not in a command.** Before, `lynr migrate:status` ran
+  what it was asked about, and `migrate:rollback` was undone by the next command. An app that counts on a worker to migrate
+  runs `lynr migrate` first.
+- **After `lynr build`, an app without `LYN_ENV`, `APP_ENV` and `RAILS_ENV` (also not in `.env`) is in production**, whatever
+  server runs it: no Lyn Studio, no error details. `lynr serve` is for developing, as before.
+- **A page with `auth` sends signed-out visitors to the app's own page at `/login`** when there is one and `login_path` isn't
+  set. Without one they get the 401 page, as before.
+- **New migrations are named `2026_12_24_120000_create_posts.rb`**, in UTC, and always sort after those that are there. Two
+  made in the same second ran by their names before. The names that you have stay valid.
+- **A page that sets no title has the app's name** (`name` in lyn.json, `APP_NAME`, or the folder's). It was "Lyn Ruby".
+- **The log has one line for a mistake in a page**, with the file and the line, and not the compiler's own stack.
 
 ### 0.12.0
 

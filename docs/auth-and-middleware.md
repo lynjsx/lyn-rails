@@ -435,8 +435,8 @@ without a guard: a slip in its name (`atuh`), an `if` behind it, or a line insid
 | `auth` | any signed-in user | 401 |
 | `auth "admin"` (or `auth :admin`) | signed-in users with that ability | 401 if signed out, 403 if signed in |
 
-For a **page**, 401 means an HTML page saying `401 Unauthorized`, or a redirect to `config.login_path` (with
-`?next=` and the page's path) when you set one. 403 is a page saying `403 Forbidden`. For **endpoints** and
+For a **page**, 401 means an HTML page saying `401 Unauthorized`, or a redirect to the sign-in page (with
+`?next=` and the page's path) when there is one: `config.login_path`, else the app's own page at `/login`. 403 is a page saying `403 Forbidden`. For **endpoints** and
 **server functions**, both are JSON (`{"ok":false,"error":"Authentication required","data":null}`), and in the
 browser a failed server-function call raises an error with that message.
 
@@ -477,7 +477,7 @@ Both need their own `auth`. Protecting the page does **not** protect `todo_stats
 to `/_lyn/rpc` directly, without ever opening the page:
 
 ```bash
-# Signed out: the page redirects to the login page (because config.login_path is set)
+# Signed out: the page redirects to the login page (config.login_path, or the app's page at /login)
 $ curl -i http://127.0.0.1:8080/dashboard
 HTTP/1.1 302 Found
 location: /login?next=%2Fdashboard
@@ -1036,7 +1036,7 @@ inside Rails.
 | `trusted_proxies` | loopback + private CIDRs | Peers whose `X-Forwarded-For` is believed |
 | `max_body_bytes` | 10 MiB | Larger request bodies get 413 |
 | `max_json_bytes` | 1 MiB | Larger JSON bodies and server function calls get 413 |
-| `login_path` | `nil` | Where `auth` pages send signed-out visitors |
+| `login_path` | `nil`: the app's page at `/login`, when it has one | Where `auth` pages send signed-out visitors |
 | `security_headers` | `nosniff`, `SAMEORIGIN`, `strict-origin-when-cross-origin` | Added to responses that don't set them |
 | `error_logger` | prints message + `.lynr`-mapped frames to stderr | Receives 500 errors (backtraces already mapped to `.lynr` lines); clients see only "Internal Server Error" outside hot reload |
 | `hot_reload` | `false` (`lynr serve` turns it on unless `--no-hot`) | Reloads changed files and shows error details to clients. Keep it off in production |

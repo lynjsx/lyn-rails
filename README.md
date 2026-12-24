@@ -1,6 +1,6 @@
 # Lyn Ruby (`.lynr`)
 
-> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.12.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
+> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.13.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
 
 **[Lyn Ruby on lynjsx.com](https://lynjsx.com/ruby)** · [Guides](https://lynjsx.com/ruby/docs) · [Live demos](https://lynjsx.com/ruby/demo)
 
@@ -8,20 +8,81 @@ Files end in `.lynr` or, meaning the same, `.lrb`. It was called `lyn-rails` up 
 
 Write server-rendered HTML, reactive browser islands, HTML5 Drag-and-Drop, realtime `live()` subscriptions, durable job queues with live progress, SQLite/ActiveRecord queries, S3/R2 uploads, and component HTML emails **directly in modern Ruby 3.3+ / 4.0+** — compiled natively with Ruby's built-in **Prism** parser, with **0 external gem dependencies** and **0 bytes of JS** on static pages.
 
+## What you need
+
+- **Ruby 3.3 or later.** Ubuntu 24.04's own Ruby is 3.2, which is too old: there, `sudo snap install ruby --classic` has a current one (or use [rbenv](https://github.com/rbenv/rbenv)).
+- **Git**, and **SQLite** for the database of a new app.
+
+```bash
+sudo apt install git sqlite3        # Ubuntu, Debian
+brew install ruby git sqlite        # macOS, whose own Ruby is too old: export PATH="$(brew --prefix ruby)/bin:$PATH"
+```
+
+No Node.js, and no other gems.
+
+## Your first app
+
+The gem is on GitHub, not on RubyGems yet:
+
+```bash
+git clone --branch v0.13.0 https://github.com/lynjsx/lyn-ruby.git
+cd lyn-ruby && gem build && gem install ./lyn-ruby-0.13.0.gem && cd ..
+export PATH="$PATH:$(ruby -e 'print Gem.bindir'):$(ruby -e 'print Gem.user_dir')/bin"   # where gem puts commands
+```
+
+(Write the last line into your `~/.bashrc` or `~/.zshrc` too. With a Gemfile instead:
+[Installation](docs/getting-started.md#installation).) Then, wherever your projects are:
+
+```bash
+lynr new my-app
+cd my-app
+lynr migrate
+lynr serve
+```
+
+Open http://127.0.0.1:8080: a page, sign-up and sign-in, and a dashboard. [Lyn Studio](docs/studio-lsp-testing.md) is at http://127.0.0.1:8080/_lyn/studio. `lynr new my-app --minimal` makes one page only, `--api` JSON endpoints, `--saas` projects and settings as well.
+
+A page of your own needs a table:
+
+```bash
+lynr make:migration create_notes
+```
+
+Give it a column in the file that this wrote, and run it:
+
+```ruby
+# database/migrations/..._create_notes.rb
+Lyn::Db.migration do
+  up do |schema|
+    schema.create("notes") do |t|
+      t.id
+      t.string("body")
+      t.timestamps
+    end
+  end
+
+  down { |schema| schema.drop("notes") }
+end
+```
+
+```bash
+lynr migrate
+```
+
 ```ruby
 # ui/pages/index.lynr
 def list_notes
-  Note.all
+  Db.table("notes").order_by("id", :desc).get
 end
 
 def save_note(text)
-  clean = validate({ text: text }, { text: "required|min:2|max:140" })
-  Note.create(body: clean["text"])
-  live_notify("notes")   # every open page re-runs list_notes()
+  clean = validate({ "text" => text }, { "text" => "required|min:2|max:140" })
+  Db.table("notes").insert("body" => clean["text"])
+  live_notify("notes")   # every open page asks list_notes() again
   list_notes
 end
 
-def Notes
+def Index
   notes = live("notes", list_notes())
   draft = state("")
   Page.title("Notes (#{notes.length})")
@@ -35,6 +96,8 @@ def Notes
   )
 end
 ```
+
+Save it: the open page changes by itself. `lynr make:crud Product --fields=name:string,price:float` writes a whole page that lists, adds, edits and deletes the rows of a table, for people who are signed in, and says how to open it.
 
 ## Full-Stack Batteries (0 Gem Dependencies)
 

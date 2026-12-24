@@ -96,7 +96,7 @@ class EdgeCasesTest < Minitest::Test
   def test_a_folder_with_a_space_and_an_accent
     out, _err, status = run_lynr("new", "my shop é", "--preset=saas")
     assert status.success?
-    assert_includes out, "lynr migrate 'my shop é' && lynr serve 'my shop é'"
+    assert_match(/^  cd 'my shop é'\n  \S.* migrate\n  \S.* serve\n/, out)
     dir = File.join(@dir, "my shop é")
     out, err, status = run_lynr("migrate", "my shop é")
     assert status.success?, out + err

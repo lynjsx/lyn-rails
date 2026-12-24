@@ -1,13 +1,13 @@
-# Lyn Ruby (.lynr · v0.12.0)
+# Lyn Ruby (.lynr · v0.13.0)
 
-> Version: v0.12.0 · Canonical: https://lynjsx.com/ruby/llms.txt · Pinned: https://lynjsx.com/ruby/v0.12.0/llms.txt
-> Zero-dependency full-stack JSX-in-Ruby framework (`v0.12.0`, Ruby 3.3+ / 4.0+ with built-in Prism parser, no Node.js). Components are capitalized Ruby methods returning inline JSX in `.lynr` files (or `.lrb`, the same; `"extension"` in lyn.json says which one the generators write); static components ship 0 bytes of JavaScript, reactive islands compile to tree-shaken JS (`__pe.rb`), and lowercase methods called from event handlers become CSRF-protected server RPCs at `POST /_lyn/rpc`. Works standalone (built-in server / Rack) or inside Ruby on Rails 7.1+/8.0+ via `Lyn::Rails::Railtie`, and ships a production-ready Application Admin Console (`/_lyn/admin`) with Granular RBAC.
+> Version: v0.13.0 · Canonical: https://lynjsx.com/ruby/llms.txt · Pinned: https://lynjsx.com/ruby/v0.13.0/llms.txt
+> Zero-dependency full-stack JSX-in-Ruby framework (`v0.13.0`, Ruby 3.3+ / 4.0+ with built-in Prism parser, no Node.js). Components are capitalized Ruby methods returning inline JSX in `.lynr` files (or `.lrb`, the same; `"extension"` in lyn.json says which one the generators write); static components ship 0 bytes of JavaScript, reactive islands compile to tree-shaken JS (`__pe.rb`), and lowercase methods called from event handlers become CSRF-protected server RPCs at `POST /_lyn/rpc`. Works standalone (built-in server / Rack) or inside Ruby on Rails 7.1+/8.0+ via `Lyn::Rails::Railtie`, and ships a production-ready Application Admin Console (`/_lyn/admin`) with Granular RBAC.
 
 ## Install & Verification Loop
 
 ```bash
-bundle install                    # Gemfile: gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.12.0" (not on RubyGems)
-lynr new my_app && cd my_app      # standard layout: lyn.json, .env, app/boot.rb, ui/pages, ui/components, public, database/
+bundle install                    # Gemfile: gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.13.0" (not on RubyGems)
+lynr new my-app && cd my-app && lynr migrate      # standard layout: lyn.json, .env, app/boot.rb, ui/pages, ui/components, public, database/
 lynr check --format=json          # Prism + JSX compile check (text|json|github; exit 0/1)
 lynr list --json                  # inspect discovered pages, endpoints, RPCs, components
 lynr serve --port 8080            # dev server + state-preserving HMR + Studio (/_lyn/studio) + Admin (/_lyn/admin)

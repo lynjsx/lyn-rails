@@ -18,8 +18,43 @@ module Lyn
         @conn = conn
       end
 
+      STAMP = "%Y_%m_%d_%H%M%S"
+
+      class << self
+        # An app may migrate in its bootstrap when it is served, not in a command: what the bootstrap would run waits
+        # while the block runs. what: :folder (run_dir) or :all (run too)
+        def hold(what)
+          before = @held
+          @held = what
+          yield
+        ensure
+          @held = before
+        end
+
+        def held?(*what)
+          what.include?(@held)
+        end
+
+        # What the name of a new file in `dir` begins with: the time, in UTC. Migrations run in the order of their names,
+        # so it is always later than that of the newest one there: of two in one second, the later one gets the next.
+        def new_stamp(dir, now = Time.now)
+          stamp = now.getutc.strftime(STAMP)
+          newest = Dir.glob("*.{rb,sql}", base: dir.to_s).filter_map { |f| f[/\A\d[\d_]*(?=_)/] }.max
+          newest && newest >= stamp ? next_stamp(newest) : stamp
+        end
+
+        # The stamp of a second later
+        def next_stamp(stamp)
+          digits = stamp.delete("_")
+          (Time.strptime("#{digits} UTC", "%Y%m%d%H%M%S %Z") + 1).utc.strftime(STAMP)
+        rescue ArgumentError # (no time: 2026_99_99_000000)
+          (digits.to_i + 1).to_s.rjust(14, "0").sub(/\A(\d{4})(\d\d)(\d\d)(\d{6})\z/, '\1_\2_\3_\4')
+        end
+      end
+
       # migrations: [[name, step], ...], a step being SQL or a callable given (schema, connection)
       def run(migrations, dir: nil)
+        return [] if self.class.held?(:all)
         LOCK.synchronize do
           ensure_table!
           applied = applied_names
@@ -64,6 +99,7 @@ module Lyn
       private_class_method :load_ruby
 
       def run_dir(dir)
+        return [] if self.class.held?(:all, :folder)
         run(self.class.files(dir).map { |name, up, _down| [name, up] }, dir: dir)
       end
 

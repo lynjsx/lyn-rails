@@ -16,13 +16,18 @@ app has, and run background work. This page explains every command with real out
 The examples below use the short form `lynr`.
 
 **Which app does a command work on?** Most commands take an optional folder (written `[dir]` below). Without it,
-they use the current folder. The folder should contain `lyn.json`; if it does not, Lyn uses the default settings
-(`ui/` for sources, `ui/pages/` for pages). These two are the same:
+they are for the app you are in, also from a folder below it: the nearest one with a `lyn.json`. These two are the same:
 
 ```bash
-cd my_app && lynr check
-lynr check my_app
+cd my-app && lynr check
+lynr check my-app
 ```
+
+Where there is no app, a command says so and ends with status 1: `There is no lyn.json in /home/you or above: lynr new
+my-app makes an app`. (An app without a `lyn.json` that has its files in `ui/` goes on working. In a Rails app without one,
+`lynr check` looks at `app/views/lyn` and `app/components`.)
+
+A command or an option that doesn't exist is refused too, and nothing is written. `lynr help <command>` has its options.
 
 **`app/boot.rb` is loaded by most commands.** `serve`, `check`, `list`, `cache`, `clear`, `queue:work` and
 `schedule:run` all load the app, which runs the `bootstrap` file named in `lyn.json`. Anything that file needs (for
@@ -33,7 +38,7 @@ including in CI.
 
 | Command | Description |
 | --- | --- |
-| `lynr new <dir> [--preset=minimal\|api\|saas]` | Scaffold a ready-to-run app in the [standard layout](project-structure.md) |
+| `lynr new <folder> [--minimal\|--api\|--saas]` | Make an app in the [standard layout](project-structure.md), in a new or empty folder |
 | `lynr serve [dir] [--port 8080] [--host 127.0.0.1] [--no-hot]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
 | `lynr build [dir]` | Compile every file for a production start |
 | `lynr serve [dir] --prod` | Production: from the build, no hot reload, Studio or error details |
@@ -44,45 +49,52 @@ including in CI.
 | `lynr list [dir] [--json]` | List all discovered pages, JSON endpoints, components, and RPCs |
 | `lynr compile <file.lynr>` | Print compiled Ruby SSR module and tree-shaken JS bundle for inspection |
 | `lynr cache [dir]` | Write the compiled Ruby and JS of every `.lynr` file into `.lyn-cache/compiled/` |
-| `lynr clear [dir]` | Remove `.lyn-cache/` |
+| `lynr clear [dir]` | Remove `.lyn-cache/` (see [below](#lynr-cache-and-lynr-clear)) |
 | `lynr migrate [dir]`, `migrate:rollback [--steps N]`, `migrate:status` | Run, undo and list [migrations](database.md#schema-migrations) |
 | `lynr make:migration <name>`, `make:page`, `make:component`, `make:model` | A new file to fill in |
-| `lynr make:crud <Model> [dir] [--fields=...] [--virtual]` | A page to list, edit and delete a table's rows (`--virtual`: every row in a VirtualList, and a form to add one) |
-| `lynr ui:list`, `ui:add <Component> [dir]` | The UI kit, and a copy of one of its components |
+| `lynr make:crud <Model> [dir] [--fields=...] [--public\|--ability=NAME] [--virtual]` | A page to list, edit and delete a table's rows, and the table when there is none. It asks for a sign-in unless `--public` is given (`--virtual`: every row in a VirtualList, and a form to add one) |
+| `lynr ui:list`, `ui:add <Component>\|--all [dir]` | The UI kit, and a copy of one of its components, or of all |
 | `lynr queue:status`, `queue:failed`, `queue:retry <id>\|--all` | Job counts, failed jobs, and another try |
 | `lynr schedule:work [dir]`, `schedule:list [dir]` | Run due tasks every minute; list them with their next run |
 | `lynr queue:work [dir] [--once]` | Process durable background jobs (`--once` drains queued jobs and exits) |
 | `lynr schedule:run [dir]` | Run all due cron tasks registered in `Lyn::Schedule` (invoke every minute via cron) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
 | `lynr version` | Print `lyn-ruby` and Ruby version (also `-v`, `--version`) |
-| `lynr help` | Print a short usage summary (also `-h`, `--help`, or no command at all) |
+| `lynr help [command]` | Print every command, or how one is used (also `-h`, `--help`, or no command at all) |
 
 Options can be written as `--port=8080` or `--port 8080`.
 
 ## `lynr new`
 
-Creates a small working app in a new (or existing) folder.
+Makes a working app in a new or empty folder (one with only `.git` in it is fine too; with files in it, it is refused).
 
 ```bash
-lynr new my_app
+lynr new my-app
 ```
 
 ```text
-Created lyn-ruby app in /home/you/my_app (preset: minimal)
-Run: lynr serve my_app
+Created the app My App in /home/you/my-app (preset: default)
+
+Next steps:
+  cd my-app
+  lynr migrate
+  lynr serve
+  Open http://127.0.0.1:8080
+  Lyn Studio, for developing: http://127.0.0.1:8080/_lyn/studio
 ```
 
-It writes the layout every Lyn port uses ([Project structure](project-structure.md)): `lyn.json` with every
-standard key, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.rb` (loads `.env`), `public/style.css`,
-`database/migrations/`, `ui/components/counter.lynr` and three pages: `ui/pages/layout.lynr` (header and links),
-`ui/pages/index.lynr` (a counter and a button that calls a Ruby method on the server) and `ui/pages/about.lynr` (a
-static page). `--preset=api` adds `ui/api/health.lynr`; `--preset=saas` adds sign-in pages, a users migration,
-a dashboard, and the database, queue and live setup in `app/boot.rb`. The app's name comes from the folder.
+The starters, each as an option (`--saas`) or as `--preset=saas`:
 
-> If the folder already contains files with those names, `lynr new` keeps them and says so.
-> Run it on a new folder.
+| Starter | What is in it |
+| --- | --- |
+| `default` | A first page, `/register`, `/login`, sign-out, and `/dashboard` for who is signed in |
+| `minimal` | The first page only: a counter, and a button that calls a Ruby method on the server |
+| `api` | JSON endpoints (`/api/items`, `/api/health`) and no pages |
+| `saas` | The default one, with `/projects`, where people see and change their own only, and `/settings` |
 
-`lynr new` without a folder name prints `Usage: lynr new <directory> [--preset=minimal|api|saas]` and exits with status 1.
+Each has the layout every Lyn port uses ([Project structure](project-structure.md)): `lyn.json` with every standard key,
+`.env` with a random `APP_KEY` that only you can read, `.gitignore`, `app/boot.rb`, `public/style.css`,
+`database/migrations/` and `ui/`. The app's name comes from the folder. `--ext=lrb` names the source files `.lrb`.
 
 ## `lynr make:crud` and the UI kit
 
@@ -93,10 +105,26 @@ lynr make:crud Task --ability=tasks.manage  # who may open it; --public asks for
 ```
 
 ```text
-Created /app/database/migrations/20261218101530_create_tasks.rb, and the table tasks
-Created /app/ui/pages/tasks.lynr: open /tasks
-It asks for sign-in (auth). Without sign-in in the app yet: lynr new --preset=saas shows one.
+Created /app/database/migrations/2026_12_18_101530_create_tasks.rb, and the table tasks
+Created /app/ui/pages/tasks.lynr
+
+Next steps:
+  lynr serve
+  Open http://127.0.0.1:8080/tasks
+
+Whoever is signed in may open the page and change its rows: sign up at http://127.0.0.1:8080/register.
 ```
+
+Who may open the page and change its rows:
+
+| Option | Who |
+| --- | --- |
+| none, or `--auth` | Whoever is signed in. For the table of the accounts: only the role `admin` |
+| `--ability=tasks.manage` | Accounts with that permission, and the role `admin` |
+| `--public` | Everybody |
+
+The command prints this and a way in, such as the line that gives an account the role. An app without a sign-in needs one
+first ([auth](auth-and-middleware.md)), or `--public`.
 
 The page lists, searches, sorts, creates, edits and deletes rows, with the form checked on the server; it is your file
 from then on. Made from an existing table, it leaves out what holds a secret (`password_hash`, `remember_token`, ...), what
@@ -196,7 +224,10 @@ hidden for everybody. What your code tells its visitors (`Lyn::RpcError`, a vali
 Lyn reads `LYN_ENV`, `APP_ENV`, `RAILS_ENV` and `RACK_ENV`, in the environment or in the `.env` that `app/boot.rb` loads.
 It is production when one of them is `production` or `prod`, or a name Lyn doesn't know, such as `staging`: Lyn then says so
 in one line. Development has these names: `development`, `dev`, `local`, `test`, `testing`. When none of the four is set, it is
-development. A `.env` file that is there but can't be read counts as production.
+development, unless the app was built: after `lynr build`, an app that a server such as Puma runs is in production until
+`LYN_ENV`, `APP_ENV` or `RAILS_ENV` says otherwise (`RACK_ENV=development` doesn't, as Puma and `rackup` set it by
+themselves). `lynr serve` stays for developing. In production, sessions need an `APP_KEY` (or `LYN_APP_SECRET`): without one
+a line at the start says so. A `.env` file that is there but can't be read counts as production.
 
 A Rails app with environments of its own (`staging`, `review`) is therefore a production app for Lyn: no Lyn Studio, no
 hot reload, no error details, and a missing secret is an error.
@@ -227,7 +258,7 @@ No problems in 8 files (8 components, 2 server functions, 0 endpoints).
 When a file has a syntax error, `lynr check` prints the file, line and column, and exits with status 1:
 
 ```text
-/home/you/my_app/ui/pages/broken.lynr:2:21: Mismatched closing tag </div>; expected </p> (opened at line 2)
+/home/you/my-app/ui/pages/broken.lynr:2:21: Mismatched closing tag </div>; expected </p> (opened at line 2)
 ```
 
 It stops at the **first** error. Fix it and run `lynr check` again until it reports no problems.
@@ -262,12 +293,12 @@ lynr list
 
 ```text
 Pages:
-  GET /greeting                -> Greeting (/home/you/my_app/ui/pages/greeting.lynr)
-  GET /clicks                  -> Clicks (/home/you/my_app/ui/pages/clicks.lynr)
-  GET /about                   -> About (/home/you/my_app/ui/pages/about.lynr)
-  GET /hello                   -> Hello (/home/you/my_app/ui/pages/hello.lynr)
-  GET /                        -> Index (/home/you/my_app/ui/pages/index.lynr)
-  GET /users/:id               -> UserShow (/home/you/my_app/ui/pages/users/show.lynr)
+  GET /greeting                -> Greeting (/home/you/my-app/ui/pages/greeting.lynr)
+  GET /clicks                  -> Clicks (/home/you/my-app/ui/pages/clicks.lynr)
+  GET /about                   -> About (/home/you/my-app/ui/pages/about.lynr)
+  GET /hello                   -> Hello (/home/you/my-app/ui/pages/hello.lynr)
+  GET /                        -> Index (/home/you/my-app/ui/pages/index.lynr)
+  GET /users/:id               -> UserShow (/home/you/my-app/ui/pages/users/show.lynr)
 Endpoints:
 Server Functions (RPC): make_greeting, greet_server
 Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
@@ -275,7 +306,7 @@ Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
 
 - **Pages** are the URLs that render a component. `:id` marks a part of the URL that becomes a keyword argument.
 - **Endpoints** are lowercase methods with a `route` line. An app with an upload endpoint shows a line such as
-  `POST   /api/avatar           -> upload_avatar (/home/you/my_app/ui/api/upload.lynr)`.
+  `POST   /api/avatar           -> upload_avatar (/home/you/my-app/ui/api/upload.lynr)`.
 - **Server Functions (RPC)** are the lowercase methods the browser is allowed to call through `POST /_lyn/rpc`.
   Every name here is reachable by anyone who can reach your app, so each one should validate its arguments and,
   when needed, check the user (see [Auth](auth-and-middleware.md)). A method that is missing from this list cannot
@@ -291,7 +322,7 @@ Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
     {
       "path": "/greeting",
       "component": "Greeting",
-      "file": "/home/you/my_app/ui/pages/greeting.lynr"
+      "file": "/home/you/my-app/ui/pages/greeting.lynr"
     }
   ],
   "endpoints": [],
@@ -327,7 +358,7 @@ lynr compile ui/pages/about.lynr
 ```text
 === RUBY (Lyn::Compiled::M_About_77182fc61579) ===
 # frozen_string_literal: true
-# Compiled by lyn-ruby from /home/you/my_app/ui/pages/about.lynr
+# Compiled by lyn-ruby from /home/you/my-app/ui/pages/about.lynr
 
 module Lyn::Compiled::M_About_77182fc61579
   extend ::Lyn::Runtime::Helpers
@@ -388,6 +419,9 @@ A Rails app reads the build in production too, when its folders are in `lyn.json
 lynr cache      # the generated code to read: .lyn-cache/compiled/about.77182fc61579.rb, clicks.783a95656ab5.js, ...
 lynr clear      # deletes .lyn-cache/, with the build
 ```
+
+When lyn.json's `cache` names another folder, `lynr clear` deletes only Lyn's own files in it, and other files stay. It
+deletes nothing, and exits with 1, when that folder holds something of the app (`"cache": "."`, `"ui"`, `"public"`).
 
 No server reads `compiled/`. Add `.lyn-cache/` to `.gitignore`.
 
@@ -452,7 +486,7 @@ When nothing is due, it prints `No scheduled tasks due.`
 example with a crontab line:
 
 ```text
-* * * * * cd /path/to/my_app && bundle exec lynr schedule:run . >> log/schedule.log 2>&1
+* * * * * cd /path/to/my-app && bundle exec lynr schedule:run . >> log/schedule.log 2>&1
 ```
 
 Other helpers: `every_five_minutes`, `hourly(name, minute: 0)`, `weekly(name, day: 0, hhmm: "00:00")` and
@@ -470,7 +504,7 @@ lynr version
 ```
 
 ```text
-lyn-ruby 0.12.0 (Ruby 4.0.7)
+lyn-ruby 0.13.0 (Ruby 4.0.7)
 ```
 
 `lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary

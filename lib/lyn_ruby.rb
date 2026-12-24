@@ -69,6 +69,7 @@ module Lyn
       @config = nil
       @project = nil
       @app = nil
+      Config.built = false
       Runtime::LiveHub.reset!
       Runtime::ContextStore.reset_policies!
       Db.reset!

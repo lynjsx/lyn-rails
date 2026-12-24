@@ -365,9 +365,10 @@ class HardeningRound2Test < Minitest::Test
 
   def test_h43_new_keeps_the_files_of_an_existing_app
     mine = File.read(File.join(@dir, "ui/pages/index.lynr"))
-    capture_io { assert_equal 0, Lyn::Cli.run(["new", @dir]) }
+    _out, err = capture_io { assert_equal 1, Lyn::Cli.run(["new", @dir]) }
+    assert_includes err, "holds files already"
     assert_equal mine, File.read(File.join(@dir, "ui/pages/index.lynr"))
-    assert File.file?(File.join(@dir, "ui/pages/about.lynr")), "missing files are still added"
+    refute File.exist?(File.join(@dir, "ui/pages/about.lynr")), "nothing is written"
   end
 
   def test_h43_local_disk_does_not_write_through_a_dangling_symlink

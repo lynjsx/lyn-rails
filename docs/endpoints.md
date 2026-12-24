@@ -265,7 +265,7 @@ Lyn::Db::Migrator.new.run([
 ])
 ```
 
-(The SQLite driver runs the `sqlite3` command-line tool, which macOS and most Linux systems already have.)
+(SQLite has to be there: [what the machine needs](getting-started.md#requirements).)
 
 Now the five endpoints. Two share the path `/api/todos` and three share `/api/todos/:id`: the HTTP method decides
 which one runs.

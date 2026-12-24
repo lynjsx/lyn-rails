@@ -19,100 +19,118 @@ how things work under the hood first, read [How Lyn Ruby Works](concepts.md).
 
 ## Requirements
 
-- Ruby **3.3+** or **4.0+** (ships with Prism in stdlib). Check with `ruby -v`.
-- Zero external runtime gem dependencies
-- Optional: Ruby on Rails 7.1+ / 8.0+ when embedding inside Rails (see [Rails Integration](rails-integration.md))
+- **Ruby 3.3 or later**, which brings Prism along. Check with `ruby -v`. Ubuntu 24.04's own Ruby is 3.2, which is too old
+  (`gem install` refuses it): there, `sudo snap install ruby --classic` has a current one, or use
+  [rbenv](https://github.com/rbenv/rbenv).
+- **Git**, to get the gem.
+- **SQLite**, for the database of a new app: its library or the `sqlite3` tool. The `--minimal` starter does without.
+- Optional: Ruby on Rails 7.1 or later, when you put Lyn inside a Rails app (see [Rails Integration](rails-integration.md)).
 
-You do not need Node.js, npm, a JavaScript bundler or a database to follow this guide.
+```bash
+sudo apt install git sqlite3        # Ubuntu, Debian
+brew install ruby git sqlite        # macOS, whose own Ruby is too old: export PATH="$(brew --prefix ruby)/bin:$PATH"
+```
+
+You do not need Node.js, npm, a JavaScript bundler or any other gem.
 
 ## Installation
 
-The gem is released on GitHub, not on RubyGems. Add it to your `Gemfile` and run `bundle install`:
+The gem is released on GitHub, not on RubyGems. For the whole machine:
+
+```bash
+git clone --branch v0.13.0 https://github.com/lynjsx/lyn-ruby.git
+cd lyn-ruby && gem build && gem install ./lyn-ruby-0.13.0.gem && cd ..
+export PATH="$PATH:$(ruby -e 'print Gem.bindir'):$(ruby -e 'print Gem.user_dir')/bin"   # where gem puts commands
+lynr version
+# lyn-ruby 0.13.0 (Ruby 4.0.7)
+```
+
+Write the line with `PATH` into your `~/.bashrc` (or `~/.zshrc`) too, or a new terminal says `command not found: lynr`.
+
+Or with Bundler, in a folder with a `Gemfile` (`bundle init` makes one). Add the line, and run `bundle install`:
 
 ```ruby
-gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.12.0"
+gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.13.0"
 ```
 
-```bash
-bundle exec lynr version
-# lyn-ruby 0.12.0 (Ruby 3.4.3)
-```
+Then put `bundle exec` in front of every command (`bundle exec lynr version`).
 
-To update, change `tag:` to the [latest release](https://github.com/lynjsx/lyn-ruby/releases), run `bundle install`
-again, and restart your servers.
-
-Or install it for the whole machine, without Bundler:
-
-```bash
-git clone --branch v0.12.0 https://github.com/lynjsx/lyn-ruby.git
-cd lyn-ruby && gem build && gem install ./lyn-ruby-0.12.0.gem
-```
+To update, change the version to the [latest release](https://github.com/lynjsx/lyn-ruby/releases), install again, and
+restart your servers.
 
 > **Coming from `lyn-rails`?** That was this gem's name up to 0.8. Change it to `lyn-ruby` in your `Gemfile`.
 > `require "lyn_rails"` still works, and so do your `.lynr` files, the `lynr` command and the `Lyn::Rails` module.
 
-With Bundler, put `bundle exec` in front of every command (`bundle exec lynr version`).
-
-`lynr version` prints the Lyn Ruby version and the Ruby version it runs on. If you see `command not found: lynr`,
-see [Common mistakes](#common-mistakes) below.
-
-## Scaffold & Run a Standalone App
-
-Create a new app in a folder called `my_app`:
+## Make an app and run it
 
 ```bash
-lynr new my_app
+lynr new my-app
 ```
 
 ```text
-Created lyn-ruby app in /home/you/my_app (preset: minimal)
-Run: lynr serve my_app
+Created the app My App in /home/you/my-app (preset: default)
+
+Next steps:
+  cd my-app
+  lynr migrate
+  lynr serve
+  Open http://127.0.0.1:8080
+  Lyn Studio, for developing: http://127.0.0.1:8080/_lyn/studio
 ```
 
-`lynr new` creates the standard layout every Lyn port uses (see [Project structure](project-structure.md)):
-
-```text
-my_app/
-├── lyn.json              # App settings: name, folders, bootstrap, database, port
-├── .env                  # APP_ENV, APP_NAME, a random APP_KEY (never commit it)
-├── .gitignore            # .env, .lyn-cache/, database/*.sqlite
-├── app/
-│   └── boot.rb           # Runs first: loads .env; connect a database, queue jobs, live channels here
-├── database/
-│   └── migrations/       # lynr make:migration writes here; app.sqlite is created on first use
-├── public/
-│   └── style.css         # Static files, served as-is at /style.css
-└── ui/
-    ├── components/
-    │   └── counter.lynr  # A component the home page uses
-    └── pages/
-        ├── layout.lynr   # Wraps every page: header with Home and About links
-        ├── index.lynr    # The home page, GET /
-        └── about.lynr    # GET /about
-```
-
-`--preset=api` adds a JSON endpoint in `ui/api/`; `--preset=saas` adds sign-in pages, a users migration and a
-dashboard.
-
-Start the development server:
+Do what it says:
 
 ```bash
-cd my_app
-lynr serve --port 8080
+cd my-app
+lynr migrate
+lynr serve
 ```
 
 ```text
 [lyn-ruby] Listening on http://127.0.0.1:8080 (hot reload: on)
 [lyn-ruby] Lyn Studio UI: http://127.0.0.1:8080/_lyn/studio
+[lyn-ruby] Lyn Admin UI:  http://127.0.0.1:8080/_lyn/admin
 ```
 
-Open:
-- App: `http://127.0.0.1:8080/`
-- Lyn Studio: `http://127.0.0.1:8080/_lyn/studio`
+Open `http://127.0.0.1:8080/`. You see a click counter and a text box with a **Call Ruby Server** button. Click it: the
+browser asks the server to run a Ruby method and shows the answer, with the server's Ruby version and time. **Sign up**
+makes an account and takes you to **Dashboard**, a page that only people who are signed in can open. The **About** page
+is static: it sends no JavaScript.
 
-On the home page you will see a click counter and a text box with a **Call Ruby Server** button. Click it: the
-browser asks the server to run a Ruby method and shows the answer, including the server's Ruby version and time.
-The **About** page is fully static: its component sends no JavaScript.
+`lynr new` has four starters:
+
+| Command | What is in it |
+| --- | --- |
+| `lynr new my-app` | A first page, `/register`, `/login`, sign-out, and `/dashboard` for who is signed in |
+| `lynr new my-app --minimal` | The first page only, without a table to migrate |
+| `lynr new my-app --api` | JSON endpoints (`/api/items`) and no pages |
+| `lynr new my-app --saas` | The default one, with `/projects`, where people see and change their own only, and `/settings` |
+
+They have the layout that every Lyn port uses (see [Project structure](project-structure.md)):
+
+```text
+my-app/
+├── lyn.json              # App settings: name, folders, bootstrap, database, port
+├── .env                  # APP_ENV, APP_NAME, a random APP_KEY (never commit it)
+├── .gitignore            # .env, .lyn-cache/, the database
+├── app/
+│   └── boot.rb           # Runs first: loads .env, connects the database
+├── database/
+│   └── migrations/       # The table of the accounts. lynr make:migration writes here
+├── public/
+│   └── style.css         # Static files, served as-is at /style.css
+└── ui/
+    ├── api/
+    │   └── auth.lynr     # What the sign-up and sign-in forms send
+    ├── components/
+    │   └── counter.lynr  # A component the home page uses
+    └── pages/
+        ├── layout.lynr   # Around every page: the header with the links
+        ├── index.lynr    # The home page, GET /
+        ├── about.lynr    # GET /about
+        ├── register.lynr, login.lynr
+        └── dashboard.lynr
+```
 
 **Lyn Studio** is a dashboard for developers. It lists your routes and server functions, recent requests,
 background jobs, live channels, and your environment variables with secrets hidden. It is only available while
@@ -304,7 +322,7 @@ No problems in 8 files (8 components, 2 server functions, 0 endpoints).
 column:
 
 ```text
-/home/you/my_app/ui/pages/broken.lynr:2:21: Mismatched closing tag </div>; expected </p> (opened at line 2)
+/home/you/my-app/ui/pages/broken.lynr:2:21: Mismatched closing tag </div>; expected </p> (opened at line 2)
 ```
 
 `lynr list` shows every URL and server function the app has:
@@ -315,12 +333,12 @@ lynr list
 
 ```text
 Pages:
-  GET /greeting                -> Greeting (/home/you/my_app/ui/pages/greeting.lynr)
-  GET /clicks                  -> Clicks (/home/you/my_app/ui/pages/clicks.lynr)
-  GET /about                   -> About (/home/you/my_app/ui/pages/about.lynr)
-  GET /hello                   -> Hello (/home/you/my_app/ui/pages/hello.lynr)
-  GET /                        -> Index (/home/you/my_app/ui/pages/index.lynr)
-  GET /users/:id               -> UserShow (/home/you/my_app/ui/pages/users/show.lynr)
+  GET /greeting                -> Greeting (/home/you/my-app/ui/pages/greeting.lynr)
+  GET /clicks                  -> Clicks (/home/you/my-app/ui/pages/clicks.lynr)
+  GET /about                   -> About (/home/you/my-app/ui/pages/about.lynr)
+  GET /hello                   -> Hello (/home/you/my-app/ui/pages/hello.lynr)
+  GET /                        -> Index (/home/you/my-app/ui/pages/index.lynr)
+  GET /users/:id               -> UserShow (/home/you/my-app/ui/pages/users/show.lynr)
 Endpoints:
 Server Functions (RPC): make_greeting, greet_server
 Components: About, Clicks, Greeting, Hello, Index, Layout, NotFound, UserShow
@@ -336,7 +354,7 @@ As an app grows, this layout works well. Only `lyn.json` and `ui/pages/` are req
 [Project structure](project-structure.md#compatibility)).
 
 ```text
-my_app/
+my-app/
 ├── .env                  # Local environment variables (keep it out of Git)
 ├── .gitignore            # List .env and .lyn-cache/ here
 ├── lyn.json              # App config (name, pages, components, bootstrap, database, port)
@@ -379,6 +397,7 @@ This is the file `lynr new` writes (the same keys in every Lyn port):
   "sources": ["ui"],
   "pages": "ui/pages",
   "components": "ui/components",
+  "extension": "lynr",
   "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
@@ -397,7 +416,7 @@ This is the file `lynr new` writes (the same keys in every Lyn port):
 | `public` | `"public"` | Folder of static files served as they are. |
 | `bootstrap` | none | Ruby file loaded once when the app starts. Without this key, no bootstrap file is loaded. |
 | `cache` | `".lyn-cache"` | Folder that `lynr build` and `lynr cache` write compiled output to and `lynr clear` deletes. |
-| `name` | none | The app's name: the Admin Console's title (`<name> Admin`). |
+| `name` | none | The app's name: the title of a page that sets none, and the Admin Console's (`<name> Admin`). Without it `APP_NAME` of `.env` is, or the folder's name. |
 | `components` | `"ui/components"` | Where `lynr ui:add`, `lynr make:component` and Studio's UI kit put components. |
 | `database` | none | The default SQLite database, used when the bootstrap connects none. Opened on the first query. |
 | `migrations` | `"database/migrations"` | The migrations folder (`db/migrations` is still read when only that one exists). |

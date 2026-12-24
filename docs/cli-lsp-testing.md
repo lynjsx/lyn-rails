@@ -12,7 +12,7 @@ Run these from your app folder (`target` defaults to the current folder). With B
 
 | Command | Description |
 | --- | --- |
-| `lynr new <dir>` | Scaffold a ready-to-run `.lynr` project |
+| `lynr new <folder>` | Make an app in a new or empty folder |
 | `lynr serve [target] [--host 127.0.0.1] [--port 8080] [--no-hot] [--split=<role>]` | Start the zero-dependency pure-Ruby dev server with hot reload & Lyn Studio. `--no-hot` turns off hot reload, Studio and debug error details; `--split` starts the app's services too, see [microservices](microservices.md) |
 | `lynr check [target] [--format=text\|json\|github]` | Static-check every `.lynr` file with exact `file:line:col` diagnostics (CI-ready). Exits with 1 when there are errors |
 | `lynr list [target] [--json]` | List all pages, JSON/multipart endpoints, components, and server RPC functions |
@@ -22,7 +22,7 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | `lynr queue:work [target] [--once]` | Run background jobs: all due ones then exit (`--once`), or loop. See [queue and schedule](queue-and-schedule.md#running-the-worker) |
 | `lynr schedule:run [target]` | Run the scheduled tasks due this minute (call it from cron every minute) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.12.0 (Ruby 4.0.7)` |
+| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.13.0 (Ruby 4.0.7)` |
 
 `lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `app/boot.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.

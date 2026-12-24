@@ -52,8 +52,8 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
     out, _ = capture_io { assert_equal 0, Lyn::Cli.run(["--help"]) }
     assert_includes out, "Usage:"
 
-    out, _ = capture_io { assert_equal 1, Lyn::Cli.run(["nonexistent_cmd"]) }
-    assert_includes out, "Usage:"
+    _, err = capture_io { assert_equal 1, Lyn::Cli.run(["nonexistent_cmd"]) }
+    assert_includes err, "There is no command nonexistent_cmd: see lynr help"
 
     # `new` without directory
     _, err = capture_io { assert_equal 1, Lyn::Cli.run(["new"]) }
@@ -61,7 +61,7 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
 
     # `compile` without valid file
     _, err = capture_io { assert_equal 1, Lyn::Cli.run(["compile", "/no/such/file.lynr"]) }
-    assert_includes err, "Usage: lynr compile"
+    assert_includes err, "There is no file /no/such/file.lynr"
 
     Dir.mktmpdir do |dir|
       make_project(dir, {
@@ -113,7 +113,7 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
 
       slept = false
       Lyn::Queue.manager.define_singleton_method(:sleep) { |_| slept = true; throw :stopped }
-      capture_io { catch(:stopped) { Lyn::Cli.new([dir]).send(:cmd_queue_work) } }
+      capture_io { catch(:stopped) { Lyn::Cli.run(["queue:work", dir]) } }
       assert slept
 
       # `schedule:run` with no due tasks and with a due task
@@ -175,7 +175,7 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
       fake_proj = Object.new
       fake_err = Lyn::CompileError.new("bad tag", file: "a.lynr", line: 3, col: 2)
       fake_proj.define_singleton_method(:check!) { [fake_err] }
-      Lyn::Project.define_singleton_method(:new) { |_| fake_proj }
+      Lyn::Project.define_singleton_method(:new) { |*, **| fake_proj }
       begin
         out, _ = capture_io { assert_equal 1, Lyn::Cli.run(["check", dir, "--format=json"]) }
         assert_equal "bad tag", JSON.parse(out)["errors"].first["message"]

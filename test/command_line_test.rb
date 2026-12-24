@@ -39,7 +39,7 @@ class CommandLineTest < Minitest::Test
     assert_equal [0, "queued: 0  running: 0  completed: 0  failed: 0\n", ""], lynr("queue:status", @dir)
     assert_equal [0, "No failed jobs.\n", ""], lynr("queue:failed", @dir)
     assert_equal 1, lynr("queue:retry").first
-    assert_includes lynr("queue:retry", "--all", @dir).last, "Usage: lynr queue:retry", "nothing to retry"
+    assert_equal [0, "No failed jobs.\n", ""], lynr("queue:retry", "--all", @dir)
 
     ids = %w[ok zoë@example.com bob].map { |to| Lyn::Queue.dispatch("mail", { "to" => to }) }
     assert_equal [0, "Processed 3 job(s).\n"], lynr("queue:work", @dir, "--once").first(2)
@@ -95,9 +95,9 @@ class CommandLineTest < Minitest::Test
     assert_equal 1, lynr("make:migration", " -- !! ").first
     assert_equal 0, lynr("make:migration", "Create Posts", @dir, "--sql").first
     assert_equal 0, lynr("make:migration", "add colour", @dir, "--sql").first
-    files = Dir[File.join(@dir, "database/migrations/*")].sort_by { |f| File.basename(f).sub(/\A\d+_/, "") }
-    assert_equal %w[add_colour.sql create_posts.sql], files.map { |f| File.basename(f).sub(/\A\d{14}_/, "") }
-    assert_includes File.read(files[0]), "-- down"
+    files = Dir[File.join(@dir, "database/migrations/*")].sort
+    assert_equal %w[create_posts.sql add_colour.sql], files.map { |f| File.basename(f).sub(/\A\d{4}_\d\d_\d\d_\d{6}_/, "") }, "in the order they were made"
+    assert_includes File.read(files[1]), "-- down"
     # What it wrote runs both ways
     assert_equal 0, lynr("migrate", @dir).first
     assert_equal %w[id created_at], Lyn::Db.columns("posts")
@@ -113,7 +113,7 @@ class CommandLineTest < Minitest::Test
     assert_empty Dir[File.join(@dir, "ui/pages/post*")] + Dir[File.join(@dir, "database/**/*")], "nothing is written"
     status, _out, err = lynr("make:crud", "Post", @dir, "--colour=red")
     assert_equal 1, status
-    assert_includes err, "Unknown option --colour"
+    assert_includes err, "has no option --colour"
   end
 
   # A service of a split app takes calls from its mesh only: without a secret to check them with it doesn't run in
