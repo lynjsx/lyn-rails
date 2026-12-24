@@ -21,8 +21,8 @@ module Lyn
       # Whether \' ends a text depends on the server (it doesn't in MySQL)
       TEXTS = [/'(?:[^']++|'')*+'/m, /'(?:[^'\\]++|\\.|'')*+'/m].freeze
       DOLLARS = /\$(?:[A-Za-z_]\w*+)?\$/
-      # (In Ruby {1,512}+ would be "one or more of these", which never comes to an end)
-      QUOTED = /"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`|\[(?>[^\]?:',]{1,512})\]/m
+      QUOTED = /"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`/m
+      NAME_ENDS = /[\]?:',]/ # where [a name] ends, or turns out to be none
       WORD = /[[:alpha:]_][[:word:]$#]*+/
       NAMED = /:[A-Za-z_]\w*+/
       MARK = /\?(?!\?)\d*+/
@@ -102,6 +102,7 @@ module Lyn
       def initialize(sql, text)
         @sql = sql
         @text = text
+        @name_ends = 0 # the next NAME_ENDS, found once for all the [ before it
         @types = [] # what each token is, and in @texts what it says (@upper: in capitals)
         @texts = []
         @upper = []
@@ -153,13 +154,25 @@ module Lyn
           at = @sql.byteindex(tag, scan.pos) or return nil
           scan.pos = at + tag.bytesize
           [:text, ""]
-        elsif (found = scan.scan(QUOTED)) then [:quoted, unquoted(found)]
+        elsif (found = scan.scan(QUOTED) || bracketed(scan)) then [:quoted, unquoted(found)]
         elsif scan.check(/['"`]/) then nil
         elsif (found = scan.scan(WORD)) then [:word, found]
         elsif (found = scan.scan(NAMED)) then [:named, found]
         elsif (found = scan.scan(MARK)) then [:mark, found]
         else [:rest, scan.scan(REST)]
         end
+      end
+
+      # [a name] of at most 512 characters
+      def bracketed(scan)
+        from = scan.pos
+        return if scan.peek(1) != "["
+        @name_ends = (found = scan.exist?(NAME_ENDS)) ? from + found - 1 : @sql.bytesize if from >= @name_ends
+        return if @sql.getbyte(@name_ends) != 93 || @name_ends > from + 2050 # "]"
+        name = @sql.byteslice(from..@name_ends)
+        return unless name.length.between?(3, 514)
+        scan.pos = @name_ends + 1
+        name
       end
 
       def unquoted(name)
