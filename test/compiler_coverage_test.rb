@@ -305,7 +305,7 @@ class CompilerCoverageTest < Minitest::Test
         [a, b, rest, key, opt, kw, TOP_VALUE]
       end
 
-      route "/weird", method: 123
+      route "/weird"
       def weird_route
         "ok"
       end

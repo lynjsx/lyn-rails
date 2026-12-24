@@ -187,15 +187,15 @@ class HttpRuntimeRailsCoverageTest < Minitest::Test
       app.define_singleton_method(:sleep) { |_| nil }
       Time.define_singleton_method(:now) do
         ticks += 1
-        # First call sets deadline = base_t + 25; calls 2 & 3 stay before deadline; call 4+ jumps past deadline
-        ticks <= 3 ? base_t : base_t + 100
+        # notify asks first, the next call sets deadline = base_t + 25; calls 3 & 4 stay before it; call 5+ jumps past it
+        ticks <= 4 ? base_t : base_t + 100
       end
       begin
         # Push a live event right after SSE queue registers
         orig_reg = Lyn::Runtime::LiveHub.method(:register_sse_queue)
-        Lyn::Runtime::LiveHub.define_singleton_method(:register_sse_queue) do |q|
-          orig_reg.call(q)
-          q.push(Lyn::Runtime::LiveHub::Event.new(id: 99, channel: "updates", payload: { "n" => 2 }, ts: 123))
+        Lyn::Runtime::LiveHub.define_singleton_method(:register_sse_queue) do |q, **channels|
+          orig_reg.call(q, **channels)
+          Lyn::Runtime::LiveHub.notify("updates", { "n" => 2 })
         end
         begin
           r_sse.body.each { |c| chunks << c }

@@ -26,6 +26,7 @@ class AdminPanelTest < Minitest::Test
   def teardown
     @saved_env.each { |k, v| v.nil? ? ENV.delete(k) : ENV[k] = v }
     Lyn.reset!
+    Lyn::Auth.secret = nil
     Lyn::AdminPanel.reset_rate_limits!
   end
 
@@ -111,34 +112,23 @@ class AdminPanelTest < Minitest::Test
       assert_equal "same-origin", res.headers["cross-origin-resource-policy"]
       assert_equal "no-referrer", res.headers["referrer-policy"]
 
-      # Studio-matching shell, theme, and SVG-only UI
-      assert_includes html, "lyn_studio_theme"
-      assert_includes html, "php-mark"
-      assert_includes html, "toggle-theme"
-      assert_includes html, "toggle-sidebar"
+      # The shared page (lib/lyn/ui/admin.html, the same in every Lyn port) with only its placeholders filled in
+      expected = Lyn::PortInfo.ui_file("admin.html")
+                              .gsub("__BASE_JSON__", '"/_lyn/admin"')
+                              .gsub("__ADMIN_TITLE__", "Lyn Admin")
+                              .gsub("__ADMIN_PREFIX__", "/_lyn/admin")
+      assert_equal expected, html
       assert_includes html, "X-Lyn-Admin"
-      assert_includes html, "jsArg"
-      assert_includes html, '<svg class="ico"'
-
-      # Docs topbar, fixed sidebar dock, all 9 guides, contextual Tab Docs, RBAC auto-select fix
-      assert_includes html, "btn-docs"
-      assert_includes html, 'data-tab="docs"'
-      assert_includes html, "renderDocs"
-      assert_includes html, "renderSidebar"
       assert_includes html, "side-docs-head"
-      assert_includes html, "side-docs-list"
-      assert_includes html, "renderGroupDocsCard"
-      assert_includes html, "btn-tab-docs"
-      assert_includes html, "rbacCreateRole"
-      assert_includes html, "if (activeRole && !rbacLoading) rbacSelectedRoleId = activeRole.id;"
-      %w[quickstart discovery attributes groups types fields csv rbac security].each do |sec|
-        assert_includes html, "id: '#{sec}'"
-      end
 
-      # Zero emojis and zero Unicode UI glyphs (only ASCII + em-dash prose allowed)
-      forbidden_non_ascii = html.each_char.select { |ch| ch.ord > 127 && ch != "—" }.uniq
-      assert_empty forbidden_non_ascii, "Found forbidden non-ASCII/emoji/glyph chars in admin HTML: #{forbidden_non_ascii.inspect}"
-      refute_includes html, ".lynrb", "Must use .lynr extension, never .lynrb"
+      # The Docs tab's nine guides come from api/docs, in Ruby
+      docs = JSON.parse(admin_get(app, "/_lyn/admin/api/docs").body_string)
+      assert_equal true, docs["ok"]
+      assert_equal %w[quickstart discovery attributes groups types fields csv rbac security], docs["sections"].map { |s| s["id"] }
+      all_html = docs["sections"].map { |s| s["html"] }.join
+      assert_includes all_html, "Lyn::Admin.group"
+      refute_includes all_html, "${"
+      refute_includes all_html, ".lynrb", "Must use .lynr extension, never .lynrb"
     end
   end
 

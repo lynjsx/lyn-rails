@@ -13,7 +13,7 @@ module Lyn
         return {} unless path && File.file?(path)
 
         loaded = {}
-        File.readlines(path, encoding: "UTF-8").each do |raw|
+        text(path).each_line do |raw|
           line = raw.strip
           next if line.empty? || line.start_with?("#")
           line = line.sub(/\Aexport\s+/, "")
@@ -24,9 +24,10 @@ module Lyn
           next if key.empty?
 
           val = val.strip
-          if (val.start_with?('"') && val.end_with?('"')) || (val.start_with?("'") && val.end_with?("'"))
-            quote = val[0]
-            val = val[1..-2]
+          if (quoted = val.match(/\A(["'])(.*)\1(?:\s+#.*|\s*)\z/)) && val.length > 1
+            quote = quoted[1]
+            # ("a" # not "b": the comment has quotes of its own)
+            val = val[/\A"((?:[^"\\]|\\.)*)"\s*(?:#.*)?\z/, 1] || val[/\A'([^']*)'\s*(?:#.*)?\z/, 1] || quoted[2]
             val = val.gsub('\n', "\n").gsub('\r', "\r").gsub('\t', "\t").gsub('\"', '"') if quote == '"'
           else
             val = val.sub(/\s+#.*\z/, "").strip
@@ -37,6 +38,11 @@ module Lyn
           ENV[key] = val if overwrite || !ENV.key?(key)
         end
         loaded
+      end
+
+      # Whether a .env file couldn't be read: the app doesn't know then where it runs, so it counts as production
+      def unreadable?
+        !!@unreadable
       end
 
       # A value loaded from a .env file by load (not the process environment), or nil.
@@ -52,6 +58,7 @@ module Lyn
       # Forgets what load read (for tests); ENV is left as it is.
       def reset_loaded!
         @loaded = {}
+        @unreadable = nil
         nil
       end
 
@@ -59,8 +66,7 @@ module Lyn
       # 8 characters it is hidden whole, 8-15 keep 2 at each end, 16 or more keep 4. By character, so a multibyte
       # character is never cut in half.
       def mask_middle(value)
-        s = value.to_s.dup.force_encoding(Encoding::UTF_8)
-        s = value.to_s.b unless s.valid_encoding?
+        s = value.to_s.dup.force_encoding(Encoding::UTF_8).scrub
         return MASK.dup if s.length < 8
         keep = s.length >= 16 ? 4 : 2
         "#{s[0, keep]}#{MASK}#{s[-keep..]}"
@@ -68,7 +74,9 @@ module Lyn
 
       def get(key, default = nil)
         val = ENV[key.to_s]
-        val.nil? || val.empty? ? default : val
+        return default if val.nil? || val.empty?
+        # (Ruby gives bytes where no locale is set, and they couldn't be put into a page)
+        val.encoding == Encoding::BINARY && !val.ascii_only? ? val.dup.force_encoding(Encoding::UTF_8) : val
       end
 
       def int(key, default = 0)
@@ -86,6 +94,23 @@ module Lyn
         val = get(key)
         raise KeyError, "Required environment variable #{key} is missing" if val.nil?
         val
+      end
+
+      private
+
+      # The file's text in UTF-8. Windows editors put a byte order mark before the first name, or save UTF-16. A line in
+      # another encoding is read as Latin-1, whole: it must not keep the app from starting, nor lose a letter of a password
+      def text(path)
+        bytes = File.binread(path)
+        @unreadable = nil if @unreadable == path
+        wide = { "\xFF\xFE".b => Encoding::UTF_16LE, "\xFE\xFF".b => Encoding::UTF_16BE }[bytes.byteslice(0, 2)]
+        return bytes.byteslice(2..).force_encoding(wide).encode(Encoding::UTF_8, invalid: :replace, undef: :replace) if wide
+        bytes.delete_prefix("\xEF\xBB\xBF".b).each_line.map do |line|
+          line.force_encoding(Encoding::UTF_8).valid_encoding? ? line : line.force_encoding(Encoding::ISO_8859_1).encode(Encoding::UTF_8)
+        end.join
+      rescue SystemCallError
+        @unreadable = path
+        raise
       end
     end
   end

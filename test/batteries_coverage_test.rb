@@ -151,7 +151,7 @@ class BatteriesCoverageTest < Minitest::Test
       assert_nil rs.command("NULLARR")
       assert_raises(RuntimeError) { rs.command("FAIL") }
       assert_equal "mystery", rs.command("WEIRD")
-      assert_nil rs.command("DROP")
+      assert_match(/closed before the answer/, assert_raises(RuntimeError) { rs.command("DROP") }.message)
     end
   end
 

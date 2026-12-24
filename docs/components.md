@@ -40,7 +40,7 @@ example `# ui/pages/todos.lynr`. Put the file there, run `lynr serve`, and open 
   - Called inside an event handler (`onClick={-> { save_note(text) }}`) → registered as a CSRF-protected server RPC
     (`POST /_lyn/rpc`) and awaited automatically — **no `async` or `await`**.
   - Helpers are private to their file: a component in another `.lynr` file cannot call them (share Ruby code through
-    `bootstrap.rb`, see [Pages & Routing](pages.md#sharing-ruby-code-between-pages)).
+    `app/boot.rb`, see [Pages & Routing](pages.md#sharing-ruby-code-between-pages)).
 - **Only props the browser reads are shipped.** An interactive component's props go into the page only when its
   browser code (event handlers, reactive text, attributes or blocks) reads them. A prop used only while rendering
   on the server — say a user record with a password hash — never leaves the server. When browser code does read a
@@ -101,6 +101,8 @@ The markup inside `return ( ... )` is **JSX**: HTML with Ruby expressions in cur
 - Tags with no content must close themselves: `<br />`, `<input />`, `<Badge label="x" />`.
 - Wrap multi-line markup in parentheses: `return ( ... )`. One-line markup can skip them: `return <p>Hi</p>`.
 - To return several elements without a wrapper, use a fragment: `<>...</>`.
+- A comment is `{/* … */}`, or braces with nothing but Ruby comments (`# …`, the `}` on the next line). Nothing of it
+  reaches the page.
 - Line breaks and indentation between tags are dropped, as in other JSX templates. Put text that must stay together
   on one line, or inside its own element.
 
@@ -1546,7 +1548,8 @@ becomes a server function, and then it cannot run in the browser for markup: tha
 helpers, one for each use.
 
 **13. Putting reactive text inside `<textarea>`.** Use the `value` attribute instead:
-`<textarea value={body} onInput={->(e) { body = e.target.value }}></textarea>`.
+`<textarea value={body} onInput={->(e) { body = e.target.value }}></textarea>`. The server writes the value as the field's
+text, and what a visitor types before the page's JavaScript has started stays.
 
 **14. Expecting state to survive a page change.** State lives in the open page. Following a link loads the next page
 fresh, so save anything important with a server function.

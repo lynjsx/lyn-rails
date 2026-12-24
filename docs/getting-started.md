@@ -30,12 +30,12 @@ You do not need Node.js, npm, a JavaScript bundler or a database to follow this 
 The gem is released on GitHub, not on RubyGems. Add it to your `Gemfile` and run `bundle install`:
 
 ```ruby
-gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.11.2"
+gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.12.0"
 ```
 
 ```bash
 bundle exec lynr version
-# lyn-ruby 0.11.2 (Ruby 3.4.3)
+# lyn-ruby 0.12.0 (Ruby 3.4.3)
 ```
 
 To update, change `tag:` to the [latest release](https://github.com/lynjsx/lyn-ruby/releases), run `bundle install`
@@ -44,8 +44,8 @@ again, and restart your servers.
 Or install it for the whole machine, without Bundler:
 
 ```bash
-git clone --branch v0.11.2 https://github.com/lynjsx/lyn-ruby.git
-cd lyn-ruby && gem build && gem install ./lyn-ruby-0.11.2.gem
+git clone --branch v0.12.0 https://github.com/lynjsx/lyn-ruby.git
+cd lyn-ruby && gem build && gem install ./lyn-ruby-0.12.0.gem
 ```
 
 > **Coming from `lyn-rails`?** That was this gem's name up to 0.8. Change it to `lyn-ruby` in your `Gemfile`.
@@ -65,23 +65,34 @@ lynr new my_app
 ```
 
 ```text
-Created lyn-ruby app in /home/you/my_app
+Created lyn-ruby app in /home/you/my_app (preset: minimal)
 Run: lynr serve my_app
 ```
 
-`lynr new` creates these files:
+`lynr new` creates the standard layout every Lyn port uses (see [Project structure](project-structure.md)):
 
 ```text
 my_app/
-├── lyn.json              # App settings (where your files are, navigation mode)
+├── lyn.json              # App settings: name, folders, bootstrap, database, port
+├── .env                  # APP_ENV, APP_NAME, a random APP_KEY (never commit it)
+├── .gitignore            # .env, .lyn-cache/, database/*.sqlite
+├── app/
+│   └── boot.rb           # Runs first: loads .env; connect a database, queue jobs, live channels here
+├── database/
+│   └── migrations/       # lynr make:migration writes here; app.sqlite is created on first use
 ├── public/
 │   └── style.css         # Static files, served as-is at /style.css
 └── ui/
+    ├── components/
+    │   └── counter.lynr  # A component the home page uses
     └── pages/
         ├── layout.lynr   # Wraps every page: header with Home and About links
         ├── index.lynr    # The home page, GET /
         └── about.lynr    # GET /about
 ```
+
+`--preset=api` adds a JSON endpoint in `ui/api/`; `--preset=saas` adds sign-in pages, a users migration and a
+dashboard.
 
 Start the development server:
 
@@ -106,6 +117,9 @@ The **About** page is fully static: its component sends no JavaScript.
 **Lyn Studio** is a dashboard for developers. It lists your routes and server functions, recent requests,
 background jobs, live channels, and your environment variables with secrets hidden. It is only available while
 hot reload is on, and only from `localhost`/`127.0.0.1`.
+
+(Pages are `.lynr` files. `.lrb` means the same, for whoever likes it better:
+[file extensions](project-structure.md#file-extensions).)
 
 **Hot reload** is on by default with `lynr serve`: when you save a `.lynr` file, the server recompiles it and the
 open page updates by itself, keeping what you typed and the islands' state (see
@@ -317,15 +331,20 @@ If a page you created is missing from this list, its component name probably doe
 
 ## Project Structure
 
-As an app grows, this layout works well. Only `lyn.json` and `ui/pages/` are required. `lynr new` does not create
-`.env`, `.gitignore`, `bootstrap.rb` or the other folders: add them when you need them.
+As an app grows, this layout works well. Only `lyn.json` and `ui/pages/` are required. Older apps keep
+`bootstrap.rb` next to `lyn.json` and `db/migrations`; that still works (see
+[Project structure](project-structure.md#compatibility)).
 
 ```text
 my_app/
 ├── .env                  # Local environment variables (keep it out of Git)
 ├── .gitignore            # List .env and .lyn-cache/ here
-├── lyn.json              # App config (sources, pages, navigation, public, bootstrap)
-├── bootstrap.rb          # Startup hook (Env, Db, Cache, Queue jobs, Schedule, live channels)
+├── lyn.json              # App config (name, pages, components, bootstrap, database, port)
+├── app/
+│   └── boot.rb           # Startup hook (Env, Db, Cache, Queue jobs, Schedule, live channels)
+├── database/
+│   ├── app.sqlite        # The default SQLite database (lyn.json "database")
+│   └── migrations/       # Migrations, run in file-name order
 ├── public/
 │   └── style.css         # Static assets served directly
 └── ui/
@@ -346,22 +365,27 @@ my_app/
   file, so component names must be unique across the whole app.
 - Only files under `"pages"` become URLs (plus any component with a `route` line).
 - Lowercase methods can only be called from the same file. Shared Ruby code (a store, an API client) belongs in a
-  plain Ruby file loaded from `bootstrap.rb`.
+  plain Ruby file loaded from `app/boot.rb`.
 - Files in `public/` are served as they are, at the same path: `public/style.css` is `/style.css`. Files and
   folders whose name starts with a dot (such as `.env`) are never served.
 
 ## `lyn.json` Reference
 
-This is the file `lynr new` writes, plus the optional `bootstrap` key:
+This is the file `lynr new` writes (the same keys in every Lyn port):
 
 ```json
 {
+  "name": "My App",
   "sources": ["ui"],
   "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "public": "public",
-  "bootstrap": "bootstrap.rb"
+  "bootstrap": "app/boot.rb",
+  "database": "database/app.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }
 ```
 
@@ -373,6 +397,11 @@ This is the file `lynr new` writes, plus the optional `bootstrap` key:
 | `public` | `"public"` | Folder of static files served as they are. |
 | `bootstrap` | none | Ruby file loaded once when the app starts. Without this key, no bootstrap file is loaded. |
 | `cache` | `".lyn-cache"` | Folder that `lynr build` and `lynr cache` write compiled output to and `lynr clear` deletes. |
+| `name` | none | The app's name: the Admin Console's title (`<name> Admin`). |
+| `components` | `"ui/components"` | Where `lynr ui:add`, `lynr make:component` and Studio's UI kit put components. |
+| `database` | none | The default SQLite database, used when the bootstrap connects none. Opened on the first query. |
+| `migrations` | `"database/migrations"` | The migrations folder (`db/migrations` is still read when only that one exists). |
+| `port` | `8080` | The port `lynr serve` listens on unless `--port` is given. |
 
 All paths are relative to the folder that holds `lyn.json`. Other keys are ignored. In particular, there is no
 `lyn.json` switch for Lyn Studio: it is on whenever hot reload is on (`lynr serve` without `--no-hot`).
@@ -383,17 +412,17 @@ Settings that change between your laptop and production (ports, passwords, API k
 variables, not in code. Lyn includes `Lyn::Env` to read them and to load a `.env` file, with no `dotenv` gem
 required.
 
-First, make sure Lyn runs your startup file: add `"bootstrap": "bootstrap.rb"` to `lyn.json` (see above). Then
-load `.env` in `bootstrap.rb` (or in `config/initializers/lyn.rb` in a Rails app):
+`lynr new` already loads `.env` in `app/boot.rb`, the startup file lyn.json names in `"bootstrap"` (in a Rails
+app, use `config/initializers/lyn.rb`):
 
 ```ruby
-# bootstrap.rb
-Lyn::Env.load(File.expand_path(".env", __dir__))
+# app/boot.rb
+Lyn::Env.load(File.expand_path("../.env", __dir__))
 
 PORT      = Lyn::Env.int("PORT", 8080)
 DEBUG     = Lyn::Env.bool("LYN_DEBUG", false)
 SECRET    = Lyn::Env.require!("LYN_APP_SECRET")
-DB_PATH   = Lyn::Env.get("DB_PATH", "storage/app.sqlite3")
+DB_PATH   = Lyn::Env.get("DB_PATH", "database/app.sqlite")
 ```
 
 | Method | Returns |
@@ -412,7 +441,7 @@ Example `.env`:
 APP_ENV=development
 PORT=8080
 LYN_APP_SECRET=replace-with-64-char-random-hex
-DB_PATH=storage/app.sqlite3
+DB_PATH=database/app.sqlite
 REDIS_HOST=127.0.0.1
 REDIS_PORT=6379
 S3_BUCKET=my-assets
@@ -422,7 +451,7 @@ S3_ACCESS_KEY=your-access-key
 S3_SECRET_KEY=your-secret-key
 ```
 
-Lyn does not read these `S3_*` names by itself: your `bootstrap.rb` passes them to `Lyn::Storage::S3Disk.new(...)`.
+Lyn does not read these `S3_*` names by itself: your `app/boot.rb` passes them to `Lyn::Storage::S3Disk.new(...)`.
 The example is for Cloudflare R2, where the endpoint must **end with the bucket name**. For Amazon S3, leave
 `S3_ENDPOINT` out and set a real region such as `S3_REGION=eu-west-1` (the default `auto` only works for R2). See
 [Uploads & Storage](uploads-and-storage.md) for the full setup.
@@ -466,17 +495,17 @@ server instead of shipping a `.env` file.
 
 **`undefined method` for a method defined in another file**
 : Lowercase methods are private to their `.lynr` file. Move the method into the file that calls it, or into a
-  plain Ruby module loaded from `bootstrap.rb`.
+  plain Ruby module loaded from `app/boot.rb`.
 
-**`bootstrap.rb` never runs, or `.env` values are missing**
-: Add `"bootstrap": "bootstrap.rb"` to `lyn.json`. Remember that `Lyn::Env.load` does not overwrite variables
+**`app/boot.rb` never runs, or `.env` values are missing**
+: `lyn.json` must name it: `"bootstrap": "app/boot.rb"`. Remember that `Lyn::Env.load` does not overwrite variables
   that are already set in your shell.
 
 **`lynr check` crashes in CI with `KeyError`**
-: `lynr check`, `lynr list` and the other commands load `bootstrap.rb` too. If it calls `Lyn::Env.require!`, set
+: `lynr check`, `lynr list` and the other commands load `app/boot.rb` too. If it calls `Lyn::Env.require!`, set
   that variable in CI as well.
 
-**`Address already in use - bind(2)`**
+**`Port 8080 on 127.0.0.1 is in use by another program`**
 : Another program (maybe another `lynr serve`) uses that port. Stop it, or pick another port:
   `lynr serve --port 3001`.
 
@@ -484,7 +513,7 @@ server instead of shipping a `.env` file.
 : The page updates by itself within a second of saving. If it doesn't, check that the server was started without
   `--no-hot`, and look for a compile error (a red box on the page, or in the terminal); refreshing the browser does
   no harm.
-  `bootstrap.rb` and other plain Ruby files are only read at startup, so restart the server after changing them.
+  `app/boot.rb` and other plain Ruby files are only read at startup, so restart the server after changing them.
 
 ## Next steps
 

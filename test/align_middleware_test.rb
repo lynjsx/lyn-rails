@@ -28,6 +28,22 @@ class AlignMiddlewareTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
+  class NotCallable; end
+
+  def test_a_class_that_is_no_middleware
+    e = assert_raises(Lyn::Error) { Lyn::Middleware.run([NotCallable.name], Lyn::Http::Request.build(path: "/")) { flunk } }
+    assert_match(/NotCallable has no call\(req, next_fn\)/, e.message)
+  end
+
+  # A server function's caller gets the text of a refusal, but not a whole error page
+  def test_what_a_refused_call_says
+    registry = Lyn::Runtime::ServerRegistry.allocate
+    { Res.text("Members only", status: 402) => "Members only", Res.html("<h1>No</h1>", status: 403) => "", Res.text("x" * 500, status: 403) => "x" * 200,
+      Res.json({ "error" => "Later" }, status: 429) => "Later", Res.json([1], status: 400) => "[1]" }.each do |response, text|
+      assert_equal text, registry.send(:refusal_text, response)
+    end
+  end
+
   def project(files, config = {})
     files.each do |rel, code|
       path = File.join(@dir, rel)

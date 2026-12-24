@@ -49,13 +49,17 @@ jobs:
         run: |
           ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
           ruby -rprism -rrake -rminitest -e 'puts "Ruby #{RUBY_VERSION}, Prism #{Prism::VERSION}, rake #{Rake::VERSION}, minitest #{Minitest::VERSION}"'
+      # (its own scripts aren't run: nothing here needs them)
+      - name: jsdom, for the tests of Studio's page
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: live() in several tabs
         run: node test/live_tabs.mjs
       - name: Tests
         run: rake test
 
   # How much of lib/ the tests run, with Ruby's own Coverage. Fails when it is under the minimums of
-  # test/coverage/report.rb: for the whole library, and for each file listed there
+  # test/coverage/report.rb: for the whole library, and for each file of the Studio, the Admin Console, the project's
+  # configuration and what they run on
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
@@ -75,5 +79,57 @@ jobs:
       - name: rake and minitest
         run: |
           ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
+      - name: jsdom, for the tests of Studio's page
+        run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Tests, with their coverage
         run: rake coverage
+
+  # What SQLite can't show: ids given before the COMMIT, locks, a user without the right to create tables
+  postgres:
+    name: PostgreSQL
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: lyn
+          POSTGRES_PASSWORD: lyn
+          POSTGRES_DB: lyn_test
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U lyn" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '4.0'
+      - name: ActiveRecord and the PostgreSQL driver
+        run: |
+          command -v pg_config || { sudo apt-get update && sudo apt-get install -y libpq-dev; }
+          gem install --no-document activerecord:8.1.4.1 pg:1.7.1
+      - name: Tests against PostgreSQL
+        env:
+          TEST_POSTGRES_URL: postgresql://lyn:lyn@127.0.0.1:5432/lyn_test
+        run: ruby test/postgres_test.rb
+
+  # What keeps a component demo in is each system's own: Linux's in the jobs above, macOS's sandbox here. And Run now,
+  # mail and last runs, whose locks and process ends are the system's too
+  macos:
+    name: macOS, Ruby 4.0
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '4.0'
+      - name: rake and minitest
+        run: |
+          ruby -e 'require "rake"; require "minitest"' 2>/dev/null || gem install rake 'minitest:~> 5.25'
+      - name: Demos, Activity and connections
+        run: |
+          ruby test/remote_demo_test.rb
+          ruby test/studio_activity_test.rb
+          ruby test/studio_connections_test.rb

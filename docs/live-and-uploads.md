@@ -31,7 +31,7 @@ end
 ```
 
 ```ruby
-# bootstrap.rb (listed in lyn.json as "bootstrap": "bootstrap.rb")
+# app/boot.rb (listed in lyn.json as "bootstrap": "app/boot.rb")
 module TaskBoardStore
   @tasks = [{ "id" => 1, "title" => "Write docs" }]
   def self.all = @tasks.map(&:dup)
@@ -51,7 +51,7 @@ how to debug with `curl`.
 Every channel is denied by default until explicitly authorized via `Lyn::Live.channel`:
 
 ```ruby
-# bootstrap.rb or config/initializers/lyn.rb
+# app/boot.rb or config/initializers/lyn.rb
 Lyn::Live.channel("tasks") { |user| !user.nil? }
 Lyn::Live.channel("projects:*") { |user, ch| user && user["role"] == "admin" }
 ```
@@ -64,7 +64,7 @@ A browser that polls a channel nobody opened gets `"events":[]`. `*` matches one
 Notify subscribers from any server function, background job, or ActiveRecord `LiveModel`:
 
 ```ruby
-# in bootstrap.rb, a job, a model or a console
+# in app/boot.rb, a job, a model or a console
 Lyn::Live.notify("tasks", { "action" => "create", "id" => task_id })
 
 # inside a .lynr file, the short helper does the same

@@ -1,0 +1,11 @@
+def Signup
+  Page.title("Create an account")
+  return (
+    <form method="post" action="/signup" class="card">
+      <h1>Create an account</h1>
+      <input name="email" type="email" placeholder="Email" />
+      <input name="password" type="password" placeholder="Password (8+ characters)" />
+      <button type="submit">Sign up</button>
+    </form>
+  )
+end

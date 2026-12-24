@@ -3,8 +3,8 @@
 require "json"
 require "uri"
 require "ipaddr"
-require_relative "uploaded_file"
 require_relative "local_visitor"
+require_relative "uploaded_file"
 require_relative "../config"
 require_relative "../errors"
 
@@ -79,6 +79,13 @@ module Lyn
         header("content-type").to_s
       end
 
+      # Whether a header holds what no browser sends: bytes that aren't UTF-8, or a NUL. Code that reads the name of a
+      # host or site in it could see another one than the next program does.
+      def unreadable_header?(name)
+        value = @env["HTTP_#{name.upcase.tr('-', '_')}"].to_s.dup.force_encoding(Encoding::UTF_8) # (header() has it repaired)
+        !value.valid_encoding? || value.include?("\0")
+      end
+
       # The client's IP. X-Forwarded-For is anyone's to write, so it is believed only when the peer is a trusted
       # proxy, and then the right-most hop that isn't one is the client (earlier entries came from the client too).
       # Inside Rails, ActionDispatch::RemoteIp has already done this with the app's own proxy settings.
@@ -94,8 +101,9 @@ module Lyn
             ip = peer
             if trusted_proxy?(peer)
               hops.reverse_each do |hop|
-                ip = hop
-                break unless trusted_proxy?(hop)
+                # (some proxies write the port too: with it, each connection would be another client)
+                ip = LocalVisitor.hop_address(hop) || hop
+                break unless trusted_proxy?(ip)
               end
             end
             ip
@@ -145,12 +153,9 @@ module Lyn
         local_visitor? && (header("host").nil? || LocalVisitor.local_host?(header("host")))
       end
 
-      # Host header without the port ("localhost", "127.0.0.1", "::1"), lowercased.
+      # Host header without the port ("localhost", "127.0.0.1", "::1"), lowercased; "" when it names none
       def host_name
-        h = header("host").to_s.strip.downcase
-        return "" if h.empty?
-        return h[1...h.index("]")] if h.start_with?("[") && h.include?("]")
-        h.split(":", 2).first.to_s
+        LocalVisitor.host_name(header("host"))
       end
 
       # Whether a browser says this request comes from another site: Sec-Fetch-Site, else an Origin whose
@@ -211,6 +216,15 @@ module Lyn
       # JSON nested deeper than this is refused (a 400): deep nesting costs stack and time, and no form or RPC call
       # needs it
       MAX_JSON_DEPTH = 64
+      # A form with more fields than this is refused (413): ten million of them, in the 10 MB a request may have, took six
+      # seconds in which nobody else was answered
+      MAX_FORM_FIELDS = 20_000
+
+      # Whether a body in the form a=1&b=2 has more fields than anybody sends
+      def too_many_fields?
+        @raw_body.b.count("&") >= MAX_FORM_FIELDS
+      end
+
       # A multipart body with more parts than this is refused (413): each part costs a hash entry and a string
       MAX_MULTIPART_PARTS = 256
 
@@ -242,6 +256,7 @@ module Lyn
             parse_multipart!
             base.merge!(@multipart_fields)
           elsif content_type.downcase.include?("application/x-www-form-urlencoded")
+            raise Lyn::RpcError.new("Too many form fields (max #{MAX_FORM_FIELDS})", 413) if too_many_fields?
             begin
               URI.decode_www_form(@raw_body).each { |k, v| base[k] = v } unless @raw_body.empty?
             rescue ArgumentError
@@ -289,7 +304,7 @@ module Lyn
 
       def parse_json_body
         @json_error = nil
-        return nil if @raw_body.strip.empty?
+        return nil if @raw_body.b.strip.empty?
         text = @raw_body.dup.force_encoding(Encoding::UTF_8)
         return json_error("the body isn't UTF-8") unless text.valid_encoding?
         if text.match?(LONG_NUMBER)
@@ -310,7 +325,8 @@ module Lyn
       rescue JSON::NestingError
         json_error("nested deeper than #{MAX_JSON_DEPTH} levels")
       rescue JSON::ParserError, EncodingError => e
-        json_error(e.message.to_s.split(" at line").first.to_s[0, 80])
+        # (what JSON quotes from the body stays out of the answer and the logs: older versions quote all of it)
+        json_error(e.message.to_s.split(" at line").first.to_s.sub(/:?(?: at)? ['"].*/m, "")[0, 80])
       end
 
       def json_error(why)
@@ -396,10 +412,11 @@ module Lyn
           next unless head && data
           data = data.sub(/\r?\n\z/, "")
 
-          disp = head[/Content-Disposition:\s*([^\r\n]+)/i, 1].to_s
-          name = disp[/name="([^"]+)"/i, 1]
+          # (names are UTF-8, as browsers send them)
+          disp = head[/Content-Disposition:\s*([^\r\n]+)/i, 1].to_s.dup.force_encoding(Encoding::UTF_8).scrub
+          name = disp[/(?:\A|[;\s])name="([^"]+)"/i, 1] # (filename="..." may come first)
           next unless name
-          filename = disp[/filename="([^"]*)"/i, 1]
+          filename = disp[/(?:\A|[;\s])filename="([^"]*)"/i, 1]
           ctype = head[/Content-Type:\s*([^\r\n]+)/i, 1]&.strip
 
           if filename && !filename.empty?
@@ -410,7 +427,7 @@ module Lyn
               bytes: data
             )
           else
-            @multipart_fields[name] = data.force_encoding("UTF-8")
+            @multipart_fields[name] = data.force_encoding(Encoding::UTF_8).scrub
           end
         end
       end

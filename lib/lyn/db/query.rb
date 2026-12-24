@@ -252,13 +252,25 @@ module Lyn
       def update(attrs)
         only_wheres!("update")
         return true if attrs.empty?
-        sets = attrs.keys.map { |k| "#{@conn.quote_ident(k)} = ?" }.join(", ")
-        @conn.execute("UPDATE #{@conn.quote_ident(@table)} SET #{sets}#{where_sql}", attrs.values + @params)
+        @conn.execute(*update_sql(attrs))
       end
 
       def delete
         only_wheres!("delete")
-        @conn.execute("DELETE FROM #{@conn.quote_ident(@table)}#{where_sql}", @params)
+        @conn.execute(*delete_sql)
+      end
+
+      # update and delete that return how many rows they changed (0 also when a trigger left the row out), or nil when the
+      # connection can't say
+      def update_count(attrs)
+        only_wheres!("update_count")
+        return nil if attrs.empty?
+        @conn.change(*update_sql(attrs))
+      end
+
+      def delete_count
+        only_wheres!("delete_count")
+        @conn.change(*delete_sql)
       end
 
       # [sql, params] of the SELECT, to look at
@@ -269,6 +281,15 @@ module Lyn
       protected
 
       attr_reader :params
+
+      def update_sql(attrs)
+        sets = attrs.keys.map { |k| "#{@conn.quote_ident(k)} = ?" }.join(", ")
+        ["UPDATE #{@conn.quote_ident(@table)} SET #{sets}#{where_sql}", attrs.values + @params]
+      end
+
+      def delete_sql
+        ["DELETE FROM #{@conn.quote_ident(@table)}#{where_sql}", @params]
+      end
 
       # The conditions without WHERE (nil when there are none), without the soft-delete scope
       def conditions
@@ -392,7 +413,7 @@ module Lyn
 
       # A join, group, limit or offset would be left out of an UPDATE or DELETE, which then changes too many rows
       def only_wheres!(what)
-        extra = { "join" => @joins, "group_by" => @groups, "limit" => [@limit_val].compact, "offset" => [@offset_val].compact }
+        extra = { "join" => @joins, "group_by" => @groups, "having" => @havings, "limit" => [@limit_val].compact, "offset" => [@offset_val].compact }
         name, = extra.find { |_, v| !v.empty? }
         raise Error, "#{what} can't follow #{name}: pick the rows with where (for example by id)" if name
       end

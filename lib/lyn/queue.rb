@@ -29,29 +29,44 @@ module Lyn
         @payload = record["payload"]
         @attempts = record["attempts"]
         @owner = record["owner"]
+        @run = record["run"]
       end
 
       # Reports progress (0-100) to the page following the job, and renews the job's lease. Returns the job's
-      # progress (what job_progress(id) answers), so a job that ends with it still has a plain result.
+      # progress (what job_progress(id) answers), so a job that ends with it still has a plain result. A report that
+      # can't be stored doesn't stop the job halfway: it goes to the log, and nil is returned.
       def progress(percent, message = nil, extra = nil)
         pct = [[percent.to_i, 0].max, 100].min
-        @queue.update_progress(@id, percent: pct, message: message, status: pct >= 100 ? "completed" : "running", extra: extra)
-        @queue.progress(@id)
+        begin
+          @queue.update_progress(@id, percent: pct, message: message, status: pct >= 100 ? "completed" : "running", extra: extra, run: @run)
+          @queue.progress(@id)
+        rescue StandardError => e
+          warn "[Lyn::Queue] The progress of #{@name} (#{@id}) wasn't stored: #{e.message.lines.first.to_s.strip}"
+          nil
+        end
       end
 
       # A job that runs longer than its lease without reporting progress calls this, or another worker takes it
       def extend_lease
-        @queue.extend_lease(@id)
+        @queue.extend_lease(@id, run: @run)
       end
     end
 
     # What every store shares: handlers, running a job, retries, progress and owners. A store implements
-    # save(rec), load(id), records, claim_next(now) and find_unique(name, key).
+    # save(rec), load(id), records, claim_next(now) { |rec| ... } and find_unique(name, key).
+    #
+    # A record's "run" is a random text that each taking of the job writes anew: whoever ran the job writes its end only
+    # while that text is still there. So a worker whose lease ran out changes nothing of the run that came after it.
     class BaseManager
       def initialize
         @handlers = {}
         @mutex = Monitor.new
+        @unsaved = {} # job id => the end of a run here that couldn't be stored yet
       end
+
+      # For Lyn Studio: memory and a folder are always there
+      def connected? = true
+      def initialized? = true
 
       # lease_seconds: how long a worker holds a job before another may take it (a worker that died). Progress
       # reports and JobContext#extend_lease renew it.
@@ -85,7 +100,7 @@ module Lyn
         }
         existing = nil
         @mutex.synchronize do
-          with_store_lock do
+          with_store_lock(rec["unique_key"]) do
             existing = rec["unique_key"] && find_unique(rec["name"], rec["unique_key"])
             save(rec, new: true) unless existing
           end
@@ -95,31 +110,29 @@ module Lyn
         rec["id"]
       end
 
-      def update_progress(id, percent:, message: nil, status: nil, extra: nil)
-        rec = nil
-        @mutex.synchronize do
-          rec = load(id.to_s)
-          return nil unless rec
-          rec["percent"] = percent
-          rec["message"] = message if message
-          rec["status"] = status if status
-          rec["extra"] = extra if extra
-          rec["lease_until"] = Time.now.to_f + lease_for(rec) if rec["status"] == "running"
-          save(rec)
+      # run: only while the job is still in that run (a worker's own report)
+      def update_progress(id, percent:, message: nil, status: nil, extra: nil, run: nil)
+        rec = change(id, run) do |job|
+          job["percent"] = percent
+          job["message"] = message if message
+          job["status"] = status if status
+          job["extra"] = extra if extra
+          job["lease_until"] = Time.now.to_f + lease_for(job) if job["status"] == "running"
+          true
         end
-        publish_progress(rec)
+        publish_progress(rec) if rec
         rec
       end
 
-      def extend_lease(id)
-        @mutex.synchronize do
-          rec = load(id.to_s)
-          return false unless rec && rec["status"] == "running"
-          rec["lease_until"] = Time.now.to_f + lease_for(rec)
-          save(rec)
-          true
+      def extend_lease(id, run: nil)
+        !!change(id, run) do |job|
+          job["lease_until"] = Time.now.to_f + lease_for(job) if job["status"] == "running"
         end
       end
+
+      # What pages can read of a job that failed, in development too: what went wrong (paths, host names, SQL) is in Lyn
+      # Studio, failed_jobs and the worker's log. An error that is meant for visitors (Lyn::RpcError) is told.
+      FAILED = "The job failed"
 
       # The job's progress as the store has it now: also what a worker in another process wrote
       def progress(id)
@@ -130,9 +143,9 @@ module Lyn
           "name" => rec["name"],
           "status" => rec["status"],
           "percent" => rec["percent"],
-          "message" => rec["message"],
+          "message" => rec["error"] && !rec["told"] ? FAILED : rec["message"], # (a job of an earlier version)
           "attempts" => rec["attempts"],
-          "error" => rec["error"] && (Lyn::Config.production? ? "Job failed" : rec["error"]),
+          "error" => rec["error"] && (rec["told"] || FAILED),
           "result" => rec["result"]
         }
       end
@@ -165,49 +178,67 @@ module Lyn
         end
       end
 
+      # Takes the next job and runs it: its record afterwards, or nil when there is none. A claim that can't be stored is
+      # an error, and the job isn't run.
       def work_next(now: Time.now.to_f)
+        store_unsaved
         rec = nil
-        expired = nil
+        lost = false
         @mutex.synchronize do
           with_store_lock do
-            rec = claim_next(now)
-            return nil unless rec
-            if rec["status"] == "running" && rec["attempts"] >= rec["max_attempts"]
+            rec = claim_next(now) do |job|
               # Its worker died (the lease ran out) on the last attempt
-              expired = rec
-            else
-              rec["status"] = "running"
-              rec["attempts"] += 1
-              rec["lease_until"] = now + lease_for(rec)
-              save(rec)
+              lost = job["status"] == "running" && job["attempts"].to_i >= job["max_attempts"].to_i
+              job["run"] = SecureRandom.hex(8)
+              job["lease_until"] = now + lease_for(job)
+              next if lost || @unsaved.key?(job["id"])
+              job["status"] = "running"
+              job["reserved_at"] = now
+              job["worker"] = "process #{Process.pid}"
+              job["attempts"] = job["attempts"].to_i + 1
             end
           end
         end
-        return fail_job(expired, "The worker running the job stopped before it finished (lease expired)") if expired
+        return nil unless rec
+        if (ended = @mutex.synchronize { @unsaved[rec["id"]] })
+          # It has run, here: only its end was missing
+          ended[:run] = rec["run"]
+          store_unsaved
+          return @mutex.synchronize { load(rec["id"]) } || rec
+        end
+        return fail_job(rec, "The worker running the job stopped before it finished (lease expired)") if lost
 
         publish_progress(rec)
         spec = @handlers[rec["name"]] || Queue.builtins[rec["name"]]
         return fail_job(rec, "No job handler defined for '#{rec['name']}'") unless spec
+        return fail_job(rec, UNREADABLE) unless rec.key?("payload")
 
         begin
-          ctx = JobContext.new(self, rec)
-          res = json_safe(spec[:handler].call(rec["payload"], ctx))
-          @mutex.synchronize do
-            # Progress reports went through the store: start from what it has now
-            rec = load(rec["id"]) || rec
-            rec["status"] = "completed"
-            rec["percent"] = 100
-            rec["message"] = "Completed" if [nil, "Queued"].include?(rec["message"])
-            rec["result"] = res
-            rec["error"] = nil
-            rec["lease_until"] = nil
-            save(rec)
-          end
-          publish_progress(rec)
-          rec
-        rescue StandardError => e
-          fail_job(rec, e.message)
+          res = json_safe(spec[:handler].call(rec["payload"], JobContext.new(self, rec)))
+        rescue StandardError, ScriptError, SystemStackError, NoMemoryError => e # (one bad job doesn't end the worker)
+          return fail_job(rec, e.message.to_s.empty? ? e.class.name : e.message, e.class.name, told: e.is_a?(RpcError) ? e.message : nil)
         end
+        complete_job(rec, res)
+      end
+
+      # The worker: runs jobs as they come, until stopped (`lynr queue:work`). It goes on when the store can't be asked or
+      # written (the database is away for a while, the disk is full), and says so once.
+      def work(stop: -> { false }, pause: 0.5)
+        down = nil
+        until stop.call
+          begin
+            job = work_next
+            warn "[Lyn::Queue] Jobs can be taken again" if down
+            down = nil
+            sleep(job ? pause / 10.0 : pause)
+          rescue StandardError => e
+            warn "[Lyn::Queue] No job can be taken: #{e.message.lines.first.to_s.strip}" unless down == e.class
+            down = e.class
+            sleep(pause * 2)
+          end
+        end
+      ensure
+        store_unsaved(last: true)
       end
 
       def work_all(now: Time.now.to_f)
@@ -235,19 +266,54 @@ module Lyn
 
       # Puts a failed job back in the queue with fresh attempts. Returns its id, or nil when it isn't a failed job.
       def retry(id)
-        rec = nil
-        @mutex.synchronize do
-          rec = load(id.to_s)
-          return nil unless rec && rec["status"] == "failed"
-          rec.merge!("status" => "queued", "attempts" => 0, "available_at" => Time.now.to_f, "message" => "Queued",
+        rec = change(id) do |job|
+          next unless job["status"] == "failed"
+          job.merge!("status" => "queued", "attempts" => 0, "available_at" => Time.now.to_f, "message" => "Queued",
                      "error" => nil, "lease_until" => nil)
-          save(rec)
         end
+        return nil unless rec
         publish_progress(rec)
         rec["id"]
       end
 
+      # Puts every failed job back in the queue; returns how many
+      def retry_all
+        each_failed("put back") { |id| self.retry(id) }
+      end
+
+      # Removes a failed job for good. true when there was one
+      def forget(id)
+        @mutex.synchronize do
+          rec = load(id.to_s)
+          return false unless rec && rec["status"] == "failed"
+          with_store_lock { delete(rec["id"]) }
+          true
+        end
+      end
+
+      # Removes every failed job; returns how many
+      def flush_failed
+        each_failed("removed") { |id| forget(id) }
+      end
+
+      # Every job, oldest first (completed ones too)
+      def all_jobs
+        @mutex.synchronize { records }
+      end
+
       private
+
+      # Stores what the block does to a job, unless it is gone, in another run than `run`, or the block says no (nil, false)
+      def change(id, run = nil)
+        @mutex.synchronize do
+          with_store_lock do
+            rec = load(id.to_s)
+            next unless rec && (run.nil? || rec["run"] == run) && yield(rec)
+            save(rec)
+            rec
+          end
+        end
+      end
 
       def lease_for(rec)
         ((@handlers[rec["name"]] || Queue.builtins[rec["name"]])&.dig(:lease_seconds) || DEFAULT_LEASE_SECONDS).to_f
@@ -261,34 +327,114 @@ module Lyn
         nil
       end
 
-      def fail_job(rec, err_msg)
-        # The message goes to browsers that follow the job (progress, live events). In production what went wrong (paths,
-        # host names, SQL) stays on the server, in failed_jobs and the job's record
-        shown = Lyn::Config.production? ? "the job raised an error" : err_msg
-        @mutex.synchronize do
-          rec = load(rec["id"]) || rec
-          rec["error"] = err_msg
-          rec["lease_until"] = nil
-          if rec["attempts"] < rec["max_attempts"]
-            rec["status"] = "queued"
-            rec["available_at"] = Time.now.to_f + (2**rec["attempts"])
-            rec["message"] = "Retry #{rec['attempts']}/#{rec['max_attempts']}: #{shown}"
-          else
-            rec["status"] = "failed"
-            rec["message"] = "Failed: #{shown}"
-          end
-          save(rec)
+      # How many of the failed jobs the block did something with. One that fails doesn't keep the others waiting; when all
+      # of them do, it is the store, and an error
+      def each_failed(what)
+        errors = []
+        done = failed_jobs.map { |j| j["id"] }.count do |id|
+          yield id
+        rescue StandardError => e
+          errors << e
+          warn "[Lyn::Queue] #{id} couldn't be #{what}: #{e.message.lines.first.to_s.strip}"
+          false
         end
-        publish_progress(rec)
+        raise errors.first if done.zero? && errors.any?
+        done
+      end
+
+      # The job has run: its end is written while it is still this run's own (another worker may have taken the job after
+      # the lease). A store that can't be written must not make it run again: after a few tries the end is kept in this
+      # process, for as long as it lives, and written before the next job is taken.
+      def complete_job(rec, result)
+        end_run(rec) do |job|
+          job["status"] = "completed"
+          job["percent"] = 100
+          job["message"] = "Completed" if [nil, "Queued"].include?(job["message"])
+          job["result"] = result
+          job["error"] = nil
+          job["lease_until"] = nil
+        end
+      end
+
+      # Seconds to wait before each further try to write an end
+      STORE_AGAIN = [0.1, 0.3, 0.6].freeze
+
+      def end_run(rec, &ending)
+        ended = { id: rec["id"], run: rec["run"], change: ending }
+        waits = STORE_AGAIN.dup
+        begin
+          stored = store_end(ended)
+        rescue StandardError => e
+          warn "[Lyn::Queue] The end of #{rec['name']} (#{rec['id']}) couldn't be stored, trying again: #{e.message.lines.first.to_s.strip}" if waits.length == STORE_AGAIN.length
+          if (wait = waits.shift)
+            sleep(wait)
+            retry
+          end
+          @mutex.synchronize { @unsaved[rec["id"]] = ended }
+          return rec.tap(&ending)
+        end
+        warn "[Lyn::Queue] #{rec['name']} (#{rec['id']}) has ended, but it was removed or taken by another worker meanwhile" unless stored
+        stored || rec.tap(&ending)
+      end
+
+      # The record with the run's end in it; nil when the job is gone, or in another run by now
+      def store_end(ended)
+        rec = change(ended[:id], ended[:run]) { |job| ended[:change].call(job) || true }
+        publish_progress(rec) if rec
         rec
       end
+
+      # The ends that are still to be written. One that can't be written stays, and its job isn't run again here
+      def store_unsaved(last: false)
+        @mutex.synchronize { @unsaved.values }.each do |ended|
+          store_end(ended)
+          @mutex.synchronize { @unsaved.delete(ended[:id]) }
+          warn "[Lyn::Queue] The end of #{ended[:id]} is stored now"
+        rescue StandardError => e
+          warn "[Lyn::Queue] The end of #{ended[:id]} was never stored (#{e.message.lines.first.to_s.strip}): the job will run again" if last
+        end
+      end
+
+      # told: what the job says to visitors itself
+      def fail_job(rec, err_msg, error_class = nil, told: nil)
+        shown = told || FAILED
+        ended = end_run(rec) do |job|
+          job["error"] = err_msg
+          job["error_class"] = error_class
+          job["told"] = shown
+          job["lease_until"] = nil
+          if job["attempts"].to_i < job["max_attempts"].to_i
+            job["status"] = "queued"
+            job["available_at"] = Time.now.to_f + (2**job["attempts"].to_i)
+            job["message"] = "Retry #{job['attempts']}/#{job['max_attempts']}: #{shown}"
+          else
+            job["status"] = "failed"
+            job["message"] = shown
+          end
+        end
+        what = [error_class, err_msg].compact.join(": ")
+        warn "[Lyn::Queue] #{rec['name']} (#{rec['id']}) failed, attempt #{rec['attempts']} of #{rec['max_attempts']}: #{Config.log_message(what)}"
+        ended
+      end
+
+      # A job whose record can't be read: it fails, and what was stored is kept with it, for Lyn Studio and for whoever
+      # repairs it
+      def unreadable(text, fields)
+        text = text.to_s.dup.force_encoding(Encoding::UTF_8).scrub
+        { "attempts" => 0, "max_attempts" => 1, "available_at" => 0, "unreadable" => text }.merge(fields)
+      end
+
+      UNREADABLE = "Its payload can't be read"
 
       def publish_progress(rec)
         Runtime::LiveHub.notify("job:#{rec['id']}", progress(rec["id"]))
         Runtime::LiveHub.notify("jobs", { id: rec["id"], name: rec["name"], status: rec["status"], percent: rec["percent"] })
+      rescue StandardError => e # (the job goes on: pages see its state at their next look)
+        warn "[Lyn::Queue] The progress of #{rec['id']} wasn't sent: #{e.message.lines.first.to_s.strip}"
       end
 
-      def with_store_lock
+      # unique_key: of the job that is put in, if it has one
+      def with_store_lock(_unique_key = nil)
         yield
       end
 
@@ -325,9 +471,15 @@ module Lyn
       private
 
       def save(rec, new: false)
+        rec["updated_at"] = Time.now.to_f
+        persist!(rec)
         @jobs[rec["id"]] = rec
         @order << rec["id"] if new
-        persist!(rec)
+      rescue StandardError
+        # What is in memory may be changed already: the next look reads the files
+        @stamps.delete(rec["id"])
+        @dir_seen = nil
+        raise
       end
 
       def load(id)
@@ -340,14 +492,23 @@ module Lyn
         @order.filter_map { |id| @jobs[id] }
       end
 
+      def delete(id)
+        @jobs.delete(id)
+        @order.delete(id)
+        @stamps.delete(id)
+        File.delete(File.join(@storage_dir, "#{id}.json")) if @storage_dir && JOB_ID.match?(id) && File.exist?(File.join(@storage_dir, "#{id}.json"))
+      end
+
       def claim_next(now)
-        rec = pick(@order.map { |id| @jobs[id] }, now)
-        rec = pick(@order.map { |id| @jobs[id] }, now) if rec.nil? && sync_from_disk!
-        return nil unless rec
-        # As its file says now: another process may have taken it since
-        read_job!(rec["id"]) if @storage_dir
-        rec = @jobs[rec["id"]]
-        claimable?(rec, now) ? rec : nil
+        while (rec = pick(@order.map { |id| @jobs[id] }, now) || (sync_from_disk! && pick(@order.map { |id| @jobs[id] }, now)))
+          # As its file says now: another process may have taken or removed it since
+          read_job!(rec["id"]) if @storage_dir
+          rec = @jobs[rec["id"]]
+          next unless claimable?(rec, now)
+          yield rec
+          save(rec)
+          return rec
+        end
       end
 
       def find_unique(name, key)
@@ -379,7 +540,7 @@ module Lyn
       end
 
       # Taking a job is one step for all processes that share the folder: only one of them gets it
-      def with_store_lock
+      def with_store_lock(_unique_key = nil)
         return yield unless @storage_dir
         File.open(File.join(@storage_dir, ".lock"), File::RDWR | File::CREAT, 0o600) do |f|
           f.flock(File::LOCK_EX)
@@ -394,7 +555,7 @@ module Lyn
         return false if changed == @dir_seen
         # A folder changed within the last second may change again within the same clock tick: look again next time
         @dir_seen = Time.now.to_r - changed > 1 ? changed : nil
-        Dir.glob(File.join(@storage_dir, "job_*.json")).sort.each { |f| read_job!(File.basename(f, ".json")) }
+        Dir.glob("job_*.json", base: @storage_dir).sort.each { |f| read_job!(File.basename(f, ".json")) }
         true
       end
 
@@ -402,13 +563,37 @@ module Lyn
         return unless JOB_ID.match?(id)
         path = File.join(@storage_dir, "#{id}.json")
         seen = stamp(path)
+        # Its file is gone: removed by another process. (A folder that is gone tells nothing about its jobs)
+        return forget_file(id) if seen.nil? && File.directory?(@storage_dir) && !File.exist?(path)
         return if seen.nil? || seen == @stamps[id]
-        rec = JSON.parse(File.read(path, encoding: "UTF-8"))
-        return unless rec.is_a?(Hash) && rec["id"] == id
+        text = File.binread(path)
+        rec = parse_job(text, id) || broken_file(text, id, path)
         @order << id unless @jobs.key?(id)
         @jobs[id] = rec
         @stamps[id] = seen
+      rescue SystemCallError
+        nil
+      end
+
+      def parse_job(text, id)
+        rec = JSON.parse(text.dup.force_encoding(Encoding::UTF_8))
+        rec if rec.is_a?(Hash) && rec["id"] == id
       rescue StandardError
+        nil
+      end
+
+      # Shown among the failed jobs. The file stays as it is
+      def broken_file(text, id, path)
+        warn "[Lyn::Queue] #{path} can't be read as a job"
+        at = File.mtime(path).to_f
+        unreadable(text, "id" => id, "name" => "", "status" => "failed", "error" => UNREADABLE, "told" => FAILED,
+                         "message" => FAILED, "attempts" => 1, "created_at" => at, "updated_at" => at)
+      end
+
+      def forget_file(id)
+        @jobs.delete(id)
+        @order.delete(id)
+        @stamps.delete(id)
         nil
       end
     end
@@ -421,7 +606,16 @@ module Lyn
       def initialize(connection: :default)
         super()
         @connection = connection
-        @ensured = false
+        @ensured = nil # the connection whose table is there
+      end
+
+      # Whether the store can be asked, and whether anything was ever put in it (reading makes no table)
+      def connected?
+        Lyn::Db.connected?(@connection)
+      end
+
+      def initialized?
+        connected? && conn.table_exists?(TABLE)
       end
 
       private
@@ -430,17 +624,45 @@ module Lyn
         Lyn::Db.connection(@connection)
       end
 
+      # (an earlier table on PostgreSQL has its times as REAL, which rounds them to two minutes)
       def ensure_table!
-        return if @ensured
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE} (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0,
-            available_at REAL NOT NULL, lease_until REAL, unique_key TEXT, owner TEXT, created_at REAL NOT NULL,
-            claim TEXT, record TEXT NOT NULL
-          )
-        SQL
-        conn.execute("CREATE INDEX IF NOT EXISTS #{TABLE}_due ON #{TABLE} (status, priority, available_at)")
-        @ensured = true
+        conn = self.conn
+        return if conn.equal?(@ensured)
+        conn.table_there?(TABLE) ? widen_times(conn) : conn.make_table(TABLE) { columns_sql(conn.dialect).each { |sql| conn.execute(sql) } }
+        @ensured = conn unless conn.in_transaction? # (made in a transaction, it may be gone again)
+      end
+
+      # The table is made when it isn't there, also when it is gone again (all tables were dropped, to migrate afresh)
+      def with_table
+        ensure_table!
+        yield
+      rescue StandardError
+        raise unless gone?
+        @ensured = nil
+        ensure_table!
+        yield
+      end
+
+      def gone?
+        !conn.in_transaction? && !conn.table_there?(TABLE)
+      rescue StandardError
+        false
+      end
+
+      def columns_sql(dialect)
+        key = dialect == :mysql ? "VARCHAR(191)" : "TEXT" # (MySQL can't index a TEXT)
+        time = dialect == :sqlite ? "REAL" : "DOUBLE PRECISION"
+        ["CREATE TABLE IF NOT EXISTS #{TABLE} (id #{key} PRIMARY KEY, name TEXT NOT NULL, status #{key} NOT NULL, priority INTEGER NOT NULL DEFAULT 0, " \
+         "available_at #{time} NOT NULL, lease_until #{time}, unique_key TEXT, owner TEXT, created_at #{time} NOT NULL, " \
+         "claim TEXT, record #{dialect == :mysql ? 'LONGTEXT' : 'TEXT'} NOT NULL)",
+         "CREATE INDEX #{'IF NOT EXISTS ' unless dialect == :mysql}#{TABLE}_due ON #{TABLE} (status, priority, available_at)"]
+      end
+
+      def widen_times(conn)
+        return unless conn.dialect == :postgres && conn.column_details(TABLE).any? { |c| c["name"] == "available_at" && c["type"] == "real" }
+        conn.execute("ALTER TABLE #{TABLE} #{%w[available_at lease_until created_at].map { |c| "ALTER COLUMN #{c} TYPE DOUBLE PRECISION" }.join(', ')}")
+      rescue StandardError => e
+        warn "[Lyn::Queue] The times in #{TABLE} are rounded, and couldn't be made exact: #{e.message.lines.first.to_s.strip}"
       end
 
       def columns_of(rec)
@@ -453,54 +675,87 @@ module Lyn
       end
 
       def save(rec, new: false)
-        ensure_table!
-        if new
-          conn.table(TABLE).insert(columns_of(rec).merge("id" => rec["id"]))
-        else
-          conn.table(TABLE).where("id", rec["id"]).update(columns_of(rec))
-        end
+        rec["updated_at"] = Time.now.to_f
+        return with_table { conn.table(TABLE).insert(columns_of(rec).merge("id" => rec["id"])) } if new
+        write(rec, rec["run"].to_s)
       end
 
+      # Only while the row is still in the run it was read in
+      def write(rec, run, also = nil, *params)
+        columns = columns_of(rec).merge("claim" => rec["run"])
+        conn.execute("UPDATE #{TABLE} SET #{columns.keys.map { |c| "#{c} = ?" }.join(', ')} WHERE id = ? AND COALESCE(claim, '') = ?#{also}",
+                     [*columns.values, rec["id"], run, *params])
+      end
+
+      COLUMNS = %w[id name status priority created_at claim record].freeze
+
+      # The job as its record says it. (The run it is in is the row's: v0.11 and before don't write it in the record)
       def decode(row)
-        row && JSON.parse(row["record"].to_s)
-      rescue JSON::ParserError
-        nil
+        return nil unless row
+        rec = JSON.parse(row["record"].to_s)
+        rec = nil unless rec.is_a?(Hash) && rec["id"] == row["id"]
+        (rec || broken_row(row)).merge("run" => row["claim"])
+      rescue JSON::ParserError, EncodingError
+        broken_row(row).merge("run" => row["claim"])
+      end
+
+      def broken_row(row)
+        unreadable(row["record"], row.slice("id", "name", "status", "priority", "created_at"))
       end
 
       def load(id)
-        ensure_table!
-        decode(conn.table(TABLE).select("record").where("id", id).first)
+        with_table { decode(conn.table(TABLE).select(*COLUMNS).where("id", id).first) }
       end
 
       def records
+        with_table { conn.table(TABLE).select(*COLUMNS).order_by("created_at").get }.map { |r| decode(r) }
+      end
+
+      def delete(id)
         ensure_table!
-        conn.table(TABLE).select("record").order_by("created_at").get.filter_map { |r| decode(r) }
+        conn.table(TABLE).where("id", id).delete
       end
 
       def find_unique(name, key)
-        ensure_table!
-        rows = conn.table(TABLE).select("record").where("name", name).where("unique_key", key)
-                   .where("status", "IN", %w[queued running]).get
-        rows.filter_map { |r| decode(r) }.first
+        rows = conn.table(TABLE).select(*COLUMNS).where("name", name).where("unique_key", key)
+                   .where("status", "IN", %w[queued running]).limit(1).get
+        rows.first && decode(rows.first)
       end
 
-      # Claimed with a conditional UPDATE carrying a fresh token, then read back: of two workers that picked the
-      # same row, only the one whose token is there has it. Works on every driver (no affected-row count needed).
+      # Looking for a job with the same unique key and putting this one in is one step, as two requests can come at once.
+      # (Not on MySQL, nor with the sqlite3 command, which can't read in a transaction)
+      def with_store_lock(unique_key = nil, &block)
+        return yield unless unique_key
+        with_table { conn.query("SELECT id FROM #{TABLE} LIMIT 1") } # (not to be made in the transaction)
+        conn = self.conn
+        case conn.dialect
+        when :sqlite
+          conn.driver == :sqlite_cli ? yield : conn.transaction(&block)
+        when :postgres
+          conn.transaction do
+            conn.query("SELECT pg_advisory_xact_lock(hashtext(?))::text", ["#{TABLE}:#{unique_key}"])
+            yield
+          end
+        else yield
+        end
+      end
+
+      # Taken with one conditional UPDATE that writes the claim, the lease and the new state, then read back: of two
+      # workers that picked the same row, only the one whose "run" is there has it. Works on every driver (no
+      # affected-row count needed). nil when there is nothing to do.
       def claim_next(now)
-        ensure_table!
-        sql = "SELECT record FROM #{TABLE} WHERE (status = 'queued' AND available_at <= ?) OR " \
+        sql = "SELECT #{COLUMNS.join(', ')} FROM #{TABLE} WHERE (status = 'queued' AND available_at <= ?) OR " \
               "(status = 'running' AND lease_until IS NOT NULL AND lease_until <= ?) " \
               "ORDER BY priority DESC, available_at ASC, created_at ASC LIMIT 1"
-        row = conn.query_one(sql.sub("SELECT record", "SELECT record, claim"), [now, now])
-        rec = decode(row)
-        return nil unless rec
-        token = SecureRandom.hex(8)
-        # Every claim writes a new token, so a second worker holding the same old row matches nothing
-        conn.execute("UPDATE #{TABLE} SET claim = ? WHERE id = ? AND COALESCE(claim, '') = ?",
-                     [token, rec["id"], row["claim"].to_s])
-        mine = conn.query_one("SELECT claim, record FROM #{TABLE} WHERE id = ?", [rec["id"]])
-        return nil unless mine && mine["claim"] == token
-        decode(mine)
+        20.times do
+          row = with_table { conn.query_one(sql, [now, now]) } or return nil
+          rec = decode(row)
+          yield rec
+          # (a worker that is only slow may have renewed its lease in this moment)
+          write(rec, row["claim"].to_s, " AND status = ? AND (status = 'queued' OR lease_until <= ?)", row["status"], now)
+          return rec if conn.query_one("SELECT claim FROM #{TABLE} WHERE id = ?", [rec["id"]])&.fetch("claim") == rec["run"]
+        end
+        nil
       end
     end
 
@@ -532,9 +787,24 @@ module Lyn
       def progress(id) = manager.progress(id)
       def work_next(**opts) = manager.work_next(**opts)
       def work_all(**opts) = manager.work_all(**opts)
+      def work(**opts) = manager.work(**opts)
       def stats = manager.stats
       def failed_jobs = manager.failed_jobs
       def retry(id) = manager.retry(id)
+      def retry_all = manager.retry_all
+      def forget(id) = manager.forget(id)
+      def flush_failed = manager.flush_failed
+      def all_jobs = manager.all_jobs
+
+      # Job ids are "job_" and 12 hex digits; Lyn Studio's page sends them as numbers (48 bits fit a JS number)
+      def numeric_id(id)
+        id.to_s.match?(/\Ajob_[0-9a-f]{12}\z/) ? id.to_s.delete_prefix("job_").to_i(16) : nil
+      end
+
+      def job_id(number)
+        n = number.is_a?(Integer) ? number : (number.to_s[/\A\d{1,15}\z/]&.to_i if number.is_a?(String))
+        n && n.positive? && n < 2**48 ? format("job_%012x", n) : nil
+      end
       def owner_of(id) = manager.owner_of(id)
       def owner?(id, user_id) = manager.owner?(id, user_id)
       # Asks whichever store is in use when the guard runs (use_database may come after the channel is declared)

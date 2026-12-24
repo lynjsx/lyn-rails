@@ -1,0 +1,13 @@
+def Login(error: false)
+  Page.title("Sign in")
+  return (
+    <form method="post" action="/login" class="card">
+      <h1>Sign in</h1>
+      {error ? <p>Wrong email or password.</p> : nil}
+      <input name="email" type="email" placeholder="Email" />
+      <input name="password" type="password" placeholder="Password" />
+      <button type="submit">Sign in</button>
+      <p><a href="/auth/signup">Create an account</a></p>
+    </form>
+  )
+end

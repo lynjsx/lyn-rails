@@ -12,6 +12,9 @@ module Lyn
   # Zero-dependency Auth, PBKDF2 password hashing, HMAC-SHA256 signed sessions,
   # CSRF verification, OAuth 2.0 PKCE helper, and Rack/Lyn middleware.
   module Auth
+    # The limit for finding one person among the accounts: "the first 200" don't have everybody
+    EVERYONE = 1_000_000
+
     class << self
       attr_writer :secret
 
@@ -25,7 +28,9 @@ module Lyn
           check_secret_strength!(@secret.to_s)
           return @secret
         end
+        # (APP_KEY: the random key `lynr new` writes to .env)
         env_secret = ENV["LYN_APP_SECRET"].to_s
+        env_secret = ENV["APP_KEY"].to_s if env_secret.empty?
         unless env_secret.empty?
           check_secret_strength!(env_secret)
           return @secret = env_secret
@@ -220,6 +225,12 @@ module Lyn
         user.reject { |k, _| [password_column, "password", "password_hash"].include?(k.to_s) }
       end
 
+      # A user (its keys are texts) with "id" too, where the app calls that column something else: Studio's page looks for
+      # it by that name
+      def with_id(user)
+        user.empty? || user.key?("id") ? user : { "id" => user[id_column.to_s] || "?" }.merge(user)
+      end
+
       def check?
         !current_user.nil?
       end
@@ -242,10 +253,100 @@ module Lyn
         clear_cache!
       end
 
-      # Lists accounts from DB users table or configured users_provider (excluding password hashes).
-      def impersonatable_accounts(limit = 50)
-        rows = if @users_provider
-                 Array(@users_provider.call(limit))
+      # --- Impersonation (Lyn Studio, development only) --------------------------------------------------------------
+      #
+      # Studio's "Sign in as" writes a signed cookie naming the account; while it is there (and Studio is on: never in
+      # production) the app's requests run as that account. The cookie is signed with the app's secret for this purpose
+      # only, so it can't be made or reused as a session.
+
+      IMPERSONATE_COOKIE = "lyn_impersonate"
+      IMPERSONATE_TTL = 8 * 3600
+
+      # The cookie that makes later requests run as user (by: the real user's id, or nil)
+      def impersonation_cookie(user, by: nil)
+        payload = session_payload(public_user(user)).merge("by" => by)
+        token = encode_session(payload, ttl: IMPERSONATE_TTL, purpose: "studio:impersonate")
+        "#{IMPERSONATE_COOKIE}=#{token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=#{IMPERSONATE_TTL}"
+      end
+
+      def stop_impersonation_cookie
+        "#{IMPERSONATE_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"
+      end
+
+      # {user:, by:} when req carries a valid impersonation cookie, else nil. Callers check that Studio is on.
+      def impersonation(req)
+        return nil if production?
+        token = req.cookies[IMPERSONATE_COOKIE]
+        return nil if token.nil? || token.empty?
+        data = decode_session(token, purpose: "studio:impersonate")
+        return nil unless data.is_a?(Hash)
+        by = data["by"]
+        user = resolve_session(data.reject { |k, _| k == "by" })
+        user ? { user: user, by: by } : nil
+      rescue StandardError
+        nil
+      end
+
+      # The account Studio signed in as for this request, in place of the user the app found (signed_in), or signed_in
+      # when there is none. An app whose auth_resolver returns objects of its own gets one of them: what
+      # config.impersonation_resolver makes of the account, else a record of the same class (ActiveRecord's find_by).
+      def impersonated(req, signed_in, config)
+        return signed_in unless config.studio_enabled? && (info = impersonation(req))
+        mark_impersonation(info)
+        account = info[:user]
+        if config.impersonation_resolver
+          config.impersonation_resolver.call(account)
+        elsif signed_in && !signed_in.is_a?(Hash) && signed_in.class.respond_to?(:find_by)
+          signed_in.class.find_by(id_column => account[id_column.to_s] || account["id"])
+        else
+          account
+        end
+      end
+
+      # The account with this id or email, without its password, or nil
+      def account(id: "", email: "")
+        id = id.to_s
+        if @users_provider.nil? && users_table?
+          rows = Lyn::Db.table(table_name)
+          row = rows.where(id_column, id).first unless id.empty?
+          row ||= rows.where("email", email).first if !email.empty? && Lyn::Db.columns(table_name).include?("email")
+          return public_user(row) if row && (id.empty? || row[id_column.to_s].to_s == id)
+        end
+        impersonatable_accounts(EVERYONE).find do |acc|
+          (!id.empty? && (acc.key?(id_column.to_s) ? acc[id_column.to_s] : acc["id"]).to_s == id) ||
+            (id.empty? && !email.empty? && acc["email"].to_s.casecmp?(email))
+        end
+      end
+
+      # Whether this request runs as an impersonated account (set by the app as it reads the request)
+      def impersonating?
+        !!Thread.current[:lyn_impersonating]
+      end
+
+      def mark_impersonation(info)
+        Thread.current[:lyn_impersonating] = !info.nil?
+      end
+
+      # Whether users_provider can list users. An object with only find_by_credentials serves Lyn::Auth.attempt; the
+      # Studio and the Admin Console, which look an account up again by its id, can't use it
+      def lists_users?
+        @users_provider.respond_to?(:call)
+      end
+
+      # What the app's users_provider lists: ->(limit) { [{ "id" => 1, ... }] }, or a lambda without the limit
+      def provided_users(limit)
+        return [] unless lists_users?
+        everyone = @users_provider.respond_to?(:arity) && @users_provider.arity.zero?
+        Array(everyone ? @users_provider.call : @users_provider.call(limit))
+      end
+
+      # Lists accounts from DB users table or configured users_provider (excluding password hashes). roles: only accounts
+      # with one of these (in small letters)
+      def impersonatable_accounts(limit = 50, roles: nil)
+        rows = if roles
+                 accounts_with_roles(roles, limit)
+               elsif @users_provider
+                 provided_users(limit)
                elsif defined?(Lyn::Db) && Lyn::Db.connected? && Lyn::Db.table_exists?(table_name)
                  Lyn::Db.table(table_name).order_by(id_column, :asc).limit(limit).get
                else
@@ -262,6 +363,18 @@ module Lyn
       rescue StandardError
         []
       end
+
+      # (asked for by role: behind a thousand customers the administrator isn't among the first fifty accounts)
+      def accounts_with_roles(roles, limit)
+        if @users_provider
+          return provided_users(EVERYONE).select { |row| row.is_a?(Hash) && roles.include?((row["role"] || row[:role]).to_s.strip.downcase) }.first(limit)
+        end
+        return [] unless users_table? && Lyn::Db.columns(table_name).include?("role")
+        conn = Lyn::Db.connection
+        conn.query("SELECT * FROM #{conn.quote_ident(table_name)} WHERE LOWER(TRIM(#{conn.quote_ident("role")})) IN (#{(["?"] * roles.length).join(", ")}) " \
+                   "ORDER BY #{conn.quote_ident(id_column)} LIMIT #{limit.to_i}", roles)
+      end
+      private :accounts_with_roles
 
       # Checks whether the current (or given) user has `ability`.
       # Explicit gates registered via `Auth.define_gate` take precedence; otherwise falls back to
@@ -410,9 +523,10 @@ module Lyn
 
       def token_revoked?(jti)
         return false unless jti.is_a?(String) && defined?(Lyn::Cache)
-        Lyn::Cache.get("lyn:revoked:#{jti}") == true
+        store = Lyn::Cache.store
+        store.public_send(store.respond_to?(:get!) ? :get! : :get, "lyn:revoked:#{jti}") == true
       rescue StandardError
-        true
+        true # (the list can't be read: nobody gets in with a token that may be on it)
       end
       private :token_revoked?
 
@@ -504,7 +618,9 @@ module Lyn
       # account is seen on the next request), else the user hash itself (no password columns)
       def session_payload(user)
         id = read_attr(user, id_column)
-        if !id.nil? && users_table? && users_row?(user, id)
+        # (A database that can't answer is an error here: the session would keep the account as it is now, also when it is
+        # deleted later. Accounts that users_provider lists aren't looked up in the table: see resolve_session)
+        if !id.nil? && users_provider.nil? && Lyn::Db.connected? && Lyn::Db.connection.table_there?(table_name) && users_row?(user, id)
           { "_uid" => id }
         else
           { "_user" => user.is_a?(Hash) ? user : { id_column => id } }
@@ -523,7 +639,7 @@ module Lyn
 
       def resolve_session(data)
         if data.key?("_uid")
-          row = users_provider ? nil : (users_table? ? Lyn::Db.table(table_name).where(id_column, data["_uid"]).first : nil)
+          row = users_provider ? nil : session_row(data["_uid"])
           row ? public_user(row) : nil
         elsif data.key?("_user")
           data["_user"]
@@ -532,8 +648,19 @@ module Lyn
         end
       end
 
+      # The account of a session, with one query: only when that fails is the table looked for
+      def session_row(id)
+        Lyn::Db.table(table_name).where(id_column, id).first if Lyn::Db.connected?
+      rescue StandardError
+        raise if users_table?
+        nil
+      end
+
       def users_table?
-        defined?(Lyn::Db) && Lyn::Db.connected? && Lyn::Db.table_exists?(table_name)
+        Lyn::Db.connected? && Lyn::Db.connection.table_there?(table_name)
+      rescue StandardError => e
+        Lyn::Db.out_of_reach(e)
+        false
       end
 
       def find_account(creds)

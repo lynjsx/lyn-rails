@@ -99,8 +99,8 @@ Things to know:
 
 ## Choosing a Cache Driver
 
-Pick the store once, in `bootstrap.rb` (see [database](database.md#lazy-registration-vs-eager-connection)
-for how `bootstrap.rb` is loaded). Everything else in your app keeps calling `Lyn::Cache.*`.
+Pick the store once, in `app/boot.rb` (see [database](database.md#lazy-registration-vs-eager-connection)
+for how `app/boot.rb` is loaded). Everything else in your app keeps calling `Lyn::Cache.*`.
 
 | Store | Where values live | Shared between server processes? | Survives a restart? | Good for |
 | --- | --- | --- | --- | --- |
@@ -113,7 +113,7 @@ for how `bootstrap.rb` is loaded). Everything else in your app keeps calling `Ly
 Thread-safe per-process store with automatic TTL expiration:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Cache.use(Lyn::Cache::MemoryStore.new)
 ```
 
@@ -130,8 +130,8 @@ Lyn::Cache.use(Lyn::Cache::MemoryStore.new)
 Persists JSON cache entries with SHA-1 filenames:
 
 ```ruby
-# bootstrap.rb
-Lyn::Cache.use(Lyn::Cache::FileStore.new(File.expand_path("tmp/lyn-cache", __dir__)))
+# app/boot.rb
+Lyn::Cache.use(Lyn::Cache::FileStore.new(File.expand_path("../tmp/lyn-cache", __dir__)))
 ```
 
 Each key becomes one file named after the SHA-1 hash of the key. The value is stored as JSON, so it
@@ -165,7 +165,7 @@ Every process on the machine reads the same files, so `forget` in one process is
 Connect directly to Redis, Valkey, or KeyDB over `TCPSocket`:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Cache.use(Lyn::Cache::RedisStore.new(
   host:     Lyn::Env.get("REDIS_HOST", "127.0.0.1"),
   port:     Lyn::Env.int("REDIS_PORT", 6379),
@@ -317,7 +317,7 @@ See it work (25 seeded posts):
 ```ruby
 # script/try_cache_invalidation.rb
 require "lyn_ruby"
-require_relative "../bootstrap"
+require_relative "../app/boot"
 
 def newest_titles = Post.cached_page(1).first(3).map { |post| post["title"] }
 

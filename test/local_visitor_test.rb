@@ -36,13 +36,30 @@ class LocalVisitorTest < Minitest::Test
     "an address after empty quotes" => { "host" => "localhost", "forwarded" => 'proto=http;for="" 203.0.113.9' },
     "Forwarded that says For" => { "host" => "localhost", "forwarded" => "For=203.0.113.9;Proto=https" },
     "Forwarded that hides it" => { "host" => "localhost", "forwarded" => "for=_hidden" },
+    "for= after a space" => { "host" => "localhost", "forwarded" => "proto=https for=203.0.113.9" },
+    "an open quote around the proxy's own" => { "host" => "localhost", "forwarded" => 'for=127.0.0.1;ext="a, for=203.0.113.9' },
+    "for= without an address" => { "host" => "localhost", "forwarded" => "for=" },
+    "for= with an empty text" => { "host" => "localhost", "forwarded" => 'for=""' },
+    "for= with only quotes" => { "host" => "localhost", "forwarded" => 'for="\"\""' },
+    "no pairs" => { "host" => "localhost", "forwarded" => "127.0.0.1" },
+    "an open quote in X-Forwarded-For" => { "host" => "localhost", "x-forwarded-for" => '"127.0.0.1' },
+    "a quote at its end" => { "host" => "localhost", "x-forwarded-for" => '127.0.0.1"' },
+    "an open quote around a name" => { "host" => "localhost", "x-forwarded-host" => '"localhost' },
+    "X-Original-Forwarded-For" => { "host" => "localhost", "x-original-forwarded-for" => "203.0.113.9" },
+    "Fastly-Client-IP" => { "host" => "localhost", "fastly-client-ip" => "203.0.113.9" },
+    "another connecting address, and spelling" => { "host" => "localhost", "x_envoy.connecting_ip" => "203.0.113.9" },
     "only the name" => { "host" => "localhost", "x-forwarded-host" => "abc.example-tunnel.dev" },
+    "only the name, in Forwarded" => { "host" => "localhost", "forwarded" => 'proto=https;Host="abc.example-tunnel.dev:443"' },
     "a second name" => { "host" => "localhost", "x-forwarded-host" => "localhost, abc.example-tunnel.dev" },
     # (what a visitor sends beside what the tunnel adds)
     **%w[X-Real-IP CF-Connecting-IP True-Client-IP X-Client-IP X-Cluster-Client-IP Fly-Client-IP].to_h do |name|
       ["#{name} after a local X-Forwarded-For", { "host" => "localhost", "x-forwarded-for" => "127.0.0.1", name.downcase => "203.0.113.9" }]
     end
   }.freeze
+
+  # Which no browser sends, and what a server in between makes of them isn't known
+  ODD_HOSTS = ["[::1].evil.test", "[::1]evil.test", "[::1]:80x", "[127.0.0.1]", "localhost:80evil.test", "localhost:80@evil.test", "localhost:80:80", "127.0.0.1:80@evil.test",
+               "user:pw@localhost", "localhost:abc", "localhost/x", "localhost.", ".localhost", "*.localhost", "a b.localhost", "localhost, localhost", "localhost\n"].freeze
 
   LOCAL = {
     "localhost" => { "host" => "localhost:8080", "origin" => "http://localhost:8080", "sec-fetch-site" => "same-origin" },
@@ -52,6 +69,9 @@ class LocalVisitorTest < Minitest::Test
     "a local proxy that sends Forwarded" => { "host" => "localhost", "forwarded" => 'for="[::1]:4711";proto=http', "x-real-ip" => "::1", "via" => "1.1 Caddy" },
     "a local proxy that writes spaces" => { "host" => "localhost", "forwarded" => 'for = "127.0.0.1" ; proto=http , for=127.0.0.1 ;by="203.0.113.1"' },
     "a local proxy that says For" => { "host" => "localhost", "forwarded" => "For=127.0.0.1;Proto=http" },
+    "a local proxy that sends the name" => { "host" => "localhost", "forwarded" => 'for="[::1]:4711";proto=http;host=localhost:8080' },
+    "Forwarded in every way it may be written" => { "host" => "localhost", "forwarded" => 'ext="a\\"b, for=203.0.113.9";FOR = "127.0.0.\\1" , ,for=[::1]:80;by=203.0.113.9;' },
+    "quotes in pairs" => { "host" => "localhost", "x-forwarded-for" => '"127.0.0.1", "[::1]:80"', "x-forwarded-host" => '"localhost:8080"' },
     "a list with an empty place" => { "host" => "localhost", "x-forwarded-for" => "127.0.0.1, , ::1", "x-forwarded-host" => " , localhost" },
     "empty headers" => { "host" => "localhost", "x-forwarded-for" => "", "x-real-ip" => " " }
   }.freeze
@@ -69,7 +89,7 @@ class LocalVisitorTest < Minitest::Test
     ["", nil, "128.0.0.1", "10.0.0.1", "0.0.0.0", "::", "::2", "::ffff:10.0.0.1", "::127.0.0.1", "2001:db8::1", "127.0.0.1.evil.test",
      "127.1", "2130706433", "127.0.0.1/8", "127.0.0.1%lo", "unknown"].each { |ip| refute Visitor.loopback?(ip), ip.inspect }
     ["localhost", "LOCALHOST:8080", "a.localhost", "127.0.0.1:80", "[::1]", "[::1]:80", "::1"].each { |host| assert Visitor.local_host?(host), host }
-    ["", nil, ":80", "[]", "[::1", "evil.test", "localhost.evil.test", "evillocalhost", "localhost@evil.test", "192.168.1.5", "0.0.0.0", "[2001:db8::1]"].each do |host|
+    ["", nil, ":80", "[]", "[::1", "evil.test", "localhost.evil.test", "evillocalhost", "localhost@evil.test", "192.168.1.5", "0.0.0.0", "[2001:db8::1]", *ODD_HOSTS].each do |host|
       refute Visitor.local_host?(host), host.inspect
     end
     { "192.0.2.1" => "192.0.2.1", "192.0.2.1:4711" => "192.0.2.1", " \"[2001:db8::1]:4711\" " => "2001:db8::1", "2001:db8::1" => "2001:db8::1",
@@ -102,6 +122,8 @@ class LocalVisitorTest < Minitest::Test
     # The name the app is known by, passed on by a local proxy
     assert_nil Visitor.remote_header({ "host" => "myapp.test", "x-forwarded-host" => "myapp.test:443" })
     assert_nil Visitor.remote_header({ "host" => "myapp.test", "x-forwarded-host" => "localhost:8080" })
+    assert Visitor.remote_header({ "x-forwarded-host" => "no name" }), "nor a name, and no Host to compare it with"
+    assert_nil Visitor.remote_header({ "host" => "myapp.test", "forwarded" => "for=127.0.0.1;host=myapp.test" })
     # Headers that tell nobody's address
     %w[Accept Origin Referer X-Requested-With Cookie Sec-Fetch-Site X-Forwarded-Proto].each { |name| assert_nil Visitor.remote_header({ name => "203.0.113.9" }), name }
 
@@ -121,6 +143,40 @@ class LocalVisitorTest < Minitest::Test
     assert_equal 200, overview(app, { "host" => "myapp.test", "x-forwarded-for" => "127.0.0.1", "x-forwarded-host" => "myapp.test" }).status, "behind a local proxy"
     assert_equal 403, overview(app, { "host" => "evil.test" }).status
     ["192.168.1.20", "", "unknown"].each { |ip| assert_equal 403, overview(app, LOCAL["localhost"], ip: ip).status, "from #{ip.inspect}" }
+  end
+
+  # Bytes that aren't UTF-8, a NUL, a Sec-Fetch-Site that browsers don't have: refused, and never an error of the app
+  def test_headers_that_no_browser_sends
+    app = make_app
+    { "Host" => ["\xFF", "\xFF.localhost", "localhost\0", "evil.test\0.localhost"], "Origin" => ["\xFF", "http://\xFF", "null\0", "http://localhost\0", "http://[::1"],
+      "Sec-Fetch-Site" => ["\xFF", "same-origin\0"] }.each do |name, values|
+      values.product([Encoding::UTF_8, Encoding::BINARY]).each do |value, encoding|
+        headers = LOCAL["localhost"].merge(name.downcase => value.dup.force_encoding(encoding))
+        %w[/_lyn/studio /_lyn/studio/api/overview /_lyn/hmr].each { |path| assert_equal 403, ask(app, "GET", path, headers).status, "#{path} #{name}: #{value.inspect}" }
+        next if name == "Origin" && value == "http://[::1" # (the console looks at Origin only where something is done)
+        %w[/_lyn/admin /_lyn/admin/login /_lyn/admin/api/schema].each { |path| assert_equal 403, ask(app, "GET", path, headers).status, "#{path} #{name}: #{value.inspect}" }
+      end
+    end
+    assert_equal 403, overview(app, LOCAL["localhost"].merge("sec-fetch-site" => "junk")).status
+    ["same-origin", "same-site", "none", " None "].each { |site| assert_equal 200, overview(app, LOCAL["localhost"].merge("sec-fetch-site" => site)).status, site }
+    ["\xFF", "application/json; charset=\xFF", "multipart/form-data; boundary=\xFF"].each do |type|
+      res = ask(app, "POST", "/", { "host" => "localhost", "content-type" => type }, "x")
+      refute_equal 500, res.status, type.inspect
+    end
+  end
+
+  def test_a_host_is_read_whole
+    users_table!
+    app = make_app
+    ODD_HOSTS.each do |host|
+      assert_equal 403, overview(app, { "host" => host }).status, host.inspect
+      assert_equal 403, ask(app, "GET", "/_lyn/hmr", { "host" => host }).status, host.inspect
+      assert_equal 403, quick_sign_in(app, { "host" => host }).status, host.inspect
+    end
+    assert_equal "", Lyn::Http::Request.build(path: "/", headers: { "Host" => "localhost:80@evil.test" }).host_name
+    { "Shop.Example:443" => "shop.example", "[2001:DB8::1]:80" => "2001:db8::1", "::1" => "::1", "b\u00fccher.test" => "b\u00fccher.test", " a_b.test " => "a_b.test" }.each do |host, name|
+      assert_equal name, Visitor.host_name(host)
+    end
   end
 
   def test_the_console_without_a_password_stays_here
@@ -193,6 +249,14 @@ class LocalVisitorTest < Minitest::Test
     [LOCAL["localhost"], TUNNELS["its own name"]].each { |headers| assert_equal 200, schema(app, headers.merge("Cookie" => cookie_of(res))).status }
   end
 
+  # What limits count by: an address with a port is that address, whatever the port
+  def test_the_port_of_a_hop_does_not_make_another_client
+    ip = ->(value) { Lyn::Http::Request.build(path: "/", headers: { "X-Forwarded-For" => value }).remote_ip }
+    assert_equal ["203.0.113.9"] * 3, ["203.0.113.9:4711", "203.0.113.9:4712", "9.9.9.9, 203.0.113.9:4713, 127.0.0.1:80"].map(&ip)
+    assert_equal "2001:db8::7", ip.("[2001:db8::7]:4711")
+    assert_equal "unknown", ip.("9.9.9.9, unknown"), "nothing further to the left is believed"
+  end
+
   # config.trusted_proxies says whose X-Forwarded-For names the client (the default: the whole private network). Who the
   # developer is starts from the connection, or anybody in the network could write 127.0.0.1 there
   def test_a_trusted_proxy_does_not_make_a_developer
@@ -211,6 +275,15 @@ class LocalVisitorTest < Minitest::Test
         assert_equal 403, quick_sign_in(app, headers, ip: "192.168.1.20").status, what
       end
       assert_equal 200, overview(app, { "host" => "localhost", "x-forwarded-for" => "127.0.0.1" }).status, "and none is needed here"
+    end
+  end
+
+  # A server in front that writes the address of a header into REMOTE_ADDR: the headers still say who it is for
+  def test_headers_count_whatever_the_peer_is
+    app = make_app
+    ["127.0.0.1", "::1"].each do |peer|
+      assert_equal 403, overview(app, { "host" => "localhost", "x-forwarded-for" => "127.0.0.1, 203.0.113.9" }, ip: peer).status
+      assert_equal 403, overview(app, { "host" => "localhost", "x-forwarded-for" => "203.0.113.9, 127.0.0.1" }, ip: peer).status
     end
   end
 

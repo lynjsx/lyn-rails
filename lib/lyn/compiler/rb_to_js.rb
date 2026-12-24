@@ -2246,7 +2246,8 @@ module Lyn
           elsif m == "-@"
             return "(-(#{emit_expr(node.receiver)}))"
           elsif m == "+@"
-            return "(+(#{emit_expr(node.receiver)}))"
+            # (a number is itself, and +"text" is the text: JavaScript's + would make it NaN)
+            return "(#{emit_expr(node.receiver)})"
           elsif m == "~"
             unsupported!(node, "the ~ operator isn't supported in the browser")
           end
@@ -2278,9 +2279,25 @@ module Lyn
 
         # 3. Binary operators
         if node.receiver && args.length == 1 && (BINARY_OPS.key?(m) || %w[<=> << =~ !~].include?(m))
-          if m == "<<" && (ref = assignable_ref(node.receiver))
-            use_rb("push")
-            return "(#{ref} = __pe.rb.push(#{ref}, #{emit_expr(args.first)}))"
+          if m == "<<"
+            # a << b << c adds both to a
+            base, added = node, []
+            while base.is_a?(Prism::CallNode) && base.name == :<< && base.receiver && base.arguments&.arguments&.length == 1
+              added.unshift(base.arguments.arguments.first)
+              base = base.receiver
+            end
+            if (ref = assignable_ref(base))
+              use_rb("push")
+              return "(#{ref} = #{added.reduce(ref) { |list, item| "__pe.rb.push(#{list}, #{emit_expr(item)})" }})"
+            end
+            # list[i] << "text", hash["k"] << "text": a text is a new one in JavaScript, so it is put back
+            index = base.is_a?(Prism::CallNode) && base.name == :[] && base.receiver && base.arguments&.arguments
+            if index && index.length == 1 && !index.first.is_a?(Prism::RangeNode)
+              %w[push at aset].each { |helper| use_rb(helper) }
+              given = [base.receiver, index.first, *added].map { |part| emit_expr(part) }
+              pushed = added.each_index.reduce("__pe.rb.at(__o, __k)") { |to, n| "__pe.rb.push(#{to}, __v#{n})" }
+              return "((__o, __k, #{added.each_index.map { |n| "__v#{n}" }.join(", ")}) => __pe.rb.aset(__o, __k, #{pushed}))(#{given.join(", ")})"
+            end
           end
           l = emit_expr(node.receiver)
           r = emit_expr(args.first)

@@ -6,7 +6,7 @@ require "time"
 
 module CoopStore
   DB_NAME = :coop
-  DB_PATH = File.expand_path("data/coop.sqlite", __dir__)
+  DB_PATH = File.expand_path("../database/coop.sqlite", __dir__)
   MIN_CBU_RETENTION = 1000.0
   DIVIDEND_RATE = 0.085 # 8.5% annual share capital dividend estimate
   PATRONAGE_RATE = 0.02 # 2.0% patronage bonus on savings/loans

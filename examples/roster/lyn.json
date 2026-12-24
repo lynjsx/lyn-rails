@@ -1,8 +1,12 @@
 {
-  "sources": ["ui"],
+  "name": "Roster",
   "pages": "ui/pages",
+  "components": "ui/components",
+  "public": "public",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.rb",
-  "public": "public"
+  "bootstrap": "app/boot.rb",
+  "database": "database/roster.sqlite",
+  "migrations": "database/migrations",
+  "port": 8080
 }

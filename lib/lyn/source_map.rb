@@ -11,7 +11,7 @@ module Lyn
   #     Sentry.capture_exception(Lyn::SourceMap.remap!(e))
   module SourceMap
     # path.lynr:LINE, then ":in 'Lyn::Compiled::M_Name_fingerprint.method'" (or older Rubies' `method')
-    FRAME_RE = /\A(.+?\.lynr):(\d+)(:.*)?\z/m
+    FRAME_RE = /\A(.+?\.(?:lynr|lrb)):(\d+)(:.*)?\z/m
     MODULE_RE = /Lyn::Compiled::(M_\w+)/
 
     @maps = {}      # "Lyn::Compiled::M_x" => [file, line_map]
@@ -52,6 +52,27 @@ module Lyn
         mod = m[3].to_s[MODULE_RE] ? "Lyn::Compiled::#{m[3][MODULE_RE, 1]}" : nil
         src = source_line(m[1], m[2], mod)
         src ? "#{m[1]}:#{src}#{m[3]}" : frame
+      end
+
+      # [[line, message]] of a SyntaxError's message: Prism's (`> 12 | code` then `   | ^~~ message`), or the older
+      # parser's (`file:12: message`)
+      def syntax_errors(message)
+        found = []
+        current = nil
+        message.each_line do |l|
+          if (m = l.match(/\A>\s*(\d+)\s*\|/))
+            current = m[1].to_i
+          elsif current && (m = l.match(/\A\s*\|\s*\^~*\s+(.+?)\s*\z/))
+            found << [current, m[1].strip]
+          end
+        end
+        return found unless found.empty?
+        message.each_line do |l|
+          m = l.match(/\A.*?:(\d+): (?!warning:)(.+?)\s*\z/)
+          found << [m[1].to_i, m[2].strip] if m && !m[2].strip.empty?
+        end
+        found = found.reject { |_, msg| msg.match?(/\Asyntax errors? found\z|compile error/) } if found.length > 1
+        found.first(1)
       end
 
       # The method a backtrace frame is in, in either Ruby's format: "drift.lynr:2:in 'Object#first_fn'" (3.4+,

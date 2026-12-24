@@ -25,11 +25,16 @@ module Lyn
       end
 
       def self.find(host)
-        resolver = Lyn.project.config.auth_resolver
+        config = Lyn.project.config
         env = host.respond_to?(:request) && host.request.respond_to?(:env) ? host.request.env : nil
         # (Without the body, which is Rails' to read)
-        return resolver.call(Lyn::Http::Request.new(env.merge("rack.input" => nil))) if resolver && env
-        env&.[]("warden")&.user || (host.send(:current_user) if host.respond_to?(:current_user, true))
+        req = env && Lyn::Http::Request.new(env.merge("rack.input" => nil))
+        user = if config.auth_resolver && req
+                 config.auth_resolver.call(req)
+               else
+                 env&.[]("warden")&.user || (host.send(:current_user) if host.respond_to?(:current_user, true))
+               end
+        req ? Lyn::Auth.impersonated(req, user, config) : user
       end
     end
 

@@ -198,7 +198,7 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
       assert_equal "path", sp_item["params"].find { |p| p["name"] == "id" }["source"]
       assert_equal [], sp_item["params"].find { |p| p["name"] == "tags" }["default"]
       assert_equal({}, sp_item["params"].find { |p| p["name"] == "opts" }["default"])
-      assert_equal "any", sp_item["params"].find { |p| p["name"] == "calc" }["rubyType"]
+      assert_equal "mixed", sp_item["params"].find { |p| p["name"] == "calc" }["valueType"]
 
       # Lower group_order wins for ZetaGroup
       zeta_grp = disc[:groups].find { |g| g["name"] == "ZetaGroup" }
@@ -295,14 +295,14 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
       assert_equal "lead_writers", JSON.parse(r_ug.body_string).dig("group", "slug")
 
       # Trigger StandardError inside handle_api (500)
-      orig_ensure = Lyn::Permissions.method(:ensure_tables!)
-      Lyn::Permissions.define_singleton_method(:ensure_tables!) { raise RuntimeError, "db explosion" }
+      orig_list = Lyn::Permissions.method(:list_roles)
+      Lyn::Permissions.define_singleton_method(:list_roles) { raise RuntimeError, "db explosion" }
       begin
         r_500 = app.handle(build_req("GET", "/_lyn/admin/api/rbac", headers: hdr))
         assert_equal 500, r_500.status
         assert_includes r_500.body_string, "db explosion"
       ensure
-        Lyn::Permissions.define_singleton_method(:ensure_tables!, orig_ensure)
+        Lyn::Permissions.define_singleton_method(:list_roles, orig_list)
       end
 
       # can_user_access_item? when item has ability and no user/guard/ability -> @allow_loopback_dev
@@ -415,12 +415,11 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
       assert_equal 200, app_db.handle(build_req("POST", "/_lyn/admin/api/login", body: { "email" => "uhandle", "password" => "provpass" }, headers: hdr)).status
 
       # has_db_users_table? rescue StandardError branch
-      orig_te = Lyn::Db.method(:table_exists?)
-      Lyn::Db.define_singleton_method(:table_exists?) { |_| raise RuntimeError, "db broken" }
+      Lyn::Db.connection.define_singleton_method(:table_there?) { |_| raise "db broken" }
       begin
         refute app_db.admin_panel.send(:has_db_users_table?)
       ensure
-        Lyn::Db.define_singleton_method(:table_exists?, orig_te)
+        Lyn::Db.connection.singleton_class.remove_method(:table_there?)
       end
       Lyn::Db.reset!
 
@@ -573,13 +572,13 @@ class AdminAndPermissionsCoverageTest < Minitest::Test
         Lyn::Db.define_singleton_method(:table, orig_table)
       end
 
-      # has_tables? rescue StandardError (line 217)
-      orig_te = Lyn::Db.method(:table_exists?)
-      Lyn::Db.define_singleton_method(:table_exists?) { |_| raise RuntimeError, "boom" }
+      # has_tables? when the database can't answer
+      orig = Lyn::Db.method(:connection)
+      Lyn::Db.define_singleton_method(:connection) { |*| raise "boom" }
       begin
-        refute Lyn::Permissions.has_tables?
+        capture_io { refute Lyn::Permissions.has_tables? }
       ensure
-        Lyn::Db.define_singleton_method(:table_exists?, orig_te)
+        Lyn::Db.define_singleton_method(:connection, orig)
       end
     end
   end

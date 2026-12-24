@@ -43,6 +43,22 @@ module Lyn
           @api = load_api
         end
 
+        # The statements with a time limit that run now: { database => what stops its statement }
+        LIMITED = {}.compare_by_identity
+        LIMITED_LOCK = Mutex.new
+        private_constant :LIMITED, :LIMITED_LOCK
+
+        def stop_at_exit(database, &stop)
+          LIMITED_LOCK.synchronize do
+            @stops_at_exit ||= at_exit { LIMITED_LOCK.synchronize { LIMITED.each_value(&:call) } } && true
+            LIMITED[database] = stop
+          end
+        end
+
+        def ended(database)
+          LIMITED_LOCK.synchronize { LIMITED.delete(database) }
+        end
+
         private
 
         def load_api
@@ -83,7 +99,9 @@ module Lyn
             column_blob: fn.("sqlite3_column_blob", [p, i], p),
             column_bytes: fn.("sqlite3_column_bytes", [p, i], i),
             last_insert_rowid: fn.("sqlite3_last_insert_rowid", [p], ll),
-            autocommit: fn.("sqlite3_get_autocommit", [p], i)
+            total_changes: fn.("sqlite3_total_changes", [p], i),
+            autocommit: fn.("sqlite3_get_autocommit", [p], i),
+            interrupt: fn.("sqlite3_interrupt", [p], Fiddle::TYPE_VOID)
           }.freeze
         rescue LoadError, Fiddle::DLError, NameError
           nil
@@ -94,6 +112,8 @@ module Lyn
       # whole block, so another thread's statement can neither interleave with nor join an open transaction.
       class Database
         attr_reader :lock
+        # Which file it has open (Connection#file_id)
+        attr_accessor :file_id
 
         # on_open: statements each new connection starts with (its PRAGMAs)
         def initialize(path, busy_timeout_ms:, on_open: [])
@@ -106,12 +126,13 @@ module Lyn
         end
 
         # Runs every statement in sql (separated by ;), binding params to the ? placeholders in order across them.
-        # Returns the rows of the last statement that returned columns.
-        def run(sql, params = [])
+        # Returns the rows of the last statement that returned columns; with keep, [the first keep of them, how many]
+        def run(sql, params = [], keep: nil)
           @lock.synchronize do
             reopen_after_fork!
             params = Array(params)
             rows = []
+            count = 0
             used = 0
             bytes = sql.to_s.encode(Encoding::UTF_8).b
             raise Error, "Cannot run SQL containing a NUL byte" if bytes.include?("\0")
@@ -131,19 +152,44 @@ module Lyn
                 raise Error, "Not enough bind parameters for SQL: #{sql}" if used + n > params.length
                 n.times { |k| bind(stmt, k + 1, params[used + k]) }
                 used += n
-                result = step_all(stmt)
-                rows = result if result
+                result, seen = step_all(stmt, keep)
+                rows, count = result, seen if result
               ensure
                 @api[:finalize].call(stmt)
               end
             end
             raise Error, "Too many bind parameters for SQL: #{sql}" if used < params.length
-            rows
+            keep ? [rows, count] : rows
           end
+        end
+
+        # Stops the statements the block runs after `seconds`, or when the program is told to end: Ruby waits for the
+        # threads that are in a call to SQLite
+        def within(seconds)
+          late = false
+          handle = @db
+          SqliteFfi.stop_at_exit(self) { @api[:interrupt].call(handle) }
+          timer = Thread.new do
+            sleep(seconds)
+            late = true
+            @api[:interrupt].call(handle)
+          end
+          yield
+        rescue Error
+          raise unless late
+          raise Error, "it took longer than #{seconds} seconds and was stopped"
+        ensure
+          timer&.kill&.join
+          SqliteFfi.ended(self)
         end
 
         def last_insert_rowid
           @lock.synchronize { @api[:last_insert_rowid].call(@db) }
+        end
+
+        # How many rows were inserted, changed or deleted on this connection so far
+        def total_changes
+          @lock.synchronize { @db ? @api[:total_changes].call(@db) : 0 }
         end
 
         def in_transaction?
@@ -152,6 +198,8 @@ module Lyn
 
         def close
           @lock.synchronize do
+            # Or the finalizer closes the same address again, which may be another connection's by then
+            ObjectSpace.undefine_finalizer(self)
             @api[:close].call(@db) if @db && !@db.null?
             @db = nil
           end
@@ -216,21 +264,25 @@ module Lyn
           check!(rc)
         end
 
-        # nil for a statement without columns (an INSERT), else its rows as hashes
-        def step_all(stmt)
+        # nil for a statement without columns (an INSERT), else its rows as hashes (keep: only the first ones) and
+        # how many there were
+        def step_all(stmt, keep = nil)
           ncols = @api[:column_count].call(stmt)
           names = Array.new(ncols) { |c| @api[:column_name].call(stmt, c).to_s.force_encoding(Encoding::UTF_8) }
           rows = []
+          count = 0
           loop do
             rc = @api[:step].call(stmt)
             break if rc == DONE
             check!(rc) unless rc == ROW
             next if ncols.zero?
+            count += 1
+            next if keep && count > keep
             row = {}
             ncols.times { |c| row[names[c]] = column(stmt, c) }
             rows << row
           end
-          ncols.zero? ? nil : rows
+          ncols.zero? ? nil : [rows, count]
         end
 
         def column(stmt, c)

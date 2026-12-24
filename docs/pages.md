@@ -127,8 +127,8 @@ This example builds a small blog with a list page, a post page, a 404 answer for
 creates a post and then sends you to it.
 
 First, the data. Helper methods in a `.lynr` file are private to that file, so code that several pages share goes in
-`bootstrap.rb` (see [Sharing Ruby Code Between Pages](#sharing-ruby-code-between-pages)). Tell Lyn to load it in
-`lyn.json`:
+`app/boot.rb` (see [Sharing Ruby Code Between Pages](#sharing-ruby-code-between-pages)). `lynr new` names that
+file in `lyn.json`:
 
 ```json
 {
@@ -136,13 +136,13 @@ First, the data. Helper methods in a `.lynr` file are private to that file, so c
   "pages": "ui/pages",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.rb",
+  "bootstrap": "app/boot.rb",
   "public": "public"
 }
 ```
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 module Blog
   @posts = [
     { "slug" => "hello-lyn", "title" => "Hello, Lyn", "body" => "Our very first post." },
@@ -275,13 +275,13 @@ different: a component can be used from any file.
 
 To share plain Ruby (data access, formatting, API clients):
 
-1. Put it in `bootstrap.rb` at the root of your app, or in Ruby files that `bootstrap.rb` requires
-   (`require_relative "lib/blog"`).
-2. Add `"bootstrap": "bootstrap.rb"` to `lyn.json`. It is loaded once, when the app starts, so restart `lynr serve`
-   after you change it.
+1. Put it in `app/boot.rb`, or in Ruby files next to it that `app/boot.rb` requires (`app/blog.rb`:
+   `require_relative "blog"`).
+2. `lyn.json` names that file: `"bootstrap": "app/boot.rb"` (`lynr new` writes both). It is loaded once, when the
+   app starts, so restart `lynr serve` after you change it.
 3. Call it from any `.lynr` file: `Blog.find(slug)`.
 
-`bootstrap.rb` is also where you configure the database, cache and background jobs; see
+`app/boot.rb` is also where you configure the database, cache and background jobs; see
 [Getting Started](getting-started.md).
 
 ---
@@ -644,7 +644,7 @@ without the ability get `403`. How users sign in, and how abilities are checked,
 part of the URL. For a typed segment, use `id: Integer`.
 
 **5. Calling a helper from another page file.** Helpers are private to their file. Move shared code to
-`bootstrap.rb`.
+`app/boot.rb`.
 
 **6. Reading the query string by hand.** Give the page a keyword with a default (`page: 1`) or call
 `Page.query("page")`.
@@ -657,8 +657,8 @@ and a full page load (a reload, `data-reload`, a deploy) resets everything. Stor
 **8. Rendering a "not found" message with status 200.** Call `Page.status(404)` when a record is missing, so
 browsers, crawlers and monitoring tools see the right status.
 
-**9. Changing `bootstrap.rb` without restarting.** It is loaded once at startup; `.lynr` files reload by themselves,
-`bootstrap.rb` does not.
+**9. Changing `app/boot.rb` without restarting.** It is loaded once at startup; `.lynr` files reload by themselves,
+`app/boot.rb` does not.
 
 ---
 

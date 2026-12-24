@@ -15,12 +15,8 @@ module Lyn
             lyn_json = File.join(cfg.root, "lyn.json")
             if File.file?(lyn_json)
               loaded = Lyn::Config.load_file(lyn_json)
-              cfg.sources = loaded.sources
-              cfg.pages_dir = loaded.pages_dir
-              cfg.cache_dir = loaded.cache_dir
-              cfg.navigation = loaded.navigation
-              cfg.bootstrap = loaded.bootstrap
-              cfg.middleware = loaded.middleware
+              %i[sources pages_dir cache_dir navigation bootstrap middleware name components_dir extension public_dir
+                 migrations_dir database port].each { |key| cfg.public_send("#{key}=", loaded.public_send(key)) }
             else
               cfg.sources = %w[app/views/lyn app/components]
               cfg.pages_dir = "app/views/lyn/pages"

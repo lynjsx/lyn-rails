@@ -2,6 +2,7 @@
 
 require "json"
 require "fileutils"
+require "securerandom"
 require_relative "../lyn_ruby"
 require_relative "lsp/server"
 require_relative "scaffold"
@@ -52,12 +53,18 @@ module Lyn
         print_help
         cmd == "help" || cmd == "-h" || cmd == "--help" ? 0 : 1
       end
+    rescue ConfigError, CompileError => e
+      warn "[lyn-ruby] #{e.message}"
+      1
+    rescue Db::Error => e
+      warn "[lyn-ruby] #{Config.log_message(e.message)}"
+      1
     end
 
     private
 
     # Options without a value: `queue:work --once my_app` is --once, then the folder my_app
-    FLAGS = %w[once all json hot no-hot prod sql force public].freeze
+    FLAGS = %w[once all json hot no-hot prod sql force public virtual minimal api saas].freeze
 
     def parse_opts(args)
       opts = {}
@@ -89,27 +96,65 @@ module Lyn
       pos, opts = parse_opts(@argv)
       dir = pos.first
       unless dir
-        warn "Usage: lynr new <directory> [--preset=minimal|api|saas]"
+        warn "Usage: lynr new <directory> [--preset=minimal|api|saas] [--ext=#{SourceFile::EXTENSIONS.join('|')}]"
         return 1
       end
       preset = (opts["preset"] || PRESETS.find { |p| opts[p] } || "minimal").to_s
-      unknown = opts.keys - ["preset", *PRESETS]
+      unknown = opts.keys - ["preset", "ext", *PRESETS]
       unless PRESETS.include?(preset) && unknown.empty?
         warn "Unknown #{unknown.empty? ? "preset '#{preset}'" : "option --#{unknown.first}"}: presets are #{PRESETS.join(', ')}"
         return 1
       end
 
+      ext = (opts["ext"] || SourceFile::EXTENSIONS.first).to_s.delete_prefix(".")
+      unless SourceFile::EXTENSIONS.include?(ext)
+        warn "Unknown extension '#{ext}': --ext is #{SourceFile::EXTENSIONS.join(' or ')}"
+        return 1
+      end
+
       target = File.expand_path(dir)
-      FileUtils.mkdir_p(File.join(target, "ui/pages"))
-      FileUtils.mkdir_p(File.join(target, "public"))
+      if File.exist?(target) && !File.directory?(target)
+        warn "#{target} is a file: name a new folder, or the folder of an app"
+        return 1
+      end
+      name = app_name(target)
+      # The standard layout of every Lyn port (docs/project-structure.md); empty folders keep a .gitkeep
+      %w[ui/pages ui/components public database/migrations app].each { |d| FileUtils.mkdir_p(File.join(target, d)) }
 
       write_new(File.join(target, "lyn.json"), JSON.pretty_generate(
-        sources: ["ui"],
-        pages: "ui/pages",
-        cache: ".lyn-cache",
-        navigation: "spa",
-        public: "public"
+        "name" => name,
+        "sources" => ["ui"],
+        "pages" => "ui/pages",
+        "components" => "ui/components",
+        "extension" => ext,
+        "public" => "public",
+        "cache" => ".lyn-cache",
+        "navigation" => "spa",
+        "bootstrap" => "app/boot.rb",
+        "database" => "database/app.sqlite",
+        "migrations" => "database/migrations",
+        "port" => 8080
       ) + "\n")
+
+      made_env = write_new(File.join(target, ".env"), <<~ENV)
+        APP_ENV=local
+        APP_NAME=#{name.dump}
+        # Signs sessions and tokens: keep it secret, and set another one in production (LYN_APP_SECRET wins over it)
+        APP_KEY=#{SecureRandom.hex(32)}
+        # The default SQLite database (lyn.json "database"); app/boot.rb may connect another one
+        DB_DATABASE=database/app.sqlite
+      ENV
+      File.chmod(0o600, File.join(target, ".env")) if made_env
+
+      write_new(File.join(target, ".gitignore"), <<~GITIGNORE)
+        .env
+        .lyn-cache/
+        database/*.sqlite
+        database/*.sqlite-*
+        /tmp/
+      GITIGNORE
+
+      write_boot(target, preset)
 
       write_new(File.join(target, "public/style.css"), <<~CSS)
         body { font-family: system-ui, -apple-system, sans-serif; margin: 0; background: #0f172a; color: #e2e8f0; }
@@ -121,13 +166,13 @@ module Lyn
         input { background: #0f172a; border: 1px solid #475569; color: #f8fafc; padding: 8px 12px; border-radius: 6px; }
       CSS
 
-      write_new(File.join(target, "ui/pages/layout.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/layout.#{ext}"), <<~LYNR)
         def Layout(children:)
           Page.head('<link rel="stylesheet" href="/style.css">')
           return (
             <div>
               <header>
-                <strong>lyn-ruby</strong>
+                <strong>#{name.gsub(/[<>{}&"]/, '')}</strong>
                 <a href="/">Home</a>
                 <a href="/about">About</a>
               </header>
@@ -137,7 +182,15 @@ module Lyn
         end
       LYNR
 
-      write_new(File.join(target, "ui/pages/index.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/components/counter.#{ext}"), <<~'LYNR')
+        # A component: use it as <Counter /> on any page (start: the first value)
+        def Counter(start: 0)
+          count = state(start)
+          return <button onClick={-> { count += 1 }}>Clicked {count} times</button>
+        end
+      LYNR
+
+      write_new(File.join(target, "ui/pages/index.#{ext}"), <<~'LYNR')
         def greet_server(name)
           clean = name.to_s.strip
           clean = "Rubyist" if clean.empty?
@@ -146,15 +199,13 @@ module Lyn
 
         def Index
           Page.title("Welcome to lyn-ruby")
-          count = state(0)
           name = state("Rails Dev")
           reply = state("")
 
           return (
             <section class="card">
               <h1>Welcome to lyn-ruby</h1>
-              <p>Clicked <strong>{count}</strong> times.</p>
-              <button onClick={-> { count += 1 }}>Increment</button>
+              <Counter />
               <hr />
               <div style="display:flex;gap:8px;margin-top:12px">
                 <input value={name} onInput={->(e) { name = e.target.value }} />
@@ -166,7 +217,7 @@ module Lyn
         end
       LYNR
 
-      write_new(File.join(target, "ui/pages/about.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/about.#{ext}"), <<~'LYNR')
         def About
           Page.title("About — lyn-ruby")
           return (
@@ -178,16 +229,50 @@ module Lyn
         end
       LYNR
 
-      write_preset(target, preset)
+      write_preset(target, preset, ext)
+      %w[database/migrations public].each do |d|
+        folder = File.join(target, d)
+        File.write(File.join(folder, ".gitkeep"), "") if Dir.empty?(folder)
+      end
       puts "Created lyn-ruby app in #{target} (preset: #{preset})"
-      puts "Run: #{preset == 'saas' ? "lynr migrate #{dir} && " : ''}lynr serve #{dir}"
+      shown = dir.match?(%r{\A[\w./~-]+\z}) ? dir : "'#{dir.gsub("'", %q('\\\\''))}'" # (a name with a space, as a shell takes it)
+      puts "Run: #{preset == 'saas' ? "lynr migrate #{shown} && " : ''}lynr serve #{shown}"
       0
+    rescue Errno::EACCES, Errno::EPERM, Errno::EROFS, Errno::ENOSPC, Errno::ENOTDIR, Errno::EEXIST => e
+      warn "Can't write the app in #{target}: #{e.message}"
+      1
     end
 
-    def write_preset(target, preset)
+    # The bootstrap, written once: an app that has one keeps it as it is, also one whose lyn.json names another file
+    def write_boot(target, preset)
+      named = Config.load_file(target).bootstrap
+      return warn("Kept the app's own bootstrap, #{named}: app/boot.rb was not written") unless named == "app/boot.rb"
+      code = <<~'RUBY'
+        # Runs once per process (lynr serve, lynr migrate, lynr queue:work), before the pages: .env, the database, auth.
+        # Without a Lyn::Db.connect here, lyn.json "database" (database/app.sqlite) is the database.
+        Lyn::Env.load(File.expand_path("../.env", __dir__)) if File.exist?(File.expand_path("../.env", __dir__))
+      RUBY
+      if preset == "saas"
+        code += <<~'RUBY'
+          Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__), wal: true, foreign_keys: true)
+          Lyn::Queue.use_database
+          Lyn::Live.use_database
+        RUBY
+      end
+      write_new(File.join(target, "app/boot.rb"), code)
+    end
+
+    # "my-shop" names the app "My Shop"
+    def app_name(target)
+      words = File.basename(target).split(/[^A-Za-z0-9]+/).reject(&:empty?)
+      words.empty? ? "My App" : words.map { |w| w[0].upcase + w[1..] }.join(" ")
+    end
+
+    def write_preset(target, preset, ext)
       return if preset == "minimal"
       if preset == "api"
-        write_new(File.join(target, "ui/api.lynr"), <<~'LYNR')
+        FileUtils.mkdir_p(File.join(target, "ui/api"))
+        write_new(File.join(target, "ui/api/health.#{ext}"), <<~'LYNR')
           route "/api/health", method: "GET"
           def health
             { "ok" => true, "time" => Time.now.utc.iso8601 }
@@ -200,20 +285,12 @@ module Lyn
         LYNR
         return
       end
-      # saas: a database, migrations, sign-up / sign-in / sign-out and a page only signed-in users see
-      FileUtils.mkdir_p(File.join(target, "db/migrations"))
+      # saas: the database with WAL and foreign keys, migrations, sign-up / sign-in / sign-out and a page only
+      # signed-in users see
       FileUtils.mkdir_p(File.join(target, "ui/pages/auth"))
-      json = JSON.parse(File.read(File.join(target, "lyn.json")))
-      json["bootstrap"] = "bootstrap.rb"
-      File.write(File.join(target, "lyn.json"), JSON.pretty_generate(json) + "\n")
-      write_new(File.join(target, "bootstrap.rb"), <<~'RUBY')
-        # Runs once per process (lynr serve, lynr migrate, lynr queue:work)
-        Lyn::Env.load(File.join(__dir__, ".env")) if File.exist?(File.join(__dir__, ".env"))
-        Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true, foreign_keys: true)
-        Lyn::Queue.use_database
-        Lyn::Live.use_database
-      RUBY
-      write_new(File.join(target, "db/migrations/#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_users.rb"), <<~'RUBY')
+      users = Dir.glob("*_create_users.{rb,sql}", base: File.join(target, "database/migrations")).first
+      warn "Kept the existing #{File.join(target, 'database/migrations', users)}" if users
+      users || write_new(File.join(target, "database/migrations/#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_users.rb"), <<~'RUBY')
         Lyn::Db.migration do
           up do |schema|
             schema.create("users") do |t|
@@ -228,7 +305,8 @@ module Lyn
           down { |schema| schema.drop("users") }
         end
       RUBY
-      write_new(File.join(target, "ui/api_auth.lynr"), <<~'LYNR')
+      FileUtils.mkdir_p(File.join(target, "ui/api"))
+      write_new(File.join(target, "ui/api/auth.#{ext}"), <<~'LYNR')
         rate_limit max: 5, per: 60
         route "/signup", method: "POST"
         def signup(email, password)
@@ -251,7 +329,7 @@ module Lyn
           Lyn::Http::Response.redirect("/")
         end
       LYNR
-      write_new(File.join(target, "ui/pages/auth/login.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/auth/login.#{ext}"), <<~'LYNR')
         def Login(error: false)
           Page.title("Sign in")
           return (
@@ -266,7 +344,7 @@ module Lyn
           )
         end
       LYNR
-      write_new(File.join(target, "ui/pages/auth/signup.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/auth/signup.#{ext}"), <<~'LYNR')
         def Signup
           Page.title("Create an account")
           return (
@@ -279,7 +357,7 @@ module Lyn
           )
         end
       LYNR
-      write_new(File.join(target, "ui/pages/dashboard.lynr"), <<~'LYNR')
+      write_new(File.join(target, "ui/pages/dashboard.#{ext}"), <<~'LYNR')
         auth
         def Dashboard
           Page.title("Dashboard")
@@ -343,9 +421,7 @@ module Lyn
              else
                "-- SQL that makes the change\n\n-- down\n-- SQL that undoes it\n"
              end
-      write_new(path, body)
-      puts "Created #{path}"
-      0
+      created(path, body)
     end
 
     def ruby_migration(table, columns = [])
@@ -369,83 +445,56 @@ module Lyn
       root = File.expand_path(pos[1] || Dir.pwd)
       cfg = Config.load_file(root)
       snake = name.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
+      folders = raw.split("/")[0...-1].reject(&:empty?)
+      if folders.any? { |f| f.start_with?(".") }
+        warn "Name a page inside the pages folder: #{raw}"
+        return 1
+      end
+      # Folders are lowercase like the files in them ("Admin/Users" is admin/users.lynr): the URL comes from the path
+      folders = folders.map { |f| f.match?(/\A[A-Za-z0-9_-]+\z/) ? f.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase : f }
       path, body = case kind
                    when "page"
-                     dir = File.join(cfg.pages_path || File.join(root, "ui/pages"), *raw.split("/")[0...-1])
-                     [File.join(dir, "#{snake}.lynr"), "def #{name}\n  Page.title(\"#{name}\")\n  return <section><h1>#{name}</h1></section>\nend\n"]
+                     dir = File.join(cfg.pages_path || File.join(root, "ui/pages"), *folders)
+                     [SourceFile.target(dir, snake, cfg.extension), "def #{name}\n  Page.title(\"#{name}\")\n  return <section><h1>#{name}</h1></section>\nend\n"]
                    when "component"
-                     [File.join(root, cfg.sources.first.to_s, "components", "#{snake}.lynr"),
+                     [SourceFile.target(cfg.components_path, snake, cfg.extension),
                       "def #{name}(children: nil)\n  return <div class=\"#{snake.tr('_', '-')}\">{children}</div>\nend\n"]
                    when "model"
                      [File.join(root, "app/models/#{snake}.rb"),
-                      "class #{name} < Lyn::Db::Model\n  table_name \"#{snake}s\"\n  fillable # :title, :body\n  hidden # :secret_token\nend\n"]
+                      "class #{name} < Lyn::Db::Model\n  table_name \"#{Db.plural(snake)}\"\n  fillable # :title, :body\n  hidden # :secret_token\nend\n"]
                    end
       FileUtils.mkdir_p(File.dirname(path))
-      write_new(path, body)
-      puts "Created #{path}"
-      puts "Require it from bootstrap.rb: require_relative \"app/models/#{snake}\"" if kind == "model"
-      0
+      code = created(path, body)
+      puts "Require it from app/boot.rb: require_relative \"models/#{snake}\"" if kind == "model" && code.zero?
+      code
     end
 
     CRUD_USAGE = "Usage: lynr make:crud <Model> [target] [--fields=title:string,price:float:nullable,status:enum(open|closed)] " \
-                 "[--ability=NAME | --public] [--force]"
+                 "[--ability=NAME | --public] [--virtual] [--force]"
 
     # Reads the table (or makes it, from --fields), and writes ui/pages/<table>.lynr behind sign-in
     def cmd_make_crud
       pos, opts = parse_opts(@argv)
-      unknown = opts.keys - %w[fields ability public force]
+      unknown = opts.keys - %w[fields ability public force virtual]
       if pos.empty? || unknown.any? || (opts["ability"] && opts["public"]) || opts["ability"] == true
         warn "Unknown option --#{unknown.first}" if unknown.any?
         warn CRUD_USAGE
         return 1
       end
-      target = pos[1] || Dir.pwd
-      crud = Scaffold.names(pos[0])
-      fields = opts["fields"] ? Scaffold.parse_fields(opts["fields"]) : nil
-      project = Project.from_config(target)
+      project = Project.from_config(pos[1] || Dir.pwd)
       unless Db.connected?
-        warn "make:crud needs a database: connect one in bootstrap.rb, e.g. Lyn::Db.connect(File.expand_path(\"storage/app.sqlite3\", __dir__))"
+        warn "make:crud needs a database: set \"database\" in lyn.json (lynr new does), or connect one in the " \
+             "bootstrap, e.g. Lyn::Db.connect(File.expand_path(\"../database/app.sqlite\", __dir__))"
         return 1
       end
-      pages = project.config.pages_path
-      raise Scaffold::Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
-      path = File.join(pages, crud.file)
-      raise Scaffold::Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !opts["force"]
-      taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions).select(&:called_from_handlers).map(&:name)
-      clash = [crud.list_fn, crud.save_fn, crud.delete_fn] & taken
-      raise Scaffold::Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
-
-      left_out = []
-      new_table = !Db.table_exists?(crud.table)
-      if new_table
-        raise Scaffold::Error, "There is no table #{crud.table}: say what it holds with --fields=title:string,done:boolean" unless fields
-      elsif fields
-        missing = fields.map(&:name) - Db.columns(crud.table)
-        raise Scaffold::Error, "The table #{crud.table} has no column #{missing.first}" if missing.any?
-      else
-        fields, left_out = Scaffold.read_fields(Db.connection, crud.table)
-      end
-      raise Scaffold::Error, "#{crud.table} has no columns to show: name them with --fields" if fields.empty?
-      crud.fields = fields
-
       guard = opts["public"] ? "" : opts["ability"] ? "auth #{opts['ability'].dump}" : "auth"
-      code = Scaffold.page(crud, guard: guard)
-      Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
-
-      if new_table
-        dir = project.config.migrations_path
-        FileUtils.mkdir_p(dir)
-        file = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_#{crud.table}.rb")
-        write_new(file, ruby_migration(crud.table, Scaffold.migration_columns(fields)))
-        name = File.basename(file, ".rb")
-        _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }
-        Db::Migrator.new.run([[name, up]])
-        puts "Created #{file}, and the table #{crud.table}"
+      res = Scaffold.generate(project, pos[0], fields: opts["fields"], guard: guard, force: !!opts["force"],
+                                               virtual: !!opts["virtual"])
+      puts "Created #{res[:migration]}, and the table #{res[:table]}" if res[:migration]
+      puts "Created #{res[:path]}: open #{res[:route]}"
+      if res[:left_out].any?
+        puts "Left out (name them in --fields if the page may show and change them): #{res[:left_out].join(', ')}"
       end
-      FileUtils.mkdir_p(pages)
-      File.write(path, code)
-      puts "Created #{path}: open #{crud.route}"
-      puts "Left out (name them in --fields if the page may show and change them): #{left_out.join(', ')}" if left_out.any?
       puts opts["public"] ? "Anyone can open it and change the rows." : "It asks for sign-in (#{guard}). Without sign-in in the app yet: lynr new --preset=saas shows one."
       0
     rescue Scaffold::Error => e
@@ -456,40 +505,46 @@ module Lyn
     UI_KIT = File.expand_path("ui_kit", __dir__)
 
     def ui_kit
-      Dir.glob(File.join(UI_KIT, "*.lynr")).sort.to_h { |file| [File.basename(file, ".lynr"), file] }
+      SourceFile.in(UI_KIT).to_h { |file| [SourceFile.name(file), file] }
     end
 
     def cmd_ui_list
-      ui_kit.each { |name, file| puts "#{name.ljust(14)}#{File.foreach(file).first.delete_prefix('#').strip}" }
+      ui_kit.each { |name, file| puts "#{name.ljust(14)}#{File.foreach(file, encoding: "UTF-8").first.delete_prefix('#').strip}" }
       0
     end
 
     # Copies a component of the kit into the app, where it is the app's own file
     def cmd_ui_add
       pos, opts = parse_opts(@argv)
-      name, file = ui_kit.find { |n, _| n.casecmp?(pos[0].to_s) }
+      name = ui_kit.keys.find { |n| n.casecmp?(pos[0].to_s) }
       unless name
         warn "Usage: lynr ui:add <#{ui_kit.keys.join('|')}> [target] [--force]"
         return 1
       end
-      folder = File.join(Config.load_file(pos[1] || Dir.pwd).source_paths.first, "components")
-      path = File.join(folder, "#{name}.lynr")
-      if File.exist?(path) && !opts["force"]
-        warn "#{path} exists already: pass --force to replace it"
-        return 1
-      end
-      FileUtils.mkdir_p(folder)
-      FileUtils.cp(file, path)
+      cfg = Config.load_file(pos[1] || Dir.pwd)
+      path = UiKit.add(name, cfg.components_path, overwrite: !!opts["force"], extension: cfg.extension)
       puts "Created #{path}: use it as <#{name} ... /> on any page"
       0
+    rescue UiKit::Error => e
+      warn e.message.sub("(pass force to overwrite)", "(pass --force to replace it)")
+      1
     end
 
     # Writes a file of the new project, unless there is one already: `lynr new .` in an existing app must not replace
-    # its pages with the sample ones
+    # its pages with the sample ones. Whether it was written.
     def write_new(path, content)
+      path = SourceFile.target(File.dirname(path), SourceFile.name(path), File.extname(path)[1..]) if SourceFile.source?(path)
       File.open(path, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(content) }
+      true
     rescue Errno::EEXIST
       warn "Kept the existing #{path}"
+      false
+    end
+
+    def created(path, content)
+      return 1 unless write_new(path, content)
+      puts "Created #{path}"
+      0
     end
 
     def cmd_serve
@@ -498,17 +553,23 @@ module Lyn
       all_services = at && (@argv[at + 1].nil? || @argv[at + 1].start_with?("--") || File.directory?(@argv[at + 1]))
       @argv.delete_at(at) if all_services
       pos, opts = parse_opts(@argv)
+      $stdout.sync = true # (in a log file or a journal too, the address is there when the server is)
       ENV["LYN_ENV"] = "production" if opts["prod"]
       target = pos.first || Dir.pwd
       host = opts["host"] || "127.0.0.1"
-      port = (opts["port"] || "8080").to_i
+      port = (opts["port"] || Config.load_file(target).serve_port).to_s
+      unless port.match?(/\A\d{1,5}\z/) && port.to_i <= 65_535
+        warn "[lyn-ruby] --port is a number from 1 to 65535 (0: any free port), not #{port}"
+        return 1
+      end
       # Hot reload (and with it Studio and error details) is a development feature: off in production unless
       # --hot asks for it, and even then Studio and error details stay off (Config#debug?, #studio_enabled?)
-      hot = opts["hot"] ? true : (!opts["no-hot"] && !Config.production?)
+      hot = opts["hot"] ? true : (!opts["no-hot"] && :development)
       split_role = opts["split"] || opts["only"]
 
       ENV["LYN_SPLIT_ROLE"] = split_role.to_s if split_role
       app = Http::App.from_config(target, hot: hot)
+      hot = app.project.config.hot_reload
       if split_role
         Split.follow_parent
         puts "Lyn split service role: #{split_role}"
@@ -531,8 +592,12 @@ module Lyn
         puts "[lyn-ruby] production: #{built} of #{all} files from lynr build#{built < all ? ', the others compiled now' : ''}"
       end
       split = start_services(app.project, target, opts, hot) if all_services
-      Http::DevServer.new(app, host: host, port: port).start
+      keep_activity(app.project)&.start if app.project.config.studio_enabled?
+      Http::DevServer.new(app, host: host, port: port.to_i).start
       0
+    rescue Http::DevServer::CannotListen => e
+      warn "[lyn-ruby] #{e.message}"
+      1
     rescue Split::Error => e
       warn "[lyn-ruby] #{e.message}"
       1
@@ -540,10 +605,10 @@ module Lyn
       split&.stop
     end
 
-    # A process for each service of the app that bootstrap.rb gives no address
+    # A process for each service of the app that the bootstrap gives no address
     def start_services(project, target, opts, hot)
       known, missing = project.server_registry.services.keys.sort.partition { |name| Service.registry.key?(name) }
-      known.each { |name| puts "Service #{name.ljust(12)} -> #{Service.registry[name][:urls].join(', ')} (from bootstrap.rb, not started)" }
+      known.each { |name| puts "Service #{name.ljust(12)} -> #{Service.registry[name][:urls].join(', ')} (from #{project.config.bootstrap || 'the environment'}, not started)" }
       if missing.empty?
         puts "--split: no function says service \"name\", so there is nothing to start" if known.empty?
         return nil
@@ -554,11 +619,12 @@ module Lyn
       split
     end
 
-    # Compiles every file for a production start, without running bootstrap.rb: a build machine has no secrets
+    # Compiles every file for a production start, without running the bootstrap: a build machine has no secrets
     def cmd_build
       pos, = parse_opts(@argv)
       project = Project.new(Config.load_file(pos.first || Dir.pwd), load: false)
       errors, compiled = project.build!
+      errors = config_errors(project.config) + errors
       errors.each { |e| warn "#{e.file}:#{e.line}:#{e.col}: #{e.raw_message}" }
       if errors.any?
         warn "Not built: #{errors.length} error(s)"
@@ -585,20 +651,22 @@ module Lyn
       0
     end
 
+    # This process's mails and scheduled runs are for Lyn Studio's Activity pages, in development (Studio::ActivityStore)
+    def keep_activity(project)
+      Studio::ActivityStore.keep_in(project.config.cache_path)
+    end
+
     def cmd_queue_work
       pos, opts = parse_opts(@argv)
       target = pos.first || Dir.pwd
-      Project.from_config(target)
+      keep_activity(Project.from_config(target))
       if opts["once"]
         ran = Queue.work_all
         puts "Processed #{ran.length} job(s)."
         return 0
       end
       puts "Lyn Ruby queue worker started (Ctrl+C to stop)..."
-      loop do
-        job = Queue.work_next
-        sleep(job ? 0.05 : 0.5)
-      end
+      Queue.work
     end
 
     def cmd_queue_status
@@ -627,13 +695,17 @@ module Lyn
         warn "Usage: lynr queue:retry <job_id> [target] | --all"
         return 1
       end
-      ids.each { |i| puts Queue.retry(i) ? "Queued again: #{i}" : "Not a failed job: #{i}" }
-      0
+      ids.count do |i|
+        puts Queue.retry(i) ? "Queued again: #{i}" : "Not a failed job: #{i}"
+      rescue StandardError => e # (the others are still put back)
+        warn "Couldn't put back #{i}: #{e.message.lines.first.to_s.strip}"
+        true
+      end.zero? ? 0 : 1
     end
 
     def cmd_schedule_work
       pos, _opts = parse_opts(@argv)
-      Project.from_config(pos.first || Dir.pwd)
+      keep_activity(Project.from_config(pos.first || Dir.pwd))
       puts "Lyn Ruby scheduler started: #{Schedule.tasks.length} task(s), checked every minute (Ctrl+C to stop)..."
       Schedule.work
       0
@@ -644,19 +716,26 @@ module Lyn
       Project.from_config(pos.first || Dir.pwd)
       puts "No scheduled tasks." if Schedule.tasks.empty?
       Schedule.tasks.each do |t|
+        why = Schedule.problem_of(t)
         nxt = Schedule.next_runs(t).first
         flags = [t.timezone && "tz #{t.timezone.respond_to?(:name) ? t.timezone.name : t.timezone}",
-                 t.without_overlapping && "no overlap"].compact.join(", ")
-        puts format("%-24s %-16s next %s%s", t.name, t.expression, nxt ? nxt.strftime("%Y-%m-%d %H:%M") : "-",
+                 t.without_overlapping && "no overlap"].select(&:itself).join(", ")
+        puts format("%-24s %-16s %s%s", t.name, t.expression, why ? "never: #{why}" : "next #{nxt ? nxt.strftime('%Y-%m-%d %H:%M') : '-'}",
                     flags.empty? ? "" : "  (#{flags})")
       end
       0
     end
 
+    # --studio=FILE is Studio's Run now: one task, its id and its result in the file
     def cmd_schedule_run
-      pos, _opts = parse_opts(@argv)
+      pos, opts = parse_opts(@argv)
       target = pos.first || Dir.pwd
-      Project.from_config(target)
+      project = Project.from_config(target)
+      keep_activity(project)
+      if opts["studio"].is_a?(String)
+        Studio::TaskRuns.child(project, opts["studio"])
+        return 0
+      end
       ran = Schedule.run_due!
       puts ran.empty? ? "No scheduled tasks due." : "Ran scheduled task(s): #{ran.join(', ')}"
       0
@@ -668,7 +747,7 @@ module Lyn
       fmt = opts["format"] || "text"
       cfg = Config.load_file(target)
       project = Project.new(cfg)
-      errors = project.check!
+      errors = config_errors(cfg) + project.check!
 
       if errors.empty?
         comp_count = project.components.size
@@ -755,7 +834,12 @@ module Lyn
       project = Project.from_config(target)
       count = project.write_cache!
       puts "Compiled #{count} files into #{project.config.cache_path}"
-      0
+      project.config.problems.empty? ? 0 : 1 # (Config has said what is wrong in lyn.json)
+    end
+
+    # What is wrong in lyn.json, as an error of that file
+    def config_errors(cfg)
+      cfg.problems.map { |text| CompileError.new(text, file: File.join(cfg.root, "lyn.json")) }
     end
 
     def cmd_clear
@@ -777,14 +861,14 @@ module Lyn
         lyn-ruby #{Lyn::VERSION} — JSX-in-Ruby (.lynr) reactive components for Rails & standalone Rack
 
         Usage:
-          lynr new <dir> [--preset=minimal|api|saas]  Scaffold a new lyn-ruby project
+          lynr new <dir> [--preset=minimal|api|saas] [--ext=lynr|lrb]  Scaffold a new lyn-ruby project
           lynr serve [target] [--port 8080]      Start dev server with hot reload
           lynr build [target]                    Compile every file for production
           lynr serve [target] --prod [--host 0.0.0.0]  Production: from the build, no hot reload, Studio or error details
           lynr serve [target] --split [--replicas=N] [--split-port=N]  The app, and a process for each of its services
           lynr serve [target] --split=billing    Run as one service: takes only signed calls from the other nodes
           lynr split:plan [target] [--json]      The app's services and their functions
-          lynr check [target] [--format=text]    Static-check all .lynr files (text|json|github)
+          lynr check [target] [--format=text]    Static-check all .lynr and .lrb files (text|json|github)
           lynr list [target] [--json]            List pages, endpoints, components, and server RPCs
           lynr compile <file.lynr>               Inspect compiled Ruby & JS for a single .lynr file
           lynr cache [target] / clear [target]   Precompile or clear .lyn-cache
@@ -794,12 +878,12 @@ module Lyn
           lynr schedule:run [target]             Execute due cron scheduled tasks (once, from cron)
           lynr schedule:work [target]            Run due tasks every minute (a long-running process)
           lynr schedule:list [target]            Scheduled tasks and their next run
-          lynr migrate [target]                  Run pending db/migrations/*.rb and *.sql
+          lynr migrate [target]                  Run pending database/migrations/*.rb and *.sql
           lynr migrate:rollback [target] [--steps N]  Undo the last batch (their down steps)
           lynr migrate:status [target]           Ran and pending migrations
           lynr make:migration <name> [target] [--sql]  New timestamped migration (Ruby, or SQL)
           lynr make:page|component|model <Name> [target]  New page / component / model file
-          lynr make:crud <Model> [target] [--fields=title:string,done:boolean] [--ability=NAME | --public] [--force]
+          lynr make:crud <Model> [target] [--fields=title:string,done:boolean] [--ability=NAME | --public] [--virtual] [--force]
                                                  A page to list, edit and delete a table's rows, behind sign-in
           lynr ui:list                           The components of the UI kit
           lynr ui:add <Component> [target] [--force]  Copy one into ui/components

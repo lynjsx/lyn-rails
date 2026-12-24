@@ -112,9 +112,8 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
       assert_includes out, "Processed 1 job(s)."
 
       slept = false
-      cli_worker = Lyn::Cli.new([dir])
-      cli_worker.define_singleton_method(:sleep) { |_| slept = true; raise StopIteration }
-      capture_io { cli_worker.send(:cmd_queue_work) }
+      Lyn::Queue.manager.define_singleton_method(:sleep) { |_| slept = true; throw :stopped }
+      capture_io { catch(:stopped) { Lyn::Cli.new([dir]).send(:cmd_queue_work) } }
       assert slept
 
       # `schedule:run` with no due tasks and with a due task
@@ -409,8 +408,8 @@ class CliLspStudioProjectCoverageTest < Minitest::Test
       File.write(File.join(dir, "ui/pages/bad_syntax.lynr"), "def BadSyntax\n  <div></span>\nend\n")
       r_diag = app.handle(Lyn::Http::Request.build(method: "GET", path: "/_lyn/studio/api/diagnostics", headers: { "Host" => "localhost" }, remote_addr: "127.0.0.1"))
       diag = JSON.parse(r_diag.body_string)
-      assert_equal false, diag["ok"]
-      assert_equal 1, diag["errors"].size
+      assert_equal 1, diag["problems"].size
+      assert_equal "ui/pages/bad_syntax.lynr", diag["problems"][0]["file"]
     end
   end
 end

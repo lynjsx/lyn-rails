@@ -76,7 +76,7 @@ module DevApp
   def admin(app, method, path, body = nil, headers: {}, cookie: nil, host: "localhost:8080", **opts)
     sent = { "Host" => host, "X-Lyn-Admin" => "1", "Content-Type" => "application/json" }
     sent["Cookie"] = cookie if cookie
-    ask(app, method, "/_lyn/admin#{path}", sent.merge(headers), body.nil? ? "" : JSON.generate(body), **opts)
+    ask(app, method, "/_lyn/admin#{path}", sent.merge(headers), body.nil? || body.is_a?(String) ? body.to_s : JSON.generate(body), **opts)
   end
 
   def parse(res) = JSON.parse(res.body_string)

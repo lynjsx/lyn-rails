@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "monitor"
 require "time"
 require_relative "auth"
 require_relative "db"
@@ -45,6 +46,7 @@ module Lyn
     TABLE_USER_ROLES = "lyn_user_roles"
 
     @mutex = Mutex.new
+    MEMORY = Monitor.new
     @defined = {}
     @resolver = nil
     @cache = {}
@@ -212,8 +214,9 @@ module Lyn
       def has_tables?
         return false unless db_available?
 
-        Lyn::Db.table_exists?(TABLE_ROLES) && Lyn::Db.table_exists?(TABLE_ROLE_PERMISSIONS)
-      rescue StandardError
+        [TABLE_ROLES, TABLE_ROLE_PERMISSIONS].all? { |table| Lyn::Db.connection.table_there?(table) }
+      rescue StandardError => e
+        Lyn::Db.out_of_reach(e)
         false
       end
 
@@ -228,80 +231,28 @@ module Lyn
         return :db if @mutex.synchronize { @tables_ensured } && has_tables?
 
         conn = Lyn::Db.connection
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_PERMISSIONS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            perm_key TEXT NOT NULL UNIQUE,
-            label TEXT NOT NULL DEFAULT '',
-            category TEXT NOT NULL DEFAULT 'General',
-            description TEXT,
-            is_custom INTEGER NOT NULL DEFAULT 1,
-            created_at TEXT,
-            updated_at TEXT
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_ROLES} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            slug TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            description TEXT,
-            is_system INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT,
-            updated_at TEXT
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_ROLE_PERMISSIONS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            role_id INTEGER NOT NULL,
-            permission_key TEXT NOT NULL,
-            UNIQUE(role_id, permission_key)
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_GROUPS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            slug TEXT NOT NULL UNIQUE,
-            name TEXT NOT NULL,
-            description TEXT,
-            created_at TEXT,
-            updated_at TEXT
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_GROUP_MEMBERS} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id INTEGER NOT NULL,
-            user_id TEXT NOT NULL,
-            UNIQUE(group_id, user_id)
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_GROUP_ROLES} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            group_id INTEGER NOT NULL,
-            role_id INTEGER NOT NULL,
-            UNIQUE(group_id, role_id)
-          );
-        SQL
-
-        conn.execute(<<~SQL)
-          CREATE TABLE IF NOT EXISTS #{TABLE_USER_ROLES} (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id TEXT NOT NULL,
-            role_id INTEGER NOT NULL,
-            UNIQUE(user_id, role_id)
-          );
-        SQL
-
-        @mutex.synchronize { @tables_ensured = true }
+        own_tables(conn).each { |name, columns| conn.make_table(name) { conn.execute("CREATE TABLE IF NOT EXISTS #{name} (#{columns});") } }
+        # (made in a transaction, they may be gone again)
+        @mutex.synchronize { @tables_ensured = true } unless conn.in_transaction?
         :db
+      end
+
+      # An id is never given again: SQLite would give a deleted role's to the next one
+      def own_tables(conn)
+        id = { postgres: "id BIGSERIAL PRIMARY KEY", mysql: "id BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY" }
+             .fetch(conn.dialect, "id INTEGER PRIMARY KEY AUTOINCREMENT")
+        key = conn.dialect == :mysql ? "VARCHAR(191)" : "TEXT" # (MySQL can't index a TEXT, nor give it a default)
+        times = "created_at TEXT, updated_at TEXT"
+        {
+          TABLE_PERMISSIONS => "#{id}, perm_key #{key} NOT NULL UNIQUE, label #{key} NOT NULL DEFAULT '', category #{key} NOT NULL DEFAULT 'General', " \
+                               "description TEXT, is_custom INTEGER NOT NULL DEFAULT 1, #{times}",
+          TABLE_ROLES => "#{id}, slug #{key} NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT, is_system INTEGER NOT NULL DEFAULT 0, #{times}",
+          TABLE_ROLE_PERMISSIONS => "#{id}, role_id INTEGER NOT NULL, permission_key #{key} NOT NULL, UNIQUE(role_id, permission_key)",
+          TABLE_GROUPS => "#{id}, slug #{key} NOT NULL UNIQUE, name TEXT NOT NULL, description TEXT, #{times}",
+          TABLE_GROUP_MEMBERS => "#{id}, group_id INTEGER NOT NULL, user_id #{key} NOT NULL, UNIQUE(group_id, user_id)",
+          TABLE_GROUP_ROLES => "#{id}, group_id INTEGER NOT NULL, role_id INTEGER NOT NULL, UNIQUE(group_id, role_id)",
+          TABLE_USER_ROLES => "#{id}, user_id #{key} NOT NULL, role_id INTEGER NOT NULL, UNIQUE(user_id, role_id)"
+        }
       end
 
       # -----------------------------------------------------------------------
@@ -350,13 +301,12 @@ module Lyn
         # 1. Scan every `.lynr` source file for JSX `permission="..."`, `is_allowed(...)`, `isAllowed(...)`, `Permissions.allowed?(...)`
         files = project.compiled_files.keys.dup
         project.config.source_paths.each do |dir|
-          next unless Dir.exist?(dir)
-          Dir.glob(File.join(dir, "**", "*.lynr")).sort.each { |f| files << File.expand_path(f) }
+          files.concat(SourceFile.in(dir))
         end
 
         files.uniq.each do |abs_path|
           next unless File.file?(abs_path)
-          code = File.read(abs_path, encoding: "UTF-8")
+          code = File.read(abs_path, encoding: "UTF-8").scrub
           next if code.empty?
 
           rel = rel_of.call(abs_path)
@@ -541,27 +491,53 @@ module Lyn
       end
 
       def delete_custom_permission(key)
-        ensure_tables!
         clean = normalize_key(key)
         return false if clean.empty?
 
-        deleted = false
-        if use_db?
-          existing = Lyn::Db.table(TABLE_PERMISSIONS).where("perm_key", clean).first
-          if existing
-            Lyn::Db.table(TABLE_PERMISSIONS).where("perm_key", clean).delete
-            deleted = true
+        together do
+          deleted = false
+          if use_db?
+            existing = Lyn::Db.table(TABLE_PERMISSIONS).where("perm_key", clean).first
+            if existing
+              Lyn::Db.table(TABLE_PERMISSIONS).where("perm_key", clean).delete
+              deleted = true
+            end
+            Lyn::Db.table(TABLE_ROLE_PERMISSIONS).where("permission_key", clean).delete
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              deleted = !@mem[:permissions].delete(clean).nil?
+              @mem[:role_permissions].each_value { |arr| arr.delete(clean) }
+            end
           end
-          Lyn::Db.table(TABLE_ROLE_PERMISSIONS).where("permission_key", clean).delete
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            deleted = !@mem[:permissions].delete(clean).nil?
-            @mem[:role_permissions].each_value { |arr| arr.delete(clean) }
-          end
+          deleted
         end
-        clear_cache!
-        deleted
+      end
+
+      # Runs the block's checks and changes as one: in a transaction, or one after the other in this process when the
+      # roles are in its memory. (The sqlite3 command-line tool can't read inside a transaction: there it's the latter)
+      def together(&block)
+        ensure_tables!
+        return MEMORY.synchronize(&block) unless use_db? && Lyn::Db.connection.driver != :sqlite_cli
+        Lyn::Db.connection.transaction(&block)
+      ensure
+        clear_cache! # (another thread may have read the old rows meanwhile)
+      end
+
+      # The ids of roles that exist, each once; ArgumentError for the first that doesn't. A role that isn't there must not
+      # be given out: whoever gets its id later would hand it to these people
+      def require_roles(ids)
+        wanted = Array(ids).reject { |id| id.to_s.strip.empty? }.map { |id| Integer(id.to_s, 10, exception: false) || raise(ArgumentError, "Role ##{id} not found.") }.uniq
+        found = use_db? ? existing_ids(TABLE_ROLES, wanted) : @mutex.synchronize { @mem ? @mem[:roles].keys : [] }
+        unknown = (wanted - found).first
+        raise ArgumentError, "Role ##{unknown} not found." if unknown
+        wanted
+      end
+
+      # ArgumentError when there is no such user group
+      def require_user_group(id)
+        there = use_db? ? existing_ids(TABLE_GROUPS, [id]).any? : @mutex.synchronize { @mem ? @mem[:groups].key?(id) : false }
+        raise ArgumentError, "User group ##{id} not found." unless there
       end
 
       def list_roles
@@ -571,6 +547,7 @@ module Lyn
           roles = Lyn::Db.table(TABLE_ROLES).order_by("name", :asc).get
           rp_rows = Lyn::Db.table(TABLE_ROLE_PERMISSIONS).get
           gr_rows = Lyn::Db.table_exists?(TABLE_GROUP_ROLES) ? Lyn::Db.table(TABLE_GROUP_ROLES).get : []
+          known = existing_ids(TABLE_GROUPS, gr_rows.map { |gr| gr["group_id"].to_i })
 
           perms_by_role = Hash.new { |h, k| h[k] = [] }
           rp_rows.each { |rp| perms_by_role[rp["role_id"].to_i] << rp["permission_key"].to_s }
@@ -581,7 +558,7 @@ module Lyn
           roles.map do |r|
             rid = r["id"].to_i
             perms = normalize_list(perms_by_role[rid])
-            gids = groups_by_role[rid].uniq
+            gids = groups_by_role[rid].uniq & known
             {
               "id" => rid,
               "slug" => r["slug"].to_s,
@@ -629,7 +606,6 @@ module Lyn
       end
 
       def create_role(name, slug: nil, description: "", permissions: [], is_system: false)
-        ensure_tables!
         clean_name = name.to_s.strip
         raise ArgumentError, "Role name is required." if clean_name.empty?
 
@@ -638,138 +614,142 @@ module Lyn
         now = Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
         id = nil
 
-        if use_db?
-          if Lyn::Db.table(TABLE_ROLES).where("slug", clean_slug).first
-            raise ArgumentError, "Role slug '#{clean_slug}' already exists."
-          end
-          id = Lyn::Db.table(TABLE_ROLES).insert(
-            "slug" => clean_slug,
-            "name" => clean_name,
-            "description" => description.to_s.strip,
-            "is_system" => is_system ? 1 : 0,
-            "created_at" => now
-          )
-          unless id.is_a?(Integer)
-            row = Lyn::Db.table(TABLE_ROLES).where("slug", clean_slug).first
-            id = row["id"].to_i
-          end
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            if @mem[:roles].values.any? { |r| r["slug"] == clean_slug }
+        together do
+          if use_db?
+            if Lyn::Db.table(TABLE_ROLES).where("slug", clean_slug).first
               raise ArgumentError, "Role slug '#{clean_slug}' already exists."
             end
-            id = (@mem[:role_seq] += 1)
-            @mem[:roles][id] = {
-              "id" => id,
+            id = Lyn::Db.table(TABLE_ROLES).insert(
               "slug" => clean_slug,
               "name" => clean_name,
               "description" => description.to_s.strip,
-              "is_system" => !!is_system
-            }
-            @mem[:role_permissions][id] = []
+              "is_system" => is_system ? 1 : 0,
+              "created_at" => now
+            )
+            unless id.is_a?(Integer)
+              row = Lyn::Db.table(TABLE_ROLES).where("slug", clean_slug).first
+              id = row["id"].to_i
+            end
+            # A row that names this id is older than the role: whoever it is for wasn't given this role
+            [TABLE_ROLE_PERMISSIONS, TABLE_GROUP_ROLES, TABLE_USER_ROLES].each { |table| Lyn::Db.table(table).where("role_id", id).delete }
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              if @mem[:roles].values.any? { |r| r["slug"] == clean_slug }
+                raise ArgumentError, "Role slug '#{clean_slug}' already exists."
+              end
+              id = (@mem[:role_seq] += 1)
+              @mem[:roles][id] = {
+                "id" => id,
+                "slug" => clean_slug,
+                "name" => clean_name,
+                "description" => description.to_s.strip,
+                "is_system" => !!is_system
+              }
+              @mem[:role_permissions][id] = []
+            end
           end
-        end
 
-        set_role_permissions(id, permissions) unless Array(permissions).empty?
-        clear_cache!
-        get_role(id)
+          set_role_permissions(id, permissions) unless Array(permissions).empty?
+          get_role(id)
+        end
       end
 
       def update_role(id, name: nil, description: nil, permissions: nil, slug: nil)
-        ensure_tables!
         rid = id.to_i
         clean_name = name.to_s.strip
         raise ArgumentError, "Role name is required." if clean_name.empty?
 
         now = Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
 
-        if use_db?
-          existing = Lyn::Db.table(TABLE_ROLES).where("id", rid).first
-          raise ArgumentError, "Role ##{rid} not found." unless existing
-
-          upd = {
-            "name" => clean_name,
-            "description" => description.nil? ? existing["description"].to_s : description.to_s.strip,
-            "updated_at" => now
-          }
-          if slug && !slug.to_s.strip.empty?
-            clean_slug = slugify(slug)
-            clash = Lyn::Db.table(TABLE_ROLES).where("slug", clean_slug).first
-            if clash && clash["id"].to_i != rid
-              raise ArgumentError, "Role slug '#{clean_slug}' is already in use."
-            end
-            upd["slug"] = clean_slug
-          end
-          Lyn::Db.table(TABLE_ROLES).where("id", rid).update(upd)
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            existing = @mem[:roles][rid]
+        together do
+          if use_db?
+            existing = Lyn::Db.table(TABLE_ROLES).where("id", rid).first
             raise ArgumentError, "Role ##{rid} not found." unless existing
 
+            upd = {
+              "name" => clean_name,
+              "description" => description.nil? ? existing["description"].to_s : description.to_s.strip,
+              "updated_at" => now
+            }
             if slug && !slug.to_s.strip.empty?
               clean_slug = slugify(slug)
-              if @mem[:roles].values.any? { |r| r["slug"] == clean_slug && r["id"] != rid }
+              clash = Lyn::Db.table(TABLE_ROLES).where("slug", clean_slug).first
+              if clash && clash["id"].to_i != rid
                 raise ArgumentError, "Role slug '#{clean_slug}' is already in use."
               end
-              existing["slug"] = clean_slug
+              upd["slug"] = clean_slug
             end
-            existing["name"] = clean_name
-            existing["description"] = description.to_s.strip unless description.nil?
-          end
-        end
+            Lyn::Db.table(TABLE_ROLES).where("id", rid).update(upd)
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              existing = @mem[:roles][rid]
+              raise ArgumentError, "Role ##{rid} not found." unless existing
 
-        set_role_permissions(rid, permissions) unless permissions.nil?
-        clear_cache!
-        get_role(rid)
+              if slug && !slug.to_s.strip.empty?
+                clean_slug = slugify(slug)
+                if @mem[:roles].values.any? { |r| r["slug"] == clean_slug && r["id"] != rid }
+                  raise ArgumentError, "Role slug '#{clean_slug}' is already in use."
+                end
+                existing["slug"] = clean_slug
+              end
+              existing["name"] = clean_name
+              existing["description"] = description.to_s.strip unless description.nil?
+            end
+          end
+
+          set_role_permissions(rid, permissions) unless permissions.nil?
+          get_role(rid)
+        end
       end
 
       def set_role_permissions(role_id, permission_keys)
-        ensure_tables!
         rid = role_id.to_i
         clean = normalize_list(Array(permission_keys))
 
-        if use_db?
-          Lyn::Db.table(TABLE_ROLE_PERMISSIONS).where("role_id", rid).delete
-          clean.each do |k|
-            Lyn::Db.table(TABLE_ROLE_PERMISSIONS).insert("role_id" => rid, "permission_key" => k)
+        together do
+          require_roles([rid])
+          if use_db?
+            Lyn::Db.table(TABLE_ROLE_PERMISSIONS).where("role_id", rid).delete
+            clean.each do |k|
+              Lyn::Db.table(TABLE_ROLE_PERMISSIONS).insert("role_id" => rid, "permission_key" => k)
+            end
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              @mem[:role_permissions][rid] = clean.dup
+            end
           end
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            @mem[:role_permissions][rid] = clean.dup
-          end
+          clean
         end
-        clear_cache!
-        clean
       end
 
       def delete_role(id)
-        ensure_tables!
         rid = id.to_i
-        deleted = false
+        together do
+          deleted = false
 
-        if use_db?
-          existing = Lyn::Db.table(TABLE_ROLES).where("id", rid).first
-          Lyn::Db.table(TABLE_ROLE_PERMISSIONS).where("role_id", rid).delete
-          Lyn::Db.table(TABLE_GROUP_ROLES).where("role_id", rid).delete if Lyn::Db.table_exists?(TABLE_GROUP_ROLES)
-          Lyn::Db.table(TABLE_USER_ROLES).where("role_id", rid).delete if Lyn::Db.table_exists?(TABLE_USER_ROLES)
-          if existing
-            Lyn::Db.table(TABLE_ROLES).where("id", rid).delete
-            deleted = true
+          if use_db?
+            existing = Lyn::Db.table(TABLE_ROLES).where("id", rid).first
+            Lyn::Db.table(TABLE_ROLE_PERMISSIONS).where("role_id", rid).delete
+            Lyn::Db.table(TABLE_GROUP_ROLES).where("role_id", rid).delete if Lyn::Db.table_exists?(TABLE_GROUP_ROLES)
+            Lyn::Db.table(TABLE_USER_ROLES).where("role_id", rid).delete if Lyn::Db.table_exists?(TABLE_USER_ROLES)
+            if existing
+              Lyn::Db.table(TABLE_ROLES).where("id", rid).delete
+              deleted = true
+            end
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              deleted = !@mem[:roles].delete(rid).nil?
+              @mem[:role_permissions].delete(rid)
+              @mem[:group_roles].each_value { |arr| arr.delete(rid) }
+              @mem[:user_roles].each_value { |arr| arr.delete(rid) }
+            end
           end
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            deleted = !@mem[:roles].delete(rid).nil?
-            @mem[:role_permissions].delete(rid)
-            @mem[:group_roles].each_value { |arr| arr.delete(rid) }
-            @mem[:user_roles].each_value { |arr| arr.delete(rid) }
-          end
+          deleted
         end
-        clear_cache!
-        deleted
       end
 
       def list_user_groups
@@ -812,7 +792,6 @@ module Lyn
       end
 
       def create_user_group(name, slug: nil, description: "", role_ids: [], member_ids: [])
-        ensure_tables!
         clean_name = name.to_s.strip
         raise ArgumentError, "User group name is required." if clean_name.empty?
 
@@ -821,171 +800,176 @@ module Lyn
         now = Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
         id = nil
 
-        if use_db?
-          if Lyn::Db.table(TABLE_GROUPS).where("slug", clean_slug).first
-            raise ArgumentError, "User group slug '#{clean_slug}' already exists."
-          end
-          id = Lyn::Db.table(TABLE_GROUPS).insert(
-            "slug" => clean_slug,
-            "name" => clean_name,
-            "description" => description.to_s.strip,
-            "created_at" => now
-          )
-          unless id.is_a?(Integer)
-            row = Lyn::Db.table(TABLE_GROUPS).where("slug", clean_slug).first
-            id = row["id"].to_i
-          end
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            if @mem[:groups].values.any? { |g| g["slug"] == clean_slug }
+        together do
+          role_ids = require_roles(role_ids) # (before anything is changed)
+          if use_db?
+            if Lyn::Db.table(TABLE_GROUPS).where("slug", clean_slug).first
               raise ArgumentError, "User group slug '#{clean_slug}' already exists."
             end
-            id = (@mem[:group_seq] += 1)
-            @mem[:groups][id] = {
-              "id" => id,
+            id = Lyn::Db.table(TABLE_GROUPS).insert(
               "slug" => clean_slug,
               "name" => clean_name,
-              "description" => description.to_s.strip
-            }
-            @mem[:group_roles][id] = []
-            @mem[:group_members][id] = []
+              "description" => description.to_s.strip,
+              "created_at" => now
+            )
+            unless id.is_a?(Integer)
+              row = Lyn::Db.table(TABLE_GROUPS).where("slug", clean_slug).first
+              id = row["id"].to_i
+            end
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              if @mem[:groups].values.any? { |g| g["slug"] == clean_slug }
+                raise ArgumentError, "User group slug '#{clean_slug}' already exists."
+              end
+              id = (@mem[:group_seq] += 1)
+              @mem[:groups][id] = {
+                "id" => id,
+                "slug" => clean_slug,
+                "name" => clean_name,
+                "description" => description.to_s.strip
+              }
+              @mem[:group_roles][id] = []
+              @mem[:group_members][id] = []
+            end
           end
-        end
 
-        set_group_roles(id, role_ids) unless Array(role_ids).empty?
-        set_group_members(id, member_ids) unless Array(member_ids).empty?
-        clear_cache!
-        get_user_group(id)
+          set_group_roles(id, role_ids) # (also none: rows that name this id are older than the group)
+          set_group_members(id, member_ids)
+          get_user_group(id)
+        end
       end
 
       def update_user_group(id, name: nil, description: nil, role_ids: nil, member_ids: nil, slug: nil)
-        ensure_tables!
         gid = id.to_i
         clean_name = name.to_s.strip
         raise ArgumentError, "User group name is required." if clean_name.empty?
 
         now = Time.now.utc.strftime("%Y-%m-%d %H:%M:%S")
 
-        if use_db?
-          existing = Lyn::Db.table(TABLE_GROUPS).where("id", gid).first
-          raise ArgumentError, "User group ##{gid} not found." unless existing
-
-          upd = {
-            "name" => clean_name,
-            "description" => description.nil? ? existing["description"].to_s : description.to_s.strip,
-            "updated_at" => now
-          }
-          if slug && !slug.to_s.strip.empty?
-            clean_slug = slugify(slug)
-            clash = Lyn::Db.table(TABLE_GROUPS).where("slug", clean_slug).first
-            if clash && clash["id"].to_i != gid
-              raise ArgumentError, "User group slug '#{clean_slug}' is already in use."
-            end
-            upd["slug"] = clean_slug
-          end
-          Lyn::Db.table(TABLE_GROUPS).where("id", gid).update(upd)
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            existing = @mem[:groups][gid]
+        together do
+          role_ids = require_roles(role_ids) unless role_ids.nil? # (before anything is changed)
+          if use_db?
+            existing = Lyn::Db.table(TABLE_GROUPS).where("id", gid).first
             raise ArgumentError, "User group ##{gid} not found." unless existing
 
+            upd = {
+              "name" => clean_name,
+              "description" => description.nil? ? existing["description"].to_s : description.to_s.strip,
+              "updated_at" => now
+            }
             if slug && !slug.to_s.strip.empty?
               clean_slug = slugify(slug)
-              if @mem[:groups].values.any? { |g| g["slug"] == clean_slug && g["id"] != gid }
+              clash = Lyn::Db.table(TABLE_GROUPS).where("slug", clean_slug).first
+              if clash && clash["id"].to_i != gid
                 raise ArgumentError, "User group slug '#{clean_slug}' is already in use."
               end
-              existing["slug"] = clean_slug
+              upd["slug"] = clean_slug
             end
-            existing["name"] = clean_name
-            existing["description"] = description.to_s.strip unless description.nil?
-          end
-        end
+            Lyn::Db.table(TABLE_GROUPS).where("id", gid).update(upd)
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              existing = @mem[:groups][gid]
+              raise ArgumentError, "User group ##{gid} not found." unless existing
 
-        set_group_roles(gid, role_ids) unless role_ids.nil?
-        set_group_members(gid, member_ids) unless member_ids.nil?
-        clear_cache!
-        get_user_group(gid)
+              if slug && !slug.to_s.strip.empty?
+                clean_slug = slugify(slug)
+                if @mem[:groups].values.any? { |g| g["slug"] == clean_slug && g["id"] != gid }
+                  raise ArgumentError, "User group slug '#{clean_slug}' is already in use."
+                end
+                existing["slug"] = clean_slug
+              end
+              existing["name"] = clean_name
+              existing["description"] = description.to_s.strip unless description.nil?
+            end
+          end
+
+          set_group_roles(gid, role_ids) unless role_ids.nil?
+          set_group_members(gid, member_ids) unless member_ids.nil?
+          get_user_group(gid)
+        end
       end
 
       def set_group_roles(group_id, role_ids)
-        ensure_tables!
         gid = group_id.to_i
-        clean = Array(role_ids).map(&:to_i).select(&:positive?).uniq
+        together do
+          require_user_group(gid)
+          clean = require_roles(role_ids)
 
-        if use_db?
-          Lyn::Db.table(TABLE_GROUP_ROLES).where("group_id", gid).delete
-          clean.each { |rid| Lyn::Db.table(TABLE_GROUP_ROLES).insert("group_id" => gid, "role_id" => rid) }
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            @mem[:group_roles][gid] = clean.dup
+          if use_db?
+            Lyn::Db.table(TABLE_GROUP_ROLES).where("group_id", gid).delete
+            clean.each { |rid| Lyn::Db.table(TABLE_GROUP_ROLES).insert("group_id" => gid, "role_id" => rid) }
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              @mem[:group_roles][gid] = clean.dup
+            end
           end
+          clean
         end
-        clear_cache!
-        clean
       end
 
       def set_group_members(group_id, member_ids)
-        ensure_tables!
         gid = group_id.to_i
         clean = Array(member_ids).map { |v| v.to_s.strip }.reject(&:empty?).uniq
 
-        if use_db?
-          Lyn::Db.table(TABLE_GROUP_MEMBERS).where("group_id", gid).delete
-          clean.each { |uid| Lyn::Db.table(TABLE_GROUP_MEMBERS).insert("group_id" => gid, "user_id" => uid) }
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            @mem[:group_members][gid] = clean.dup
+        together do
+          require_user_group(gid)
+          if use_db?
+            Lyn::Db.table(TABLE_GROUP_MEMBERS).where("group_id", gid).delete
+            clean.each { |uid| Lyn::Db.table(TABLE_GROUP_MEMBERS).insert("group_id" => gid, "user_id" => uid) }
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              @mem[:group_members][gid] = clean.dup
+            end
           end
+          clean
         end
-        clear_cache!
-        clean
       end
 
       def delete_user_group(id)
-        ensure_tables!
         gid = id.to_i
-        deleted = false
+        together do
+          deleted = false
 
-        if use_db?
-          existing = Lyn::Db.table(TABLE_GROUPS).where("id", gid).first
-          Lyn::Db.table(TABLE_GROUP_ROLES).where("group_id", gid).delete if Lyn::Db.table_exists?(TABLE_GROUP_ROLES)
-          Lyn::Db.table(TABLE_GROUP_MEMBERS).where("group_id", gid).delete if Lyn::Db.table_exists?(TABLE_GROUP_MEMBERS)
-          if existing
-            Lyn::Db.table(TABLE_GROUPS).where("id", gid).delete
-            deleted = true
+          if use_db?
+            existing = Lyn::Db.table(TABLE_GROUPS).where("id", gid).first
+            Lyn::Db.table(TABLE_GROUP_ROLES).where("group_id", gid).delete if Lyn::Db.table_exists?(TABLE_GROUP_ROLES)
+            Lyn::Db.table(TABLE_GROUP_MEMBERS).where("group_id", gid).delete if Lyn::Db.table_exists?(TABLE_GROUP_MEMBERS)
+            if existing
+              Lyn::Db.table(TABLE_GROUPS).where("id", gid).delete
+              deleted = true
+            end
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              deleted = !@mem[:groups].delete(gid).nil?
+              @mem[:group_roles].delete(gid)
+              @mem[:group_members].delete(gid)
+            end
           end
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            deleted = !@mem[:groups].delete(gid).nil?
-            @mem[:group_roles].delete(gid)
-            @mem[:group_members].delete(gid)
-          end
+          deleted
         end
-        clear_cache!
-        deleted
       end
 
       def set_user_roles(user_id, role_ids)
-        ensure_tables!
         uid = user_id.to_s.strip
-        clean = Array(role_ids).map(&:to_i).select(&:positive?).uniq
+        together do
+          clean = require_roles(role_ids)
 
-        if use_db?
-          Lyn::Db.table(TABLE_USER_ROLES).where("user_id", uid).delete
-          clean.each { |rid| Lyn::Db.table(TABLE_USER_ROLES).insert("user_id" => uid, "role_id" => rid) }
-        else
-          @mutex.synchronize do
-            init_mem_store!
-            @mem[:user_roles][uid] = clean.dup
+          if use_db?
+            Lyn::Db.table(TABLE_USER_ROLES).where("user_id", uid).delete
+            clean.each { |rid| Lyn::Db.table(TABLE_USER_ROLES).insert("user_id" => uid, "role_id" => rid) }
+          else
+            @mutex.synchronize do
+              init_mem_store!
+              @mem[:user_roles][uid] = clean.dup
+            end
           end
+          clean
         end
-        clear_cache!
-        clean
       end
 
       # Inspects a user's User Groups, effective Roles (with source), and Effective Permissions.
@@ -1011,7 +995,7 @@ module Lyn
         end
 
         if user.nil?
-          matched = Lyn::Auth.impersonatable_accounts(200).find { |u| u[id_col].to_s == uid_str || u["id"].to_s == uid_str }
+          matched = Lyn::Auth.impersonatable_accounts(Lyn::Auth::EVERYONE).find { |u| u[id_col].to_s == uid_str || u["id"].to_s == uid_str }
           user = matched.dup if matched
         end
         user ||= { id_col => user_id }
@@ -1148,7 +1132,7 @@ module Lyn
           "slug" => g["slug"].to_s,
           "name" => g["name"].to_s,
           "description" => g["description"].to_s,
-          "roleIds" => rids,
+          "roleIds" => rids & roles_by_id.keys,
           "roles" => role_objs,
           "memberIds" => mids,
           "memberCount" => mids.length,
@@ -1172,8 +1156,8 @@ module Lyn
 
         if uid && !uid.to_s.empty?
           uid_str = uid.to_s
-          if Lyn::Db.table_exists?(TABLE_GROUP_MEMBERS) && Lyn::Db.table_exists?(TABLE_GROUP_ROLES)
-            gids = Lyn::Db.table(TABLE_GROUP_MEMBERS).where("user_id", uid_str).get.map { |r| r["group_id"].to_i }
+          if [TABLE_GROUPS, TABLE_GROUP_MEMBERS, TABLE_GROUP_ROLES].all? { |table| Lyn::Db.table_exists?(table) }
+            gids = existing_ids(TABLE_GROUPS, Lyn::Db.table(TABLE_GROUP_MEMBERS).where("user_id", uid_str).get.map { |r| r["group_id"].to_i })
             unless gids.empty?
               Lyn::Db.table(TABLE_GROUP_ROLES).where("group_id", "IN", gids).get.each do |gr|
                 role_ids << gr["role_id"].to_i
@@ -1185,6 +1169,7 @@ module Lyn
               role_ids << ur["role_id"].to_i
             end
           end
+          role_ids = existing_ids(TABLE_ROLES, role_ids)
         end
 
         unless role_slug.empty?
@@ -1195,6 +1180,11 @@ module Lyn
         end
 
         role_ids.uniq
+      end
+
+      # Those of the ids that a table has: a row can name a role or a group that is gone
+      def existing_ids(table, ids)
+        ids.empty? ? [] : Lyn::Db.table(table).where("id", "IN", ids.uniq).get.map { |row| row["id"].to_i }
       end
 
       def mem_user_role_ids(user)

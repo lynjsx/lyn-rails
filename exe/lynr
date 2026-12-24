@@ -4,4 +4,10 @@
 $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
 require "lyn/cli"
 
+# Files, folders and what other programs print are UTF-8, also where no locale is set (a service, a container, cron)
+if Encoding.default_external == Encoding::US_ASCII
+  Encoding.default_external = Encoding::UTF_8
+  ARGV.map! { |arg| arg.dup.force_encoding(Encoding::UTF_8) }
+end
+
 exit Lyn::Cli.run(ARGV)

@@ -42,7 +42,7 @@ HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn 
      `{"code":"...","css":"...","version":"..."}` with `cache-control: no-store`, and `hmr.js` automatically falls
      back to polling twice a second.
 3. **Stat-only fingerprints (`Project#hmr_fingerprint`)**:
-   - `code` hashes `(relpath, mtime, size)` for all `.lynr` files in `sources`, `lyn.json`, `bootstrap.rb`, and
+   - `code` hashes `(relpath, mtime, size)` for all `.lynr` files in `sources`, `lyn.json`, `app/boot.rb`, and
      `.rb` files under `ui/`, `app/`, and `lib/` — without compiling anything.
    - `css` hashes `(relpath, mtime, size)` for all `.css` files under `public/`.
 4. **State-preserving live updates**:
@@ -61,7 +61,8 @@ HMR** matching the shared Lyn `hmr.js` protocol across Lyn PHP, Lyn Go, and Lyn 
 
 HMR is strictly a local development feature:
 
-- Passing `--no-hot` to `lynr serve` or running with `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`
+- Passing `--no-hot` to `lynr serve` or running [in production](cli.md#development-or-production),
+  also when only `.env` says so,
   omits `<meta name="lyn-hmr">` and `hmr.js`, keeps static pages at **0 bytes of JS**, and returns `404` for
   `/_lyn/hmr`.
 - Even in development, `/_lyn/hmr` enforces the exact same loopback peer and `Host` checks as Lyn Studio (`403`
@@ -69,8 +70,9 @@ HMR is strictly a local development feature:
 
 ## Unified Lyn Studio (`/_lyn/studio`)
 
-Auto-enabled during development, **Lyn Studio** uses the exact same dark/light Developer Management UI across Lyn
-PHP, Lyn Ruby, Lyn Go, and Lyn Perl. Open it at `http://127.0.0.1:8080/_lyn/studio` while `lynr serve` runs.
+Auto-enabled during development, **Lyn Studio** is the same page in every Lyn port (PHP, Go, Python, Ruby and
+the rest): the same tabs, the same look and the same JSON API, with this port's data and code samples. Open it at
+`http://127.0.0.1:8080/_lyn/studio` while `lynr serve` runs.
 
 It is on whenever hot reload is on: in `lynr serve` (unless you pass `--no-hot`) and in a Rails app in
 development. In Rails you can force it with `Lyn.config.studio = true` or `false`. `lynr serve` prints its address
@@ -84,97 +86,135 @@ when it starts:
 
 ### What each tab shows
 
-- **Overview**: Ruby and `lyn-ruby` versions, file, component (static vs interactive), page, endpoint, server
-  function and live channel counts, and an **Environment** list. The list shows the values loaded from `.env` files
-  with `Lyn::Env.load`, and the variables starting with `LYN_`, `RAILS_`, `RACK_`, `RUBY`, `PORT`, `HOST` and
-  `APP_ENV`. Any whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `KEY`, `CREDENTIAL`, `AUTH`,
-  `PRIVATE`, `DSN` or `DATABASE_URL` arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters
-  are hidden whole), and the password in a URL (`redis://••••@host`) is hidden too. For a value from a `.env` file,
-  **Unmask** shows the full value and **Copy** copies it; both fetch it then from `POST /_lyn/studio/api/env/reveal`,
-  which only Studio's own page can call (`POST`, `X-Lyn-Studio: 1`, same-origin) and which only gives values loaded
-  from `.env` files, never the process environment. A masked value set only in the process environment stays masked.
-- **Routes & RPC**: every page and endpoint with its file and line, and the **RPC Playground**: pick a server
-  function, type its arguments as a JSON array (`["Ada", "Hello"]`), press run, and see the HTTP status, the time
-  in ms and the pretty-printed JSON answer. The playground goes through the real `POST /_lyn/rpc`, so `auth`
-  guards and validation apply as they would for a visitor.
-- **Components**: the component graph. Every component of the project is a box: pages (with their route), layouts
-  and components, in columns from the pages to what they render.
-  - **Renders**: an arrow from a component to each component it uses, labelled with the props it passes
-    (`title, count, children`); tags inside `{...}` (a `.map { }` block, a condition) and attribute values count
-    too. A layout's dashed arrow points to the pages it wraps.
-  - **Contexts**: shared browser state (`cart = context("cart", [])`) and the request's values on the server
-    (`Lyn::Runtime::ContextStore.read(:locale)`) are round boxes. An orange arrow goes from each component that
-    writes a context (a handler assigns to its variable, `cart = cart + [sku]`, or the server calls
-    `ContextStore.set` / `define`, in `bootstrap.rb` too), a dotted one to each component that only reads it. The
-    server value of a key (`ContextStore.set("cart", ...)`, the starting value the islands get) is its own box,
-    `server:cart`, next to the browser's `client:cart`.
-  - Click a box for its details: the props with their defaults (a page's `id: Integer` shows `Integer` as its type),
-    what it renders and with which props, who renders it (and a required prop they leave out), the layouts around
-    it, and its contexts. Clicking a context lists who writes and who reads it.
-  - The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing
-    renders, and files that couldn't be read (with the compile error), are listed when nothing is selected.
-  - The graph is read from the compiler's own analysis of every `.lynr` file (Prism and the JSX parser), so a file
-    with an error is listed and the rest is still drawn. Pages and layouts are found the way the router finds them:
-    `route "..."` above a def, or a file under `pages/`, with the `Layout` of its folder and the folders above it.
-  - A component's `id` is its name, as tags find components by name. A name declared in more than one file (the
-    `Layout` of each folder of `pages/`) gets its file in front: `ui/pages/admin/layout.lynr:Layout`.
-- **Live Hub**: the opened channels and patterns, the current cursor, the 50 most recent events, and a form to
-  **broadcast a test event** to any channel. Try it with the `Ticker` component from the
-  [live() guide](live.md#the-three-ways-to-call-live): send payload `64000` on channel `ticker`, and every open
-  page showing the ticker changes to 64000.
-- **Jobs & Queue**: queued, running, completed and failed job counts, the recent jobs with status and percent, and
-  the failed ones (dead letters) with their errors. See [queue and schedule](queue-and-schedule.md).
-- **Database**: the tables of every connection, their rows (50 a page; passwords, tokens and secrets masked), and the
-  migrations, with a button that runs the pending ones.
-- **Profiler**: the latest HTTP and RPC requests with method, path, status and duration in ms, with a filter for
-  errors (4xx/5xx). Studio's own requests and hot-reload polls are left out.
-- **Diagnostics**: the result of `lynr check` (with file, line and column) and, per `.lynr` file, the bytes of
-  JavaScript it sends to the browser, the runtime modules it uses (`live`, `server`, `blocks`...), the Ruby
-  helpers compiled for the browser, and each component's state and live variables.
+- **Overview**: file, component, page, endpoint and server function counts, the last compile, recent requests and
+  errors, the database, and an **Environment** list. The list shows the values loaded from `.env` files with
+  `Lyn::Env.load`, and the variables starting with `LYN_`, `RAILS_`, `RACK_`, `RUBY`, `PORT`, `HOST` and
+  `APP_`. Any whose name contains `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `KEY`, `CREDENTIAL`, `AUTH`,
+  `PRIVATE`, `DSN` or `DATABASE_URL` arrives with its middle hidden (`sk_l••••••••3f9a`), and the password in a URL
+  is hidden too. For a value from a `.env` file, **Unmask** and **Copy** fetch it from
+  `POST /_lyn/studio/api/env/reveal`, which never gives values set only in the process environment. The **Cache**
+  card lists the keys in `Lyn::Cache` (memory, file or Redis store; never the values) with **Forget** and **Flush**.
+- **Routes & RPC**: every page, endpoint and server function with its parameters, `auth` and `rate_limit` lines, the
+  file and line of a server function and the components that call it; the services of a split app; and the **RPC Playground**,
+  which calls a server function through the real `POST /_lyn/rpc`, so `auth` and validation apply.
+- **Components**: the component graph (below).
+- **Auth & Middleware**: who you are, and **impersonation**: pick an account from the `users` table and Studio
+  signs you in as that user in this browser (a separate signed cookie, never in production), with **Stop**. The
+  route matrix shows each page, endpoint and server function with its `auth`/`rate_limit` lines; then the global
+  middlewares (`app.use`) and the built-in ones.
+- **Database**: the tables and their rows (25 a page; passwords, tokens and secrets
+  masked); the **SQL runner**; the migrations in lyn.json's `migrations` folder with **Run** and **Rollback**; and the
+  queue (counts, jobs, failed jobs with **Retry** and **Forget**, progress, and **Work** to run some jobs now).
+  With several connections (`Lyn::Db.connect(..., name: :reports)`) you choose one above the tables, the SQL and the
+  migrations. A connection that isn't the default one shows no row counts: it may be a very large database. While
+  migrations run on it, `Lyn::Db.connection` and `Lyn::Db.table` in them mean that connection, so the default one isn't
+  touched.
+  The SQL runner runs a read (`SELECT`, `WITH`, `EXPLAIN`, `PRAGMA name`) in a read-only transaction and refuses
+  anything else, or anything it can't be sure of (several statements, comments that MySQL runs, `load_extension`),
+  with "Not run, because ...". Tick **Allow write queries** to run a write.
+- **Activity**: what the app does when nobody looks ([below](#activity-live-events-scheduled-tasks-and-mail)):
+  `live()` channels with their latest events and a form that sends one, the scheduled tasks with **Run now**, and the
+  mail the app sent.
+- **UI & Generator**: the UI kit (**Add** copies `DataTable`, `Pagination` or `VirtualList` to `ui/components/`),
+  the components in lynjsx/ruby-components on GitHub (a preview, a live demo, and **Install**, pinned to the commit
+  you looked at and written to `lyn-ui.lock.json`; see [below](#a-component-from-github-is-someone-elses-code)), the
+  CRUD generator (`lynr make:crud` with a form: a paginated
+  table, or a VirtualList of every row), and **Export**/**Install** of a component as a `.lyn-ui.json` bundle.
+- **Profiler**: the latest page, endpoint and RPC requests: method, path, status, time, memory, the route and its
+  handler, params, headers, the user, the response and the SQL queries with their times. Secrets in params,
+  headers and cookies are masked. Studio's own requests, hot-reload polls and assets are left out.
+- **Diagnostics**: the result of `lynr check`, with file, line and column, and every file that was checked. Studio opens while a file doesn't compile,
+  so this is where to look when every page shows the error.
 
-Each tab reads a JSON API you can also call from a terminal (on the same machine). Real answers from the chat
-example in [live.md](live.md):
+### Activity: live events, scheduled tasks and mail
+
+- **Live Hub** lists the channels of `Lyn::Live.channel` and those that had an event, with the latest 50 events (each
+  payload up to 8 KB). The form publishes to a channel as `Lyn::Live.notify` does, so open pages react. With the hub in
+  memory you see this server process only, and it says so; with `Lyn::Live.use_database` you see every process. How many
+  browsers follow a channel is shown under `lynr serve`; a server such as Puma may have more processes than this one,
+  so there it isn't.
+- **Schedules** lists the tasks of `Lyn::Schedule` with their next and last run. An expression the scheduler can't read is
+  shown as an error: that task never runs. **Run now** starts the task once in a process of its own
+  (`lynr schedule:run` with that task), so a task that crashes, calls `exit` or takes long doesn't take the server
+  with it. Nobody is signed in there. Studio waits up to 30 seconds and then says that it is still running; the task
+  goes on. Its output goes to the server's log. It needs a `lyn.json` whose `"bootstrap"` file registers the task.
+- **Mail** shows each message given to the mail driver, who got it (Cc and Bcc too, also when they are given as headers), what became
+  of it, its text and headers, and its HTML in a frame that runs no scripts and loads nothing.
+
+**Mail and last runs are kept in files**, so that you also see what `lynr queue:work`, `lynr schedule:work`,
+`lynr schedule:run` and Puma's workers (each from its first request on) did. They are in the cache folder's `studio/` (`.lyn-cache/studio/`; Rails:
+`tmp/cache/lyn/studio/`), which only you can open: the last 50 mails (at most 8 MB, a mail's text and HTML up to 256 KB
+each), for 24 hours. Mails can hold links that sign somebody in: **Clear Mail** deletes them.
+Nothing is kept in production, in a test run, on another computer than the one where Studio was opened, or when Studio
+hasn't been used for a day.
+
+**In a Rails app** these pages are about Lyn's own hub, scheduler, queue and mailer. What goes through Action Mailer,
+Active Job, Action Cable, or the recurring jobs of Solid Queue, Sidekiq or cron isn't listed, and the pages say so.
+
+### A component from GitHub is someone else's code
+
+A live demo runs it on your machine, so Studio starts a process of its own for it and the operating system keeps that
+process in. Ruby can't do that itself: whatever a list of forbidden methods leaves out, another method reaches.
+
+| | macOS | Linux (x86-64, ARM64) | Windows and others |
+| --- | --- | --- | --- |
+| How | `sandbox-exec` with a profile that allows only what is listed | a system call filter (seccomp), put on before the demo's first line runs | the demo isn't run: Studio says so |
+| Files | reads Ruby, Lyn and the demo; of yours, nothing | opens none | |
+| Writing | none | none | |
+| Network, also this computer's | none | none | |
+| Other programs and processes | none | none | |
+| What can still be seen | that a path of the folders above Ruby's exists; `/etc/hosts`, `/etc/resolv.conf`, the time zone | the process's own id and folder; memory and load of the machine | |
+
+On both it gets none of your environment (no `.env`, keys or tokens), 10 seconds, 1 GB of memory and 2 MB of output,
+which is read from a pipe. The page is shown in a sandboxed frame that can't reach Studio or your cookies. For a
+repository other than lynjsx/ruby-components Studio asks first. A sandbox can have holes that nobody knows of yet, and
+the filter on Linux doesn't hide what the process has in memory: Ruby and Lyn, nothing of your app. So still look at the
+source of a repository you don't know, above all before you install a component: then it is code of your app, with no
+sandbox.
+
+An install writes one new file in the components folder (an existing one only when you say to overwrite it), after checking that it
+compiles, that it is at most 200,000 bytes, and that the app has the components it uses: an exported bundle lists
+those of other files in `requires`.
+
+Each tab reads a JSON API you can also call from a terminal (on the same machine). Its shapes and guards are the
+same in every port, and are listed in lyn-php's
+[docs/studio-api.md](https://github.com/lynjsx/lyn-php/blob/main/docs/studio-api.md). A few answers from
+`examples/coop`:
 
 ```bash
-curl -s http://127.0.0.1:8080/_lyn/studio/api/routes      # pages, endpoints, rpcs
-# ..."rpcs":[{"name":"send_message","file":"ui/pages/chat.lynr","line":6,
-#   "params":[{"name":"author","kind":"req","default":null},{"name":"text","kind":"req","default":null}],
-#   "auth":null,"rateLimit":null}, ...]
+curl -s http://127.0.0.1:8080/_lyn/studio/api/overview    # counts, framework, features, env, the last compile
+curl -s http://127.0.0.1:8080/_lyn/studio/api/db/tables
+# {"connected":true,"driver":"sqlite","tables":[{"name":"co_maker_requests","rows":3,"columns":[{"name":"id","type":"INTEGER","nullable":false,"default":null,"pk":true}, ...]}, ...]}
+curl -s 'http://127.0.0.1:8080/_lyn/studio/api/db/tables?connection=reports'   # one that isn't the default
+curl -s http://127.0.0.1:8080/_lyn/studio/api/diagnostics
+# {"files":8,"checked":[{"file":"ui/pages/index.lynr","errors":0,"warnings":0}, ...],"problems":[]}
 
-curl -s http://127.0.0.1:8080/_lyn/studio/api/live        # cursor, channels, recent events
-# {"cursor":1,"channels":["chat","orders","project:*",...],"events":[{"id":1,"channel":"ticker","payload":64000,"ts":1797396264}]}
-
-curl -s http://127.0.0.1:8080/_lyn/studio/api/diagnostics # check results and per-file JS size
-# {"ok":true,"errors":[],"files":[{"file":"ui/pages/chat.lynr","jsBytes":855,"modules":["live","server","blocks"],
-#   "rbHelpers":["map","at","truthy"],"components":[{"name":"Chat","interactive":true,
-#   "stateVars":["author","draft","error"],"liveVars":["messages"],"callCount":0,"line":13}]}, ...]}
-
-curl -s http://127.0.0.1:8080/_lyn/studio/api/graph       # the component graph (here: examples/coop)
-# {"components":[{"id":"Layout","name":"Layout","file":"ui/pages/layout.lynr","line":22,"kind":"layout","route":null,
-#   "layouts":[],"props":[{"name":"children","type":"","required":true,"default":null}],"renders":[],
-#   "contexts":[{"id":"client:coop_theme","key":"coop_theme","kind":"client","access":"write","variable":"theme"}, ...]},
-#   ...],
-#  "contexts":[{"id":"client:coop_theme","key":"coop_theme","kind":"client","default":"CoopStore.theme",
-#   "readers":["Layout"],"writers":["Layout"]}, ...],
-#  "problems":[]}
+# Actions that change something are POST, with the X-Lyn-Studio header. live, mail and mail/message want it too
+curl -s -H 'X-Lyn-Studio: 1' http://127.0.0.1:8080/_lyn/studio/api/mail
+curl -s -X POST -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
+  -d '{"sql":"SELECT count(*) AS n FROM members"}' http://127.0.0.1:8080/_lyn/studio/api/db/query
+# {"type":"select","rows":[{"n":4}],"count":1,"durationMs":0.17}
+curl -s -X POST -H 'X-Lyn-Studio: 1' -H 'Content-Type: application/json' \
+  -d '{"sql":"DELETE FROM members"}' http://127.0.0.1:8080/_lyn/studio/api/db/query
+# {"error":"Not run, because a read starts with SELECT, WITH, VALUES, EXPLAIN, SHOW, DESCRIBE or PRAGMA. To run it anyway, enable \"Allow write queries\""}
+curl -s http://127.0.0.1:8080/_lyn/studio/api/graph       # the component graph
 ```
 
 The graph's shape is the same in every Lyn port, which all draw it with the same view: `{components: [{id, name,
 file, line, kind, route, layouts, props: [{name, type, required, default}], renders: [{component, tag, props, line}],
 contexts: [{id, key, kind, access, variable?}]}], contexts: [{id, key, kind, default, readers, writers}], problems:
 [{file, line, message}]}`. `kind` is `page`, `layout` or `component`; a context's `kind` is `client` (`context()`)
-or `server` (`ContextStore`), and its `default` the code written as the default, or null.
-
-The other endpoints are `GET /api/overview`, `GET /api/queue`, `GET /api/profiler`, `POST /api/profiler/clear`
-and `POST /api/live/notify` (body `{"channel": "...", "payload": ...}`), all under `/_lyn/studio`.
+or `server` (`ContextStore`), and its `default` the code written as the default, or null. Every component is a
+box; an arrow goes to each component it renders, labelled with the props it passes; shared browser state and the
+request's server values are round boxes, with an orange arrow from each writer and a dotted one to each reader.
 
 ### Jumping to Lyn Admin (`/_lyn/admin`)
 
 Studio's topbar includes an `Admin ↗` button that jumps straight to your application's built-in **Lyn Admin Console**
 (`config.admin_path`, defaulting to `/_lyn/admin`), which is auto-enabled alongside Studio during `lynr serve`.
 
-- **Lyn Studio (`/_lyn/studio`)** is strictly development-only (loopback diagnostics, RPC playground, Live Hub,
-  queue stats, profiler, and compiler diagnostics).
+- **Lyn Studio (`/_lyn/studio`)** is strictly development-only (loopback diagnostics, RPC playground, database,
+  SQL runner, migrations, queue, impersonation, UI kit, profiler, and compiler diagnostics).
 - **Lyn Admin (`/_lyn/admin`)** is your application's own admin console — featuring 9 typed renderers (`stats`,
   `table`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), CSV import/export, built-in login +
   localhost dev quick admin picker, SVG-only icons, a fixed 9-guide Docs dock, and a Granular RBAC **Access Control**
@@ -185,40 +225,41 @@ security configuration.
 
 ### Why Studio only answers this machine
 
-Studio shows your routes, file paths and environment, and it can publish live events. That must never be open to
+Studio shows your routes, file paths, environment and mail, and it can publish live events and run tasks. That must never be open to
 the internet or to other websites, so Studio answers only when all of these are true:
 
 1. **The request comes from loopback**, and no header says that a tunnel or proxy on this machine passed it on for
    someone elsewhere ([more below](#tunnels-and-proxies)).
-2. **The `Host` header is a loopback name** (`localhost`, `127.0.0.1`, `::1`) or one you listed in
-   `config.studio_hosts`. This stops "DNS rebinding", where a malicious website gets its own domain name to point
-   at `127.0.0.1` and then reads Studio through it.
-3. **Anything but GET carries `X-Lyn-Studio: 1`** and is not cross-site. Studio's own UI sends this header; a form
-   or a script on another website cannot.
+2. **The `Host` header is a loopback name** (`localhost`, `*.localhost`, `127.0.0.1`, `::1`) or one you listed in
+   `LYN_STUDIO_HOSTS` (in `.env`, comma-separated) or `config.studio_hosts`. This stops "DNS rebinding", where a
+   malicious website gets its own domain name to point at `127.0.0.1` and then reads Studio through it.
+3. **The request is not cross-site**: a `Sec-Fetch-Site: cross-site` request, or an `Origin` that isn't the
+   `Host`, is refused.
+4. **Actions that change something are POST and carry `X-Lyn-Studio: 1`** (a GET gets 405 with `Allow: POST`).
+   Studio's own UI sends this header; a form or a script on another website cannot. The component demo frame only
+   loads in Studio's own page (`Sec-Fetch-Site: same-origin`).
 
 Real answers from a server started with `lynr serve . --host 0.0.0.0`:
 
 ```bash
 # From another computer on the network (the app itself still answers: /chat gives 200)
 curl -s http://192.168.1.20:8742/_lyn/studio/api/overview
-# {"ok":false,"error":"Lyn Studio is only available from this machine"}
+# {"error":"Lyn Studio is only available from this machine"}
 
 # From this machine, but with a foreign Host name
 curl -s http://127.0.0.1:8742/_lyn/studio/api/overview -H 'Host: myapp.test:8742'
-# {"ok":false,"error":"Lyn Studio does not answer to Host myapp.test"}
+# {"error":"Lyn Studio doesn't answer to the host name 'myapp.test': only to localhost, *.localhost, ... add LYN_STUDIO_HOSTS=myapp.test to .env."}
 
 # A POST without the header
-curl -s -X POST http://127.0.0.1:8742/_lyn/studio/api/live/notify -H 'Content-Type: application/json' \
-  -d '{"channel":"ticker","payload":64000}'
-# {"ok":false,"error":"Lyn Studio requests must come from Studio itself"}
+curl -s -X POST http://127.0.0.1:8742/_lyn/studio/api/cache/flush
+# {"error":"Missing X-Lyn-Studio header"}
 
 # With the header
-curl -s -X POST http://127.0.0.1:8742/_lyn/studio/api/live/notify -H 'Content-Type: application/json' \
-  -H 'X-Lyn-Studio: 1' -d '{"channel":"ticker","payload":64000}'
-# {"ok":true,"event":{"id":1,"channel":"ticker","payload":64000,"ts":1797395540}}
+curl -s -X POST http://127.0.0.1:8742/_lyn/studio/api/cache/flush -H 'X-Lyn-Studio: 1'
+# {"ok":true}
 ```
 
-All refusals are HTTP 403.
+All refusals are HTTP 403 (405 for a GET to an action).
 
 **Using Studio on a remote dev server or a VM.** Forward the port over SSH and open Studio through the tunnel. The
 request then reaches the server from loopback, with a loopback `Host`:
@@ -232,9 +273,10 @@ ssh -L 8080:127.0.0.1:8080 you@devbox
 
 A tunnel (ngrok, cloudflared) or a reverse proxy connects from this machine for visitors anywhere, so Lyn also reads
 what it says about them. Every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`,
-`X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` must be a loopback address, and
-`X-Forwarded-Host`, when it is sent, a local name or the same as `Host`. Otherwise Studio answers 403 and names the
-header. Your visitors still get the app itself.
+`X-Client-IP`, `X-Cluster-Client-IP`, `Fly-Client-IP`, any other header whose name ends like one of these
+(`X-Original-Forwarded-For`) and `Forwarded` must be a loopback address, and `X-Forwarded-Host` and the `host=` of
+`Forwarded`, when they are sent, a local name or the same as `Host`. A `Forwarded` that can't be read from end to end
+counts as from elsewhere. Otherwise Studio answers 403 and names the header. Your visitors still get the app itself.
 
 **What Lyn can't detect** is whatever passes on no address. Its visitors look exactly like you, so Studio opens for
 them, with the secrets of your `.env`. Never put one of these in front of a development server that others can reach:
@@ -301,7 +343,7 @@ changes `</section>` to `</div>` by mistake:
 ```text
 -> initialize
 <- {"capabilities":{"textDocumentSync":1,"documentSymbolProvider":true,"hoverProvider":true,
-    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.11.2"}}
+    "completionProvider":{"triggerCharacters":[".","<","{"]}},"serverInfo":{"name":"lynr-lsp","version":"0.12.0"}}
 -> textDocument/didOpen
 <- publishDiagnostics: []                                   (no errors)
 -> textDocument/documentSymbol
@@ -332,14 +374,14 @@ require "tmpdir"
 require "lyn_ruby"
 
 # Use an empty job folder, so jobs left over from development don't run in tests.
-# (Set it before the first AppTester loads bootstrap.rb.)
+# (Set it before the first AppTester loads app/boot.rb.)
 ENV["LYN_QUEUE_DIR"] = Dir.mktmpdir("queue-test")
 
 class AppTest < Minitest::Test
   APP_DIR = File.expand_path("..", __dir__)
 
   def setup
-    # A fresh tester for each test. bootstrap.rb is loaded only once per process.
+    # A fresh tester for each test. app/boot.rb is loaded only once per process.
     @t = Lyn::Testing::AppTester.from_config(APP_DIR)
   end
 
@@ -455,7 +497,7 @@ Body: {"ok":false,"error":"Validation failed","data":{"errors":{"text":["is requ
 
 | Call | What it does |
 | --- | --- |
-| `Lyn::Testing::AppTester.from_config(dir)` | Loads the app in `dir` (its `lyn.json` and `bootstrap.rb`), without hot reload and Studio |
+| `Lyn::Testing::AppTester.from_config(dir)` | Loads the app in `dir` (its `lyn.json` and `app/boot.rb`), without hot reload and Studio |
 | `Lyn::Testing::AppTester.new(app)` | Wraps an app you built, e.g. `Lyn::Http::App.from_config(dir, hot: true)` (Studio on, debug errors) or `Lyn.app` in Rails |
 | `get(path, headers: {})` | A GET request; put query strings in `path` |
 | `post_json(path, data = {}, headers: {})` | A POST with a JSON body |
@@ -543,11 +585,11 @@ second test builds the app with `hot: true`. With `hot: true`, a 500 response al
 
 ### Things to know when testing
 
-- `bootstrap.rb` is loaded **once per test process**, the first time an app is built. Data your stores keep in
+- `app/boot.rb` is loaded **once per test process**, the first time an app is built. Data your stores keep in
   memory, opened live channels and defined jobs carry over from one test to the next. Write tests that don't
   depend on order, or reset your own stores in `setup`.
-- Don't call `Lyn.reset!`, `Lyn::Live.reset!` or `Lyn::Queue.reset!` in tests that need what `bootstrap.rb` set
-  up: they forget the channels and job definitions, and `bootstrap.rb` won't run again to restore them.
+- Don't call `Lyn.reset!`, `Lyn::Live.reset!` or `Lyn::Queue.reset!` in tests that need what `app/boot.rb` set
+  up: they forget the channels and job definitions, and `app/boot.rb` won't run again to restore them.
 - `acting_as` lasts for the rest of that tester's requests. Use a new tester for a signed-out check.
 - Payloads you dispatch keep their Ruby keys inside one process; a separate worker sees JSON string keys. Use
   string keys in tests too.
@@ -578,5 +620,5 @@ at the start of the test, as test 4 does.
 - [CLI, LSP and testing](cli-lsp-testing.md): every `lynr` command, and how errors and backtraces point at your
   `.lynr` lines.
 - [CLI reference](cli.md): all commands and flags in detail.
-- [Realtime `live()`](live.md) and [queue and schedule](queue-and-schedule.md): what Studio's Live Hub and Jobs
+- [Realtime `live()`](live.md) and [queue and schedule](queue-and-schedule.md): what Studio's queue and `api/live`
   tabs show.

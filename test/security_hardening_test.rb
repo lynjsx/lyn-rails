@@ -171,21 +171,21 @@ class SecurityHardeningTest < Minitest::Test
 
   def test_1_studio_posts_need_studio_header_and_same_origin
     app = make_app { |c| c.hot_reload = true }
-    body = JSON.generate({ "channel" => "orders", "payload" => { "x" => 1 } })
+    body = JSON.generate({ "channel" => "orders", "payload" => '{"x":1}' })
 
     # A text/plain form / no-cors fetch from any website
-    forged = app.handle(req("POST", "/_lyn/studio/api/live/notify",
+    forged = app.handle(req("POST", "/_lyn/studio/api/live/send",
                             headers: { "Content-Type" => "text/plain", "Host" => "localhost:8080",
                                        "Origin" => "https://evil.example" }, body: body))
     assert_equal 403, forged.status
     assert_empty Lyn::Runtime::LiveHub.recent_events
 
-    cross = app.handle(req("POST", "/_lyn/studio/api/live/notify",
+    cross = app.handle(req("POST", "/_lyn/studio/api/live/send",
                            headers: { "Content-Type" => "application/json", "X-Lyn-Studio" => "1",
                                       "Host" => "localhost:8080", "Origin" => "http://localhost:9999" }, body: body))
     assert_equal 403, cross.status
 
-    own = app.handle(req("POST", "/_lyn/studio/api/live/notify",
+    own = app.handle(req("POST", "/_lyn/studio/api/live/send",
                          headers: { "Content-Type" => "application/json", "X-Lyn-Studio" => "1",
                                     "Host" => "localhost:8080", "Origin" => "http://localhost:8080" }, body: body))
     assert_equal 200, own.status
@@ -264,6 +264,7 @@ class SecurityHardeningTest < Minitest::Test
 
   def test_5_no_known_default_secret
     ENV.delete("LYN_APP_SECRET")
+    saved_key = ENV.delete("APP_KEY") # (lynr new's .env, loaded by an earlier test)
     Lyn::Auth.secret = nil
     ENV["RACK_ENV"] = "production"
     assert_raises(Lyn::Error) { Lyn::Auth.secret }
@@ -279,6 +280,15 @@ class SecurityHardeningTest < Minitest::Test
     Lyn::Auth.secret = nil
     ENV["LYN_APP_SECRET"] = "from-env-secret-value"
     assert_equal "from-env-secret-value", Lyn::Auth.secret
+
+    # Without LYN_APP_SECRET, the APP_KEY of lynr new's .env
+    Lyn::Auth.secret = nil
+    ENV.delete("LYN_APP_SECRET")
+    ENV["APP_KEY"] = "k" * 64
+    assert_equal "k" * 64, Lyn::Auth.secret
+  ensure
+    saved_key.nil? ? ENV.delete("APP_KEY") : ENV["APP_KEY"] = saved_key
+    Lyn::Auth.secret = nil
   end
 
   # --- 6. prototype pollution ----------------------------------------------------------------------------------
@@ -629,6 +639,45 @@ class SecurityHardeningTest < Minitest::Test
     assert_same png, png.validate!(mimes: ["image/png"])
     txt = Lyn::Http::UploadedFile.new(field_name: "f", filename: "a.txt", content_type: "text/plain", bytes: "anything")
     assert_same txt, txt.validate!(mimes: ["text/plain"])
+  end
+
+  # A file named in Japanese lost its whole name, and with it the extension: "unsupported file extension"
+  def test_a_form_with_names_that_are_not_ascii
+    part = ->(disposition, data) { "--xy\r\nContent-Disposition: form-data; #{disposition}\r\n\r\n".b + data.b + "\r\n".b }
+    body = part.('name="titré"', "hé") + part.('name="photo"; filename="写真.png"', "\x89PNG\r\n\x1A\n") +
+           part.('filename="résumé.pdf"; name="cv"', "%PDF-1") + part.('name="latin"', "caf\xE9") + "--xy\r\nContent-Type: text/plain\r\n\r\nno name\r\n--xy--\r\n"
+    form = Lyn::Http::Request.build(method: "POST", path: "/", headers: { "content-type" => "multipart/form-data; boundary=xy" }, body: body)
+    assert_equal({ "titré" => "hé", "latin" => "caf\u{FFFD}" }, form.params)
+    assert_equal({ "photo" => "写真.png", "cv" => "résumé.pdf" }, form.files.transform_values(&:filename))
+    form.file("photo").validate!(extensions: %w[png])
+  end
+
+  # Revoked tokens: a list that can't be read must not mean "nothing is on it"
+  def test_a_revoked_token_stays_out_when_the_list_cannot_be_read
+    dir = Dir.mktmpdir
+    Lyn::Cache.use(Lyn::Cache::FileStore.new(dir))
+    gone, good = Array.new(2) { Lyn::Auth.sign_token({ "id" => 1 }, purpose: "api") }
+    assert Lyn::Auth.revoke_token(gone)
+    assert_nil Lyn::Auth.verify_token(gone, purpose: "api")
+    list = Dir.glob("#{dir}/*.cache").first
+    ["", "{", "null", "5", "[]", '"true"', "{}", '{"expires_at": null}'].each do |damaged| # (as a power cut can leave it)
+      File.write(list, damaged)
+      assert_nil Lyn::Auth.verify_token(gone, purpose: "api"), damaged
+      assert_nil Lyn::Cache.get("lyn:revoked:#{Lyn::Auth.send(:token_claims, gone)["_jti"]}"), "an ordinary look finds nothing"
+    end
+    assert_equal 1, Lyn::Auth.verify_token(good, purpose: "api")["id"]
+    # Redis that hangs up: no answer isn't "there is no such key"
+    ["", "$4\r\ntr"].each do |answer|
+      server = TCPServer.new("127.0.0.1", 0)
+      thread = Thread.new { server.accept.then { |io| io.readpartial(1000); io.write(answer); io.close } }
+      Lyn::Cache.use(Lyn::Cache::RedisStore.new(port: server.addr[1]))
+      assert_nil Lyn::Auth.verify_token(good, purpose: "api"), answer
+      thread.join
+      server.close
+    end
+  ensure
+    Lyn::Cache.reset!
+    FileUtils.remove_entry(dir)
   end
 
   def test_19_live_channel_cap_and_security_headers

@@ -208,12 +208,21 @@ class AlignServiceTest < Minitest::Test
     false
   end
 
+  # The first of `count` ports in a row that nobody has. A random one: two runs of these tests at once must not meet
+  def free_ports(count)
+    first = Random.rand(20_000..45_000)
+    (first...(first + count)).map { |port| TCPServer.new("127.0.0.1", port) }.each(&:close)
+    first
+  rescue SystemCallError
+    retry
+  end
+
   def test_serve_split_starts_restarts_and_stops_the_services
-    port = 4771
+    port = free_ports(3)
     exe = File.expand_path("../exe/lynr", __dir__)
     log = File.join(@dir, "log")
     File.write(File.join(@dir, "ui/pages/index.lynr"), PAGE.sub("auth \"pay\"\n", "").sub("max: 3", "max: 100"))
-    pid = Process.spawn({ "LYN_ENV" => "development" }, RbConfig.ruby, exe, "serve", "--split", @dir, "--port=#{port}", "--split-port=4772", "--no-hot",
+    pid = Process.spawn({ "LYN_ENV" => "development" }, RbConfig.ruby, exe, "serve", "--split", @dir, "--port=#{port}", "--split-port=#{port + 1}", "--no-hot",
                         out: log, err: log)
     rpc = lambda do |to, fn, args = []|
       res = Net::HTTP.post(URI("http://127.0.0.1:#{to}/_lyn/rpc"), JSON.generate("fn" => fn, "args" => args),
@@ -235,7 +244,7 @@ class AlignServiceTest < Minitest::Test
     assert_equal [200, "billing"], [first[0], first[1]["result"]["role"]], File.read(log)
     refute_equal pid, first[1]["result"]["pid"]
     assert_equal "reports", rpc.call(port, "report")[1]["result"]
-    assert_equal 401, rpc.call(4772, "charge", ["o1"])[0], "the service takes no calls from visitors"
+    assert_equal 401, rpc.call(port + 1, "charge", ["o1"])[0], "the service takes no calls from visitors"
     assert_equal 404, rpc.call(port, "refund", ["o1"])[0]
 
     Process.kill("KILL", first[1]["result"]["pid"])

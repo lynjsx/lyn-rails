@@ -119,7 +119,7 @@ end
 | **HTTP Endpoints** | `endpoint:METHOD:/path` | Direct HTTP `GET`/`POST`/`PUT`/`PATCH`/`DELETE` or `multipart/form-data` | Add `admin(...)` alongside `route "/api/..."` in a `.lynr` file | At its `route` URL |
 | **Public RPC Functions** | `rpc:fn_name` | `POST /_lyn/rpc` | Add `admin(...)` to a server function called from a browser event handler | Via `/_lyn/rpc` |
 | **Admin-Only `.lynr` Functions** | `admin_rpc:fn_name` | `POST /_lyn/admin/api/invoke` | Add `admin(...)` to a plain `.lynr` function with no `route` and no UI callers | **Admin only** (never on `/_lyn/rpc`) |
-| **Programmatic Callables** | `registered:id` | `POST /_lyn/admin/api/invoke` | Call `Lyn::Admin.register("id", ...) { ... }` in `bootstrap.rb` | **Admin only** |
+| **Programmatic Callables** | `registered:id` | `POST /_lyn/admin/api/invoke` | Call `Lyn::Admin.register("id", ...) { ... }` in `app/boot.rb` | **Admin only** |
 
 ### Automatic Convention Discovery (`auto_discover: true`)
 
@@ -170,13 +170,13 @@ When properties are omitted on convention-discovered items:
 | `columns:` | `Array<String>` | `[]` | Preferred table column order for `TABLE`, or CSV template header columns for `IMPORT` |
 | `confirm:` | `String, nil` | `nil` | Inline amber confirmation prompt required before executing |
 | `danger:` | `Boolean` | `false` | Renders the action/submit button in destructive red styling |
-| `auto_load:` | `Boolean, nil` | `nil` | Override automatic loading on tab open (`nil` uses type default) |
+| `auto_load:` | `Boolean, nil` | `nil` | Override automatic loading on tab open for `table`, `stats`, `log`, `detail` and `chart` (`nil` uses type default). A `form`, `action`, `import` or `custom` item never loads by itself: Refresh would run it again |
 | `submit_label:` | `String, nil` | `nil` | Custom submit button text |
 | `hidden:` | `Boolean` | `false` | Exclude from `/_lyn/admin` even if auto-discovery matches |
 
 ### `Lyn::Admin.group(...)` & `Lyn::Admin.register(...)`
 
-Configure group tab metadata and register plain Ruby callables/blocks outside `.lynr` files in `bootstrap.rb`:
+Configure group tab metadata and register plain Ruby callables/blocks outside `.lynr` files in `app/boot.rb`:
 
 ```ruby
 Lyn::Admin.group("Overview", icon: "dashboard", order: 1, description: "Live KPIs and charts")
@@ -205,7 +205,7 @@ end
 | `guard:` | `#call(req) -> bool` | `nil` | Explicit access predicate (must return `true`) |
 | `ability:` | `String, Symbol, nil` | `nil` | `Lyn::Auth.can?(ability)` gate required to access `/_lyn/admin` |
 | `authenticate:` | `#call(login, password, req)` | `nil` | Custom login verifier returning user Hash, `true`, or `nil`/`false` |
-| `title:` | `String` | `"Lyn Admin"` | Console brand title |
+| `title:` | `String` | `"<name> Admin"` | Console brand title; `<name>` is `name` in lyn.json (without one: `"Lyn Admin"`) |
 | `built_in_login:` | `Boolean` | `true` | Serve built-in login page (`false` redirects guests via `Lyn::Auth.login_redirect`) |
 | `require_login:` | `Boolean, nil` | `nil` | Force login in dev (`true`) or let a visitor at this machine in without one (`false`); `nil` auto-enables login when auth is configured |
 | `auto_discover:` | `Boolean` | `true` | Enable convention discovery |
@@ -286,14 +286,14 @@ When a `Lyn::Admin::TABLE` and a `Lyn::Admin::IMPORT` share the same `group`, th
 
 `/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with brute-force rate limiting, signed HttpOnly session cookies, and a Sign Out button in the topbar.
 
-Login attempts are limited per address (`10` / `60s`; an IPv6 address counts as its `/64` network) and per account (`30` / `300s`, from any address). With a [cache store shared between processes](cache.md#choosing-a-cache-driver) both limits hold across all of them.
+Login attempts are limited per address (`10` / `60s`; an IPv6 address counts as its `/64` network) and per account (`20` / `300s`, from addresses that haven't signed in to it in the last 30 days, so others can't lock its owner out). With a [cache store shared between processes](cache.md#choosing-a-cache-driver) both limits hold across all of them.
 
 Changing an account's password (or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH`) ends the console sessions made with the old one. This doesn't apply to accounts checked by your own `authenticate:`, whose passwords Lyn can't see.
 
 Credentials are verified automatically in this priority order:
 1. **Custom verifier**: `app.admin(authenticate: ->(login, password, req) { ... })`
 2. **Environment credentials**: `LYN_ADMIN_PASSWORD_HASH` (or `LYN_ADMIN_PASSWORD`) + optional `LYN_ADMIN_EMAIL` / `LYN_ADMIN_USER` (defaults to `"admin"`)
-3. **Database `users` table / `Lyn::Auth.users_provider`**: verifies email/username against `Lyn::Auth.table_name` and `Lyn::Auth.password_column` with constant-time dummy-hash PBKDF2 protection
+3. **Database `users` table / `Lyn::Auth.users_provider`** (a lambda that lists users): verifies email/username against `Lyn::Auth.table_name` and `Lyn::Auth.password_column` with constant-time dummy-hash PBKDF2 protection
 
 ### Who May Enter
 
@@ -305,6 +305,11 @@ Being signed in to your app is not enough. Who may enter depends on the options:
 | `guard:` | Requests your callback returns true for |
 | `authenticate:` | Whoever it accepts |
 | None of these | Administrators: the `LYN_ADMIN_PASSWORD` login, users whose `role` / `roles` include `admin`, `super`, `superadmin`, `super_admin` or `owner`, and users for whom `Lyn::Auth.can?("admin")` is true. Anyone else gets `403` |
+
+**While the database doesn't answer**, `LYN_ADMIN_PASSWORD` and a `guard:` or `authenticate:` of yours that doesn't ask it go
+on working. What needs it lets nobody in: the accounts, their roles, and an `ability:` that a role gives. Such a request
+gets a `403` (the API: `503`) with the reason. A rule of yours that raises an error gives `403`, and the error is in the
+log.
 
 ### Localhost Quick Admin Sign-In (Development Only)
 
@@ -327,7 +332,7 @@ A session made this way works only from this machine, and ends when you configur
 
 ### Production Configuration (Fail-Closed)
 
-In production (`LYN_ENV=production`, `RAILS_ENV=production`, `RACK_ENV=production`, or `APP_ENV=production`), `app.admin` refuses to start (raising `Lyn::Error`) unless at least one of `ability:`, `guard:`, `authenticate:`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured:
+In production ([what counts as production](cli.md#development-or-production)), `app.admin` refuses to start (raising `Lyn::Error`) unless at least one of `ability:`, `guard:`, `authenticate:`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured:
 
 ```ruby
 # Option 1: Gate with Lyn::Auth ability (built-in login screen; pass built_in_login: false for 302 redirect)
@@ -402,7 +407,7 @@ Permission Objects are automatically discovered across your `.lynr` project and 
    {is_allowed("tasks.export") ? <a href="/export">Export CSV</a> : <span>Read-only</span>}
    ```
 
-Effective permissions for the active user are evaluated on the server during SSR and hydrated into `<meta name="lyn-permissions" content='[...]'>` so reactive client-side re-renders and SPA navigations stay 100% consistent with server-side checks.
+Effective permissions for the active user are evaluated on the server during SSR and hydrated into `<meta name="lyn-permissions" content='[...]'>` so reactive client-side re-renders and SPA navigations stay 100% consistent with server-side checks. Only pages whose browser code asks for a permission carry the list; the others don't look for it, and don't open the database for it.
 
 ### Programmatic RBAC API (`Lyn::Permissions`)
 
@@ -435,5 +440,8 @@ Lyn::Permissions.allowed?("tasks.edit|tasks.manage")   # OR expression
 Lyn::Permissions.allowed_all?(%w[tasks.create analytics.view], user)
 Lyn::Permissions.inspect_user(2)                       # => { groups:, roles:, effective_permissions: }
 ```
+
+The tables are made by the first change, not by reading. Each change is one transaction. An id of a role or user group that
+doesn't exist is refused with `ArgumentError` ("Role #9 not found."), and nothing is changed.
 
 `Lyn::Auth.can?` automatically checks explicit `Lyn::Auth.define_gate` callbacks first and falls back to `Lyn::Permissions.allowed?` when no explicit gate is registered, clearing permission caches automatically on login, logout, and `Lyn::Auth.reset!`.

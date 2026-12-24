@@ -77,6 +77,8 @@ module Lyn
       # Longer digit strings aren't numbers to validate: converting one takes time quadratic in its length
       MAX_DIGITS = 400
 
+      EMPTY_IS_NIL = %w[integer int numeric boolean in].freeze
+
       # Lightweight built-in validator matching Lyn's `validate(data, rules)` returning validated keys
       # or raising Lyn::ValidationError (HTTP 422).
       def validate(data, rules)
@@ -89,6 +91,11 @@ module Lyn
           val = input[key]
           parts = rule_str.is_a?(Array) ? rule_str : rule_str.to_s.split("|")
           field_errs = []
+          # A form sends an empty field as "": for a number, a date or a choice that may be left out, that is "nothing"
+          if val.is_a?(String) && val.strip.empty? && parts.include?("nullable") && parts.any? { |r| EMPTY_IS_NIL.include?(r.to_s.split(":", 2).first) }
+            clean[key] = nil
+            next
+          end
 
           numeric = val.is_a?(Numeric) ||
                     parts.any? { |r| %w[integer int numeric].include?(r.to_s.split(":", 2).first) }
@@ -112,7 +119,7 @@ module Lyn
                 field_errs << "must be a valid email"
               end
             when "min", "max"
-              lim = Float(arg.to_s, exception: false)
+              lim = Integer(arg.to_s, 10, exception: false) || Float(arg.to_s, exception: false)
               raise ArgumentError, "validate rule #{rule.inspect} needs a number" if lim.nil?
               lim = lim.to_i if lim == lim.floor
               # With integer/numeric among the rules (or a number given), "17" is the number 17, not two characters

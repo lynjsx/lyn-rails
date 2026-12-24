@@ -267,7 +267,7 @@ class DocChallengeTest < Minitest::Test
 
     ENV["LYN_ENV"] = "development"
     dev = make_app { |cfg| cfg.hot_reload = true }
-    body = JSON.parse(Array(dev.handle(req("GET", "/api/stack")).body).join)
+    body = JSON.parse(Array(dev.handle(req("GET", "/api/stack", from: "127.0.0.1")).body).join)
     assert_equal "SystemStackError", body["exception"]
     assert_match(/stack level too deep/, body["error"])
 
@@ -392,7 +392,7 @@ class DocChallengeTest < Minitest::Test
 
     ENV["LYN_ENV"] = "development"
     dev = make_app { |cfg| cfg.hot_reload = true }
-    res = dev.handle(req("GET", "/boom", { "Accept" => "*/*" }))
+    res = dev.handle(req("GET", "/boom", { "Accept" => "*/*" }, from: "127.0.0.1"))
     assert_equal 500, res.status
     assert_includes res.headers["content-type"], "text/html"
     assert_includes Array(res.body).join, "page exploded"
@@ -525,8 +525,8 @@ class DocChallengeTest < Minitest::Test
     app
   end
 
-  def req(method, path, headers = {}, body = "")
-    Lyn::Http::Request.build(method: method, path: path, headers: headers, body: body, remote_addr: "203.0.113.5")
+  def req(method, path, headers = {}, body = "", from: "203.0.113.5")
+    Lyn::Http::Request.build(method: method, path: path, headers: headers, body: body, remote_addr: from)
   end
 
   def with_dev_server(app)

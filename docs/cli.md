@@ -24,7 +24,7 @@ cd my_app && lynr check
 lynr check my_app
 ```
 
-**`bootstrap.rb` is loaded by most commands.** `serve`, `check`, `list`, `cache`, `clear`, `queue:work` and
+**`app/boot.rb` is loaded by most commands.** `serve`, `check`, `list`, `cache`, `clear`, `queue:work` and
 `schedule:run` all load the app, which runs the `bootstrap` file named in `lyn.json`. Anything that file needs (for
 example environment variables read with `Lyn::Env.require!`) must be available when you run those commands too,
 including in CI.
@@ -33,7 +33,7 @@ including in CI.
 
 | Command | Description |
 | --- | --- |
-| `lynr new <dir>` | Scaffold a ready-to-run `.lynr` app (`lyn.json`, `ui/pages/`, `public/`) |
+| `lynr new <dir> [--preset=minimal\|api\|saas]` | Scaffold a ready-to-run app in the [standard layout](project-structure.md) |
 | `lynr serve [dir] [--port 8080] [--host 127.0.0.1] [--no-hot]` | Start the pure-Ruby `DevServer` with hot reload and Lyn Studio |
 | `lynr build [dir]` | Compile every file for a production start |
 | `lynr serve [dir] --prod` | Production: from the build, no hot reload, Studio or error details |
@@ -47,7 +47,7 @@ including in CI.
 | `lynr clear [dir]` | Remove `.lyn-cache/` |
 | `lynr migrate [dir]`, `migrate:rollback [--steps N]`, `migrate:status` | Run, undo and list [migrations](database.md#schema-migrations) |
 | `lynr make:migration <name>`, `make:page`, `make:component`, `make:model` | A new file to fill in |
-| `lynr make:crud <Model> [dir] [--fields=...]` | A page to list, edit and delete a table's rows |
+| `lynr make:crud <Model> [dir] [--fields=...] [--virtual]` | A page to list, edit and delete a table's rows (`--virtual`: every row in a VirtualList, and a form to add one) |
 | `lynr ui:list`, `ui:add <Component> [dir]` | The UI kit, and a copy of one of its components |
 | `lynr queue:status`, `queue:failed`, `queue:retry <id>\|--all` | Job counts, failed jobs, and another try |
 | `lynr schedule:work [dir]`, `schedule:list [dir]` | Run due tasks every minute; list them with their next run |
@@ -68,18 +68,21 @@ lynr new my_app
 ```
 
 ```text
-Created lyn-ruby app in /home/you/my_app
+Created lyn-ruby app in /home/you/my_app (preset: minimal)
 Run: lynr serve my_app
 ```
 
-It writes `lyn.json`, `public/style.css`, and three pages: `ui/pages/layout.lynr` (header and links),
+It writes the layout every Lyn port uses ([Project structure](project-structure.md)): `lyn.json` with every
+standard key, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.rb` (loads `.env`), `public/style.css`,
+`database/migrations/`, `ui/components/counter.lynr` and three pages: `ui/pages/layout.lynr` (header and links),
 `ui/pages/index.lynr` (a counter and a button that calls a Ruby method on the server) and `ui/pages/about.lynr` (a
-static page). It does not create `.env`, `.gitignore` or `bootstrap.rb`.
+static page). `--preset=api` adds `ui/api/health.lynr`; `--preset=saas` adds sign-in pages, a users migration,
+a dashboard, and the database, queue and live setup in `app/boot.rb`. The app's name comes from the folder.
 
 > If the folder already contains files with those names, `lynr new` keeps them and says so.
 > Run it on a new folder.
 
-`lynr new` without a folder name prints `Usage: lynr new <directory>` and exits with status 1.
+`lynr new` without a folder name prints `Usage: lynr new <directory> [--preset=minimal|api|saas]` and exits with status 1.
 
 ## `lynr make:crud` and the UI kit
 
@@ -90,16 +93,24 @@ lynr make:crud Task --ability=tasks.manage  # who may open it; --public asks for
 ```
 
 ```text
-Created /app/db/migrations/20261218101530_create_tasks.rb, and the table tasks
+Created /app/database/migrations/20261218101530_create_tasks.rb, and the table tasks
 Created /app/ui/pages/tasks.lynr: open /tasks
 It asks for sign-in (auth). Without sign-in in the app yet: lynr new --preset=saas shows one.
 ```
 
 The page lists, searches, sorts, creates, edits and deletes rows, with the form checked on the server; it is your file
-from then on. Made from an existing table, it leaves out passwords, tokens and roles, and prints which.
+from then on. Made from an existing table, it leaves out what holds a secret (`password_hash`, `remember_token`, ...), what
+decides who may do what (`role`, `roles`, `is_admin`, `is_staff`, `is_superuser`, `admin`, `permissions`), and what its model
+calls `hidden`: in the list, in the form, in what it saves and in its queries, so none of it reaches the browser. The command
+prints which columns these are, and a comment at the top of the page names them, also those that a new row needs a value
+for. Columns that you name with `--fields` are taken as named.
 
 Field types: `string` `text` `integer` `float` `boolean` `email` `date` `datetime` `enum(a|b)`, each with `:nullable`
-when it may stay empty. It needs a database connected in `bootstrap.rb`.
+when it may stay empty. It needs a database connected in `app/boot.rb`.
+
+A table that is there needs an `id` column that is a whole number or text, and is the whole key. New rows get their id
+from the database when it numbers them or the column has a default. Otherwise the page gives the next number, or a UUID
+in a text column: change that line in the page if your ids have another form.
 
 ```bash
 lynr ui:list                # DataTable, Pagination, VirtualList
@@ -109,6 +120,8 @@ lynr ui:add DataTable       # ui/components/DataTable.lynr
 ```ruby
 <DataTable rows={people} columns={[{ "key" => "name", "label" => "Name" }]} title="People" />
 ```
+
+The files get the extension that `"extension"` in lyn.json says ([.lynr or .lrb](project-structure.md#file-extensions)).
 
 ## `lynr serve`
 
@@ -150,10 +163,10 @@ refresh needed:
   `cache-control: no-store`) and `hmr.js` falls back to polling automatically.
 - **Dev-only & loopback-only**: `/_lyn/hmr` enforces the same checks as Lyn Studio: only a visitor at this computer,
   not one of a tunnel or proxy, and only a local `Host` (`403` otherwise).
-  `bootstrap.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
+  `app/boot.rb` and `lyn.json` execute once at startup, so restart `lynr serve` (`Ctrl+C`)
   when changing startup configuration.
 
-What changes with `--no-hot` (or in production when `LYN_ENV` / `RAILS_ENV` / `RACK_ENV` / `APP_ENV=production`):
+What changes with `--no-hot` (or [in production](#development-or-production)):
 
 ```bash
 lynr serve --no-hot
@@ -169,6 +182,24 @@ lynr serve --no-hot
 - An unexpected error in a server function or endpoint answers `{"ok":false,"error":"Internal Server Error"}`
   instead of the real message and stack trace. This is what you want in production, because error messages can
   reveal details about your code.
+
+### Error details are for this computer
+
+While you develop, the answer to an unexpected error says what went wrong: a page with the message, the line of the `.lynr`
+file and the stack, or JSON with the message for a server function and an endpoint. Only a browser on this computer gets
+them, by the same rule as Lyn Studio. Everybody else, such as a phone in your network or a visitor of a tunnel, gets
+status 500 and a plain answer without them. The terminal always has the details. Passwords and keys in a message are
+hidden for everybody. What your code tells its visitors (`Lyn::RpcError`, a validation error) is told to everybody.
+
+### Development or production
+
+Lyn reads `LYN_ENV`, `APP_ENV`, `RAILS_ENV` and `RACK_ENV`, in the environment or in the `.env` that `app/boot.rb` loads.
+It is production when one of them is `production` or `prod`, or a name Lyn doesn't know, such as `staging`: Lyn then says so
+in one line. Development has these names: `development`, `dev`, `local`, `test`, `testing`. When none of the four is set, it is
+development. A `.env` file that is there but can't be read counts as production.
+
+A Rails app with environments of its own (`staging`, `review`) is therefore a production app for Lyn: no Lyn Studio, no
+hot reload, no error details, and a missing secret is an error.
 
 With `--split`, the server prints the role first. When `LYN_SERVICE_SECRET` is set and the role is not `ui`, server
 function calls must carry a valid signature:
@@ -345,7 +376,7 @@ lynr serve --prod --host 0.0.0.0        # reads it: no compiling at the start
 # [lyn-ruby] production: 8 of 8 files from lynr build
 ```
 
-It prints every compile error and exits with 1, so a broken file fails the deploy; `bootstrap.rb` doesn't run, so the
+It prints every compile error and exits with 1, so a broken file fails the deploy; `app/boot.rb` doesn't run, so the
 build machine needs no secrets. A file that changed after the build is compiled at the start, and so is everything after
 a change of Ruby, Lyn or the app's folder: build in the folder the app runs in.
 
@@ -363,7 +394,7 @@ No server reads `compiled/`. Add `.lyn-cache/` to `.gitignore`.
 ## `lynr queue:work`
 
 Runs background jobs that were queued with `dispatch_job(...)` / `Lyn::Queue.dispatch(...)`. Jobs are defined in
-`bootstrap.rb` with `Lyn::Queue.define`. See [Queue & Schedule](queue-and-schedule.md).
+`app/boot.rb` with `Lyn::Queue.define`. See [Queue & Schedule](queue-and-schedule.md).
 
 ```bash
 lynr queue:work --once
@@ -386,8 +417,8 @@ Lyn Ruby queue worker started (Ctrl+C to stop)...
 
 Things to know, because the worker is a **separate process** from the web server:
 
-- The worker only sees jobs stored on disk. Call `Lyn::Queue.use_directory(...)` in `bootstrap.rb` (and make sure
-  `lyn.json` names `bootstrap.rb`). Without it, jobs live only in the memory of the process that queued them, and
+- The worker only sees jobs stored on disk. Call `Lyn::Queue.use_directory(...)` in `app/boot.rb` (and make sure
+  `lyn.json` names `app/boot.rb`). Without it, jobs live only in the memory of the process that queued them, and
   the worker reports `Processed 0 job(s).`
 - The worker reads that folder **when it starts**. A long-running `lynr queue:work` does not see jobs queued after
   it started. Running `lynr queue:work . --once` regularly (for example every minute from cron) picks up new jobs
@@ -398,10 +429,10 @@ Things to know, because the worker is a **separate process** from the web server
 
 ## `lynr schedule:run`
 
-Runs the scheduled tasks that are due **this minute**, then exits. Tasks are registered in `bootstrap.rb`:
+Runs the scheduled tasks that are due **this minute**, then exits. Tasks are registered in `app/boot.rb`:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Schedule.every_minute("heartbeat") { |time| puts "heartbeat at #{time.strftime('%H:%M')}" }
 Lyn::Schedule.daily_at("nightly_report", "02:30") { puts "building report" }
 ```
@@ -439,7 +470,7 @@ lynr version
 ```
 
 ```text
-lyn-ruby 0.11.2 (Ruby 4.0.7)
+lyn-ruby 0.12.0 (Ruby 4.0.7)
 ```
 
 `lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary
@@ -455,7 +486,7 @@ Add a fast static check step with native GitHub annotations:
 ```
 
 On an error, GitHub Actions shows the message on the job summary; the step fails because `lynr check` exits with
-status 1. Remember that the check loads `bootstrap.rb`: give the step the environment variables it needs.
+status 1. Remember that the check loads `app/boot.rb`: give the step the environment variables it needs.
 
 ## Production
 
@@ -502,8 +533,8 @@ Scripts can rely on these, for example `lynr check || exit 1`.
 : Only lowercase methods called from an event handler, a `call()` callback or a `live()` value **in the same file**
   are listed. A method used only while building the page is intentionally not callable from the browser.
 
-**A command crashes with `KeyError` or another error from `bootstrap.rb`**
-: The command loaded `bootstrap.rb`, and it failed. Provide the environment variables it needs (or a `.env` file),
+**A command crashes with `KeyError` or another error from `app/boot.rb`**
+: The command loaded `app/boot.rb`, and it failed. Provide the environment variables it needs (or a `.env` file),
   or fix the error it prints.
 
 **Studio answers 404**
@@ -511,7 +542,7 @@ Scripts can rely on these, for example `lynr check || exit 1`.
   `127.0.0.1`.
 
 **`lynr queue:work` never runs my job**
-: See the notes under [`lynr queue:work`](#lynr-queuework): set `Lyn::Queue.use_directory` in `bootstrap.rb`, and
+: See the notes under [`lynr queue:work`](#lynr-queuework): set `Lyn::Queue.use_directory` in `app/boot.rb`, and
   restart the worker (or use `--once`) after jobs are queued.
 
 ## Next Steps

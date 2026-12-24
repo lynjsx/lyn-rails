@@ -3,6 +3,9 @@
 module Lyn
   class Error < StandardError; end
 
+  # lyn.json can't be used as it is (not JSON, or a key an app must not start without)
+  class ConfigError < Error; end
+
   class CompileError < Error
     attr_reader :file, :line, :col, :raw_message
 

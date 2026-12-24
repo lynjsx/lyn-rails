@@ -378,7 +378,7 @@ class PermissionsRbacTest < Minitest::Test
       r_state = admin_req(app, "GET", "/_lyn/admin/api/rbac")
       assert_equal 200, r_state.status
       state_json = JSON.parse(r_state.body_string)
-      assert_equal "db", state_json["storageMode"]
+      assert_equal true, state_json["dbAvailable"]
       assert_includes state_json["permissions"].map { |p| p["key"] }, "tasks.archive"
       assert_equal 1, state_json["users"].length
 

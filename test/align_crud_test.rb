@@ -6,9 +6,12 @@ require "fileutils"
 require "json"
 require_relative "../lib/lyn_ruby"
 require_relative "../lib/lyn/cli"
+require_relative "support/clean_env"
 
 # `lynr make:crud`: the page it writes, opened and used in the headless browser.
 class AlignCrudTest < Minitest::Test
+  include CleanEnv
+
   def setup
     @dir = Dir.mktmpdir("lyn-crud")
     Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
@@ -94,7 +97,9 @@ class AlignCrudTest < Minitest::Test
     assert_equal 0, code, err
     assert_match(/Left out .*: password_hash, api_token, role, is_admin/, out)
     page = File.read(File.join(@dir, "ui/pages/users.lynr"))
-    refute_match(/password_hash|api_token|is_admin|"role"/, page)
+    assert_includes page, "# Left out, as they hold secrets, rights or no text: password_hash, api_token, role, is_admin.\n"
+    refute_match(/password_hash|api_token|is_admin|"role"/, page.lines.reject { |line| line.start_with?("#") }.join)
+    refute_match(/A new row needs/, page)
     assert_equal 4, page.scan(/^auth "users\.manage"$/).length
     t = tester(@dir).acting_as({ "id" => 1, "abilities" => [] })
     assert_equal 403, t.get("/users").status
@@ -109,6 +114,176 @@ class AlignCrudTest < Minitest::Test
     assert_equal 1, cli("make:crud", "User", @dir)[0], "doesn't replace a page without --force"
     assert_equal 0, cli("make:crud", "User", @dir, "--public", "--force")[0]
     refute_match(/^auth/, File.read(File.join(@dir, "ui/pages/users.lynr")))
+  end
+
+  HASH = "$2a$12$abcdefghijklmnopqrstuuJ"
+
+  # What the page doesn't show must not be in its answers either, nor in those of its functions
+  def test_no_answer_of_a_page_for_accounts_holds_a_secret
+    db = database_app
+    db.execute("DROP TABLE users")
+    db.execute(<<~SQL)
+      CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL, passwordHash TEXT NOT NULL, remember_token TEXT NOT NULL DEFAULT '', isAdmin INTEGER NOT NULL DEFAULT 0,
+        roles TEXT, permissions TEXT, admin INTEGER, is_staff INTEGER, is_superuser INTEGER, pwd TEXT, private_key TEXT, "odd\nname" TEXT NOT NULL DEFAULT 'x', carbon_footprint TEXT, passport_no TEXT, keyword TEXT, avatar BLOB NOT NULL)
+    SQL
+    secrets = %w[passwordHash remember_token roles permissions admin is_staff is_superuser pwd private_key]
+    db.table("users").insert({ "name" => "Ada", "avatar" => "x", "carbon_footprint" => "low", "passport_no" => "P1" }.merge(secrets.to_h { |c| [c, HASH] }))
+    ["", "--virtual"].each do |option|
+      code, out, err = cli(*["make:crud", "users", @dir, "--public", "--force", option].reject(&:empty?))
+      assert_equal 0, code, err
+      page = File.read(File.join(@dir, "ui/pages/users.lynr"))
+      assert_equal 0, cli("check", @dir)[0]
+      assert_match(/^# Left out, .*: passwordHash, remember_token, isAdmin, roles, permissions, admin, is_staff, is_superuser, pwd, private_key, "odd\\nname", avatar\.$/, page)
+      assert_match(/^# A new row needs a value for passwordHash, avatar: set it in save_user\(\)\.$/, page)
+      assert_match(/passwordHash/, out)
+      t = tester(@dir)
+      answers = [t.get("/users").assert_ok.assert_see("Ada").assert_see("P1")]
+      answers << t.rpc("list_users", ["", "passwordHash"]).assert_ok if option.empty?
+      answers << t.rpc("save_user", option.empty? ? [1, { "name" => "Ada", "passport_no" => "P1", "passwordHash" => "x", "roles" => "admin" }] : [{ "name" => "Bo", "roles" => "admin" }])
+      answers.each { |answer| refute_includes answer.body, HASH }
+      assert_equal [HASH, HASH], db.table("users").where("id", 1).first.values_at("passwordHash", "roles")
+    end
+    assert_equal 0, cli("make:crud", "users", @dir, "--public", "--force", "--fields=name:string,pwd:string")[0]
+    page = File.read(File.join(@dir, "ui/pages/users.lynr"))
+    refute_match(/Left out/, page)
+    assert_match(/"pwd"/, page, "taken as named")
+  end
+
+  def test_columns_that_a_model_hides
+    db = database_app
+    db.execute("CREATE TABLE ledgers (id INTEGER PRIMARY KEY, title TEXT, iban TEXT)")
+    Object.const_set(:Ledger, Class.new(Lyn::Db::Model) { table_name "ledgers"; hidden :iban })
+    assert_equal 0, cli("make:crud", "Ledger", @dir)[0]
+    assert_match(/^# Left out, .*: iban\.$/, File.read(File.join(@dir, "ui/pages/ledgers.lynr")))
+  ensure
+    Object.send(:remove_const, :Ledger) if Object.const_defined?(:Ledger)
+  end
+
+  # What was typed is what is stored
+  def test_values_are_stored_as_they_were_typed
+    db = database_app
+    assert_equal 0, cli("make:crud", "Contact", @dir, "--public", "--fields=phone:string,notes:text:nullable")[0]
+    db.execute("CREATE TABLE prices (id INTEGER PRIMARY KEY, code VARCHAR(20) NOT NULL, amount DECIMAL(30,10), weight REAL)")
+    assert_equal 0, cli("make:crud", "prices", @dir, "--public")[0]
+    t = tester(@dir)
+    %w[007 0123 1.50 +63917 1e5 0x1F true null].each do |typed|
+      t.rpc("save_contact", [0, { "phone" => typed, "notes" => typed }]).assert_ok
+      assert_equal [typed, typed], db.table("contacts").order_by("id", :desc).first.values_at("phone", "notes")
+      t.rpc("save_price", [0, { "code" => typed, "amount" => "", "weight" => "" }]).assert_ok
+      assert_equal [typed, nil, nil], db.table("prices").order_by("id", :desc).first.values_at("code", "amount", "weight")
+    end
+    page = File.read(File.join(@dir, "ui/pages/prices.lynr"))
+    assert_includes page, %("amount" => clean["amount"].to_s.strip.empty? ? nil : clean["amount"].to_s.strip), "a decimal goes to the database as it was typed"
+    assert_equal 422, t.rpc("save_price", [0, { "code" => "a", "amount" => "1; DROP" }]).status
+    assert_equal 404, t.rpc("save_price", [4711, { "code" => "a" }]).status, "a row that is gone isn't saved"
+    assert_equal 200, t.rpc("save_price", [1, { "code" => "a", "amount" => "2.25" }]).status
+    assert_equal ["a", 2.25], db.table("prices").where("id", 1).first.values_at("code", "amount")
+  end
+
+  # Tables that weren't made for a form: names that are words of SQL, defaults, numbers a browser rounds, a trigger that
+  # leaves a row out
+  def test_a_table_with_unusual_names_numbers_and_triggers
+    db = database_app
+    db.execute(%q{CREATE TABLE "order" (id BIGINT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'open', done BOOLEAN NOT NULL DEFAULT 0, big INTEGER, "group" TEXT)})
+    db.execute("CREATE TABLE guarded (id INTEGER PRIMARY KEY, name TEXT NOT NULL, remember_digest TEXT, pw_hash TEXT)")
+    db.execute("CREATE TRIGGER no_insert BEFORE INSERT ON guarded WHEN NEW.name = 'no' BEGIN SELECT RAISE(IGNORE); END")
+    db.execute("CREATE TRIGGER no_delete BEFORE DELETE ON guarded BEGIN SELECT RAISE(IGNORE); END")
+    %w[order guarded].each { |table| assert_equal 0, cli("make:crud", table, @dir, "--public")[0] }
+    t = tester(@dir)
+    form = { "title" => " a ", "state" => "open", "big" => "9007199254740993", "group" => "  g" }
+    refused = t.rpc("save_order", [0, form.merge("state" => "")])
+    assert_equal [422, ["is required"]], [refused.status, refused.json.dig("data", "errors", "state")], "empty, it was a NULL and a 500"
+    assert_equal 422, t.rpc("save_order", [0, form.merge("big" => "9223372036854775808")]).status, "it became 9.2e18"
+    db.table("order").insert({ "id" => 9_007_199_254_740_993, "title" => "old" })
+    db.table("order").insert({ "id" => 9_007_199_254_740_992, "title" => "its neighbour" })
+    row = t.rpc("list_order", ["old"]).assert_ok.json["result"]["items"][0]
+    assert_equal "9007199254740993", row["id"], "as a number, the browser would change the neighbour"
+    t.rpc("save_order", [row["id"], form]).assert_ok
+    assert_equal [" a ", "open", 9_007_199_254_740_993, "  g"], db.table("order").where("id", 9_007_199_254_740_993).first.values_at("title", "state", "big", "group")
+    t.get("/order").assert_ok.assert_see("its neighbour")
+
+    assert_equal 200, t.rpc("save_guarded", [0, { "name" => "yes" }]).status
+    assert_equal [422, "The database didn't take the guarded"], t.rpc("save_guarded", [0, { "name" => "no" }]).then { |res| [res.status, res.json["error"]] }
+    assert_equal 422, t.rpc("delete_guarded", [1]).status
+    db.execute("CREATE TRIGGER no_update BEFORE UPDATE ON guarded BEGIN SELECT RAISE(IGNORE); END")
+    assert_equal [422, "The database didn't change the guarded"], t.rpc("save_guarded", [1, { "name" => "other" }]).then { |res| [res.status, res.json["error"]] }
+    assert_equal 1, db.table("guarded").count
+    assert_match(/^# Left out, .*: remember_digest, pw_hash\.$/, File.read(File.join(@dir, "ui/pages/guarded.lynr")))
+  end
+
+  # Two rows whose ids a browser reads as the same number: what is done to the one leaves the other as it is
+  def test_ids_that_a_browser_would_round
+    db = database_app
+    db.execute("CREATE TABLE parcels (id INTEGER PRIMARY KEY, name TEXT NOT NULL, code INTEGER)")
+    one, other = 9_007_199_254_740_993, 9_007_199_254_740_992
+    db.table("parcels").insert("id" => one, "name" => "the one", "code" => one)
+    db.table("parcels").insert("id" => other, "name" => "the other", "code" => -other)
+    db.table("parcels").insert("id" => -5, "name" => "below zero", "code" => 9_007_199_254_740_991)
+    assert_equal 0, cli("make:crud", "parcels", @dir, "--public")[0]
+    t = tester(@dir)
+    rows = t.rpc("list_parcels", []).assert_ok.json["result"]["items"]
+    assert_equal [[one.to_s, one.to_s], [other.to_s, (-other).to_s], [-5, 9_007_199_254_740_991]], rows.map { |r| r.values_at("id", "code") }
+
+    @browser = b = t.browser("/parcels")
+    b.click("Edit").assert_see("Edit parcel ##{one}").fill("input[name=\"name\"]", "changed").click("Save").assert_see("changed")
+    assert_equal [["below zero", 9_007_199_254_740_991], ["the other", -other], ["changed", one]], db.table("parcels").order_by("id").get.map { |r| r.values_at("name", "code") }
+    b.click("Edit", index: 2).fill("input[name=\"name\"]", "minus").click("Save").assert_see("minus")
+    b.click("Delete").click("Really delete?").assert_see("2 in all").assert_no_errors
+    assert_equal [[-5, "minus"], [other, "the other"]], db.table("parcels").order_by("id").get.map { |r| r.values_at("id", "name") }
+
+    [one, one.to_s, "12abc", "#{other}.5", -5.5, "", nil, 2**64].each { |id| assert_equal 404, t.rpc("delete_parcel", [id]).status, id.inspect }
+    ["#{other}x", 1.5, 2**64].each { |id| assert_equal 404, t.rpc("save_parcel", [id, { "name" => "x" }]).status, id.inspect }
+    assert_equal 2, db.table("parcels").count
+    assert_equal other.to_s, t.rpc("save_parcel", [other.to_s, { "name" => "again" }]).assert_ok.json["result"]
+    t.rpc("delete_parcel", [other.to_s]).assert_ok
+    t.rpc("delete_parcel", [-5]).assert_ok
+  end
+
+  # "Saved" is said only when a row was changed, whatever connection the app has
+  def test_how_many_rows_a_write_changed
+    [:sqlite, :sqlite_cli].each do |driver|
+      db = Lyn::Db.connect(File.join(@dir, "n#{driver}.sqlite3"), driver: driver)
+      db.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT)")
+      db.execute("CREATE TABLE log (name TEXT)")
+      %w[a b kept].each { |name| db.table("tags").insert("name" => name) }
+      %w[UPDATE DELETE].each { |w| db.execute("CREATE TRIGGER t#{w} BEFORE #{w} ON tags WHEN OLD.name = 'kept' BEGIN INSERT INTO log VALUES ('x'); SELECT RAISE(IGNORE); END") }
+      tags = -> { db.table("tags") }
+      assert_equal [3, 1, 0, 0], [tags.call.where("id", "<", 3).or_where("id", 3).count, tags.call.where("id", 1).update_count("name" => "a"),
+                                  tags.call.where("id", 3).update_count("name" => "x"), tags.call.where("id", 9).update_count("name" => "x")], driver
+      assert_equal [2, 0], [tags.call.where("id", "<", 3).delete_count, tags.call.delete_count], driver
+      assert_nil tags.call.update_count({})
+    end
+    # Connections of the app's own: ActiveRecord, the sqlite3 gem, and one that can't say
+    ran = []
+    natives = [{ exec_query: ->(sql) { ran << sql && [] }, exec_update: ->(sql) { ran << sql && 0 } }, { execute: ->(sql, _params) { ran << sql }, changes: -> { 4 } },
+               { execute: ->(sql, _params) { ran << sql } }].map { |methods| Object.new.tap { |o| methods.each { |name, body| o.define_singleton_method(name, &body) } } }
+    assert_equal [0, 4, nil], natives.map { |native| Lyn::Db.connect(native: native).table("tags").where("id", 3).update_count("name" => "x") }
+    assert_equal 3, ran.grep(/\AUPDATE "tags" SET "name" = /).length
+  end
+
+  def test_an_insert_that_the_database_leaves_out
+    [:sqlite, :sqlite_cli].each do |driver|
+      db = Lyn::Db.connect(File.join(@dir, "#{driver}.sqlite3"), driver: driver)
+      db.execute("CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT UNIQUE)")
+      assert_equal [1, false, 2], ["a", "a", "b"].map { |name| db.insert("INSERT OR IGNORE INTO tags (name) VALUES (?)", [name]) }, driver
+      db.execute("CREATE TRIGGER no_insert BEFORE INSERT ON tags WHEN NEW.name = 'no' BEGIN SELECT RAISE(IGNORE); END")
+      tag = Class.new(Lyn::Db::Model) { table_name "tags"; fillable :name; timestamps false }
+      assert_nil tag.create("name" => "no"), "it gave the row that was inserted before"
+      assert_equal({ "id" => 3, "name" => "c" }, tag.create("name" => "c"))
+    end
+  end
+
+  # Another migration for the same table would fail when both run
+  def test_a_table_that_waits_for_its_migration
+    database_app
+    FileUtils.mkdir_p(File.join(@dir, "database/migrations"))
+    { "001_a.rb" => ["things", "Lyn::Db.migration { up { |s| s.create(\"things\") { |t| t.id } } }"], "002_b.sql" => ["notes", "CREATE TABLE IF NOT EXISTS notes (id INTEGER)"] }.each do |file, (table, code)|
+      File.write(File.join(@dir, "database/migrations", file), code)
+      status, _out, err = cli("make:crud", table.capitalize.delete_suffix("s"), @dir, "--fields=title")
+      assert_equal 1, status
+      assert_match(/#{file} makes the table #{table}, and hasn't run yet/, err)
+    end
+    assert_equal 0, cli("make:crud", "Thing2", @dir, "--fields=title")[0]
   end
 
   def test_mistakes_are_explained_and_write_nothing

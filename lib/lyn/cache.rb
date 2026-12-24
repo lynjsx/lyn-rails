@@ -70,6 +70,18 @@ module Lyn
         @mutex.synchronize { @data.clear }
         true
       end
+
+      # The keys (never the values): [{"key", "bytes", "expiresAt"}], up to limit (Lyn Studio's Cache view)
+      def entries(limit = 200)
+        now = Time.now.to_f
+        @mutex.synchronize do
+          @data.each_with_object([]) do |(key, entry), out|
+            next if entry[:expires_at] && now > entry[:expires_at]
+            break out if out.length >= limit
+            out << { "key" => key, "bytes" => Cache.size_of(entry[:value]), "expiresAt" => entry[:expires_at]&.to_i }
+          end
+        end
+      end
     end
 
     class FileStore
@@ -83,13 +95,20 @@ module Lyn
       end
 
       def get(key)
-        path = file_for(key)
-        return nil unless File.file?(path)
-        payload = JSON.parse(File.read(path, encoding: "UTF-8"))
+        get!(key)
+      rescue StandardError
+        nil
+      end
+
+      # As get, but a value that is there and can't be read (another user's file, too many open files, a damaged disk) is
+      # an error, not "none": for what lets somebody in when there is none, such as the list of revoked tokens
+      def get!(key)
+        payload = JSON.parse(File.read(file_for(key), encoding: "UTF-8"))
+        raise "The cache's file for #{key} is damaged" unless payload.is_a?(Hash) && payload.key?("value")
         # (prune deletes the file: deleting it here could take a value another process stores at this moment)
         return nil if payload["expires_at"] && Time.now.to_f > payload["expires_at"].to_f
         payload["value"]
-      rescue StandardError
+      rescue Errno::ENOENT
         nil
       end
 
@@ -125,8 +144,24 @@ module Lyn
       end
 
       def flush
-        Dir.glob(File.join(@dir, "*.cache")).each { |f| File.delete(f) rescue nil }
+        Dir.glob("*.cache", base: @dir).each { |f| File.delete(File.join(@dir, f)) rescue nil }
         true
+      end
+
+      # As MemoryStore#entries. A file names its key from this version on; older ones are left out.
+      def entries(limit = 200)
+        now = Time.now.to_f
+        Dir.glob("*.cache", base: @dir).sort.map { |f| File.join(@dir, f) }.each_with_object([]) do |path, out|
+          break out if out.length >= limit
+          begin
+            data = JSON.parse(File.read(path, encoding: "UTF-8"))
+          rescue StandardError
+            next
+          end
+          next unless data.is_a?(Hash) && data["key"].is_a?(String)
+          next if data["expires_at"] && now > data["expires_at"].to_f
+          out << { "key" => data["key"], "bytes" => File.size(path), "expiresAt" => data["expires_at"]&.to_i }
+        end
       end
 
       private
@@ -139,7 +174,8 @@ module Lyn
         tmp = "#{path}.#{Process.pid}.#{SecureRandom.hex(4)}.tmp"
         begin
           File.open(tmp, File::WRONLY | File::CREAT | File::EXCL, 0o600) do |f|
-            f.write(JSON.generate({ "value" => value, "expires_at" => exp }))
+            # (expires_at last: expired_file? reads it from the end)
+            f.write(JSON.generate({ "key" => key.to_s, "value" => value, "expires_at" => exp }))
           end
           File.rename(tmp, path)
         rescue StandardError
@@ -245,6 +281,24 @@ module Lyn
         true
       end
 
+      # Deletes this store's keys (the ones under its prefix)
+      def flush
+        each_key { |k| command("DEL", k) }
+        true
+      end
+
+      # As MemoryStore#entries, for the keys under this store's prefix
+      def entries(limit = 200)
+        out = []
+        each_key do |k|
+          break if out.length >= limit
+          ttl = command("PTTL", k).to_i
+          out << { "key" => k.delete_prefix(@prefix), "bytes" => command("STRLEN", k).to_i,
+                   "expiresAt" => ttl.positive? ? ((Time.now.to_f * 1000 + ttl) / 1000).to_i : nil }
+        end
+        out
+      end
+
       def command(*parts)
         sock = Socket.tcp(@host, @port, connect_timeout: @timeout)
         sock.timeout = @timeout # reads and writes too: a server that stops answering must not hold the request
@@ -260,6 +314,16 @@ module Lyn
 
       private
 
+      def each_key
+        cursor = "0"
+        pattern = "#{@prefix.gsub(/[*?\[\]\\]/) { |c| "\\#{c}" }}*"
+        loop do
+          cursor, keys = command("SCAN", cursor, "MATCH", pattern, "COUNT", "200")
+          Array(keys).each { |k| yield k }
+          break if cursor.to_s == "0"
+        end
+      end
+
       def send_resp(sock, args)
         buf = +"*#{args.length}\r\n"
         args.each { |a| buf << "$#{a.bytesize}\r\n#{a}\r\n" }
@@ -274,7 +338,8 @@ module Lyn
       def read_resp(sock, depth = 0)
         raise "Redis error: reply nested too deeply" if depth > MAX_REPLY_DEPTH
         line = sock.gets("\r\n", 64 * 1024)
-        return nil unless line
+        # (not nil, which is Redis's "there is no such key": a revoked token would pass)
+        raise "Redis error: the connection was closed before the answer" unless line
         prefix = line[0]
         body = line[1..].chomp("\r\n")
         case prefix
@@ -285,9 +350,10 @@ module Lyn
           len = body.to_i
           return nil if len < 0
           raise "Redis error: reply too large" if len > MAX_REPLY_BYTES
-          data = sock.read(len)
+          data = sock.read(len).to_s
+          raise "Redis error: the connection was closed within the answer" if data.bytesize < len
           sock.read(2) # trailing CRLF
-          data
+          data.force_encoding(Encoding::UTF_8) # (keys and values are written as UTF-8)
         when "*"
           cnt = body.to_i
           return nil if cnt < 0
@@ -315,6 +381,19 @@ module Lyn
       def add(key, val, ttl: nil) = store.add(key, val, ttl: ttl)
       def forget(key) = store.forget(key)
       def flush = store.flush
+
+      # The cached keys (never the values), or nil when the store can't list them
+      def entries(limit = 200)
+        store.respond_to?(:entries) ? store.entries(limit) : nil
+      end
+
+      def listed? = store.respond_to?(:entries)
+
+      def size_of(value)
+        JSON.generate(value).bytesize
+      rescue StandardError
+        value.to_s.bytesize
+      end
 
       # Whether the store is one that other processes of the app may see too (not this process's memory). Rate
       # limits and one-time nonces are counted there, so they hold across processes.

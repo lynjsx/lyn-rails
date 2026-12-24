@@ -6,7 +6,7 @@ require "time"
 
 module RosterStore
   DB_NAME = :roster
-  DB_PATH = File.expand_path("data/roster.sqlite", __dir__)
+  DB_PATH = File.expand_path("../database/roster.sqlite", __dir__)
   OVERTIME_THRESHOLD = 40.0
   OVERTIME_MULTIPLIER = 1.5
 

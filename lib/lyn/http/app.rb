@@ -35,17 +35,22 @@ module Lyn
 
       attr_reader :project
 
+      # hot: true, false, or :development (`lynr serve`): on, unless this is production. The bootstrap may be what says
+      # so (it loads .env), so that is looked at again after it ran, before the Admin Console is mounted.
       def self.from_config(path = Dir.pwd, hot: false)
         cfg = Config.load_file(path)
-        cfg.hot_reload = hot
-        new(Project.new(cfg))
+        cfg.hot_reload = hot == :development ? !Config.production? : hot
+        project = Project.new(cfg)
+        cfg.hot_reload = false if hot == :development && Config.production?
+        new(project)
       end
 
       def initialize(project)
         @project = project
         @middlewares = []
         @profiler = Lyn::RequestProfiler.new
-        @studio = Lyn::Studio.new(project, @profiler)
+        @studio = Lyn::Studio.new(project, @profiler, global_middlewares: -> { global_middleware_names },
+                                                         signed_in: ->(req) { signed_in_user(req) })
         @admin_panel = nil
         if project.config.admin_enabled?
           @admin_panel = Lyn::AdminPanel.new(
@@ -65,7 +70,7 @@ module Lyn
         guard: nil,
         ability: nil,
         authenticate: nil,
-        title: "Lyn Admin",
+        title: nil,
         built_in_login: true,
         require_login: nil,
         auto_discover: true,
@@ -114,11 +119,29 @@ module Lyn
         self
       end
 
+      # The app's middleware by name, outermost first (Lyn Studio's Auth & Middleware tab)
+      def global_middleware_names
+        named = @project.config.middleware.map { |n| "#{n} (lyn.json)" }
+        named + @middlewares.map do |mw|
+          if mw.is_a?(Proc)
+            file, line = mw.source_location
+            file ? "app.use block (#{file.sub("#{@project.config.root}/", '')}:#{line})" : "app.use block"
+          elsif mw.is_a?(Module)
+            mw.name.to_s
+          else
+            mw.class.name.to_s
+          end
+        end
+      end
+
       MAX_LIVE_CHANNELS = 64
+      # How long a live stream stays open: the browser opens it again
+      SSE_SECONDS = 25
       MAX_SSE_STREAMS = 256
 
       # Rack entry point
       def call(env)
+        Lyn::Studio::ActivityStore.served(@project.config, env) if env.is_a?(Hash)
         limit = env.is_a?(Request) ? nil : body_limit_for(env)
         return too_large.to_rack if limit && env["CONTENT_LENGTH"].to_i > limit
         req = env.is_a?(Request) ? env : Request.new(env, max_body_bytes: limit)
@@ -127,14 +150,15 @@ module Lyn
       end
 
       AUTH_STATE = %i[lyn_current_user_set lyn_current_user lyn_user_scoped lyn_granted_permissions lyn_in_request
-                      lyn_response_cookies lyn_http_request].freeze
+                      lyn_response_cookies lyn_http_request lyn_impersonating lyn_sql_log
+                      lyn_request_error].freeze
 
       # Runs the block with this thread's signed-in user and Permissions.grant put back as they were afterwards. A web
       # server's threads serve one visitor after another: without this, a user a middleware or page signed in with
       # Lyn::Auth.login stayed on the thread, and the next visitor it served was that user.
       def self.isolate_auth
         saved = AUTH_STATE.map { |k| Thread.current[k] }
-        # A login or grant made before any request (in bootstrap.rb, for trying things out) stays on that thread. On a
+        # A login or grant made before any request (in the bootstrap, for trying things out) stays on that thread. On a
         # server that answers requests on it, every visitor was that user: not in production.
         if !Thread.current[:lyn_in_request] && Lyn::Config.production?
           Thread.current[:lyn_granted_permissions] = nil
@@ -149,7 +173,7 @@ module Lyn
       # RPC calls and JSON bodies get the smaller config.max_json_bytes; anything else (uploads) max_body_bytes
       def body_limit_for(env)
         cfg = @project.config
-        media = env["CONTENT_TYPE"].to_s.split(";").first.to_s.strip.downcase
+        media = env["CONTENT_TYPE"].to_s.scrub.split(";").first.to_s.strip.downcase
         json = env["PATH_INFO"].to_s == cfg.rpc_path || media == "application/json" || media.end_with?("+json")
         limits = [cfg.max_body_bytes, (cfg.max_json_bytes if json)].compact
         limits.min
@@ -223,6 +247,9 @@ module Lyn
         # Cookies Lyn::Auth.login/logout set while the request runs go on its response
         jar = Thread.current[:lyn_response_cookies] = []
         Thread.current[:lyn_http_request] = req
+        profiling = profiled?(req)
+        Thread.current[:lyn_sql_log] = profiling ? [] : nil
+        Thread.current[:lyn_request_error] = nil
         res = chain.call(req)
         jar.each { |c| res.add_header("set-cookie", c) }
         cfg = @project.config
@@ -239,11 +266,44 @@ module Lyn
         if cfg.hsts && !cfg.hsts.to_s.empty? && req.https? && !res.headers.key?("strict-transport-security")
           res["strict-transport-security"] = cfg.hsts.to_s
         end
-        if cfg.studio_enabled? && req.valid_path? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr"
+        if profiling
           ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000.0
-          @profiler.record(method: req.method, path: req.path, status: res.status, duration_ms: ms)
+          begin
+            @profiler.record(req: req, res: res, duration_ms: ms, queries: Thread.current[:lyn_sql_log] || [],
+                             route: profile_route(req), error: Thread.current[:lyn_request_error], user: req.user,
+                             impersonating: Lyn::Auth.impersonating?,
+                             param_names: ->(fn) { @project.server_registry.fn_def(fn)&.params&.map(&:name) })
+          rescue StandardError => e
+            warn "[lyn-ruby] profiler: #{e.class}: #{e.message}"
+          end
         end
         res
+      end
+
+      # Studio's profiler records the app's requests (not Studio's own, the hot reloader's or the runtime's files)
+      def profiled?(req)
+        cfg = @project.config
+        cfg.studio_enabled? && req.valid_path? && !req.path.start_with?(cfg.studio_path) && req.path != "/_lyn/hmr" &&
+          !req.path.start_with?("#{cfg.assets_path}/")
+      end
+
+      # What answered the request, for the profiler: {kind (page, endpoint or rpc), pattern, handler, params}, or nil
+      def profile_route(req)
+        cfg = @project.config
+        if req.path == cfg.rpc_path
+          fn = (req.json["fn"] rescue nil)
+          return { "kind" => "rpc", "pattern" => cfg.rpc_path, "handler" => fn.is_a?(String) ? fn : "batch", "params" => {} }
+        end
+        return { "kind" => "endpoint", "pattern" => cfg.live_path, "handler" => "live", "params" => {} } if req.path == cfg.live_path
+        if (hit = @project.match_endpoint(req.method, req.path))
+          return { "kind" => "endpoint", "pattern" => hit[0].pattern, "handler" => hit[0].fn_def.name, "params" => hit[1] }
+        end
+        if (hit = @project.match_page(req.path))
+          return { "kind" => "page", "pattern" => hit[0].pattern, "handler" => hit[0].comp_def.name, "params" => hit[1] }
+        end
+        nil
+      rescue StandardError
+        nil
       end
 
       # route_request, with errors turned into responses that don't reveal internals outside dev mode
@@ -279,17 +339,39 @@ module Lyn
         </html>
       HTML
 
+      # For the visitors of a development server who aren't at this computer. (hmr.js shows this text over an open page: it
+      # knows the title, and keeps the line breaks)
+      DEV_ERROR_PAGE_HTML = <<~HTML
+        <!DOCTYPE html>
+        <html lang="en">
+        <head><meta charset="utf-8"><title>Lyn error</title></head>
+        <body>
+        <h1>Something went wrong</h1>
+        <p>The details are in the terminal of the development server, and in a browser on the developer's own computer.</p>
+        </body>
+        </html>
+      HTML
+
+      # Whether an answer may tell what went wrong (class, message, code, paths): in development, to a visitor at this
+      # computer, by Studio's rule. `lynr serve --host 0.0.0.0` and tunnels let others in too. The log has it for everyone.
+      def tells_errors?(req)
+        @project.config.debug? && req.local_visitor?
+      end
+
       def internal_error(err, req)
         cfg = @project.config
+        Thread.current[:lyn_request_error] = "#{err.class}: #{err.message}"
         Lyn::SourceMap.remap!(err)
         begin
           cfg.error_logger&.call(err, req)
         rescue StandardError
           nil
         end
-        unless cfg.debug?
+        unless tells_errors?(req)
           # A page answers a page, also when it fails: a visitor saw {"ok":false,...} before
-          return Response.html(ERROR_PAGE_HTML, status: 500, headers: { "cache-control" => "no-store" }) if req.env["lyn.page"]
+          if cfg.debug? ? wants_html_error?(err, req) : req.env["lyn.page"]
+            return Response.html(cfg.debug? ? DEV_ERROR_PAGE_HTML : ERROR_PAGE_HTML, status: 500, headers: { "cache-control" => "no-store" })
+          end
           return Response.json({ "ok" => false, "error" => "Internal Server Error" }, status: 500)
         end
 
@@ -297,7 +379,7 @@ module Lyn
         root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
         trace = Lyn::SourceMap.app_frames(err, limit: 5).map { |f| f.delete_prefix(root) }
         return render_dev_error_html(err, trace) if wants_html_error?(err, req)
-        Response.json({ "ok" => false, "error" => err.message, "exception" => err.class.name, "trace" => trace }, status: 500)
+        Response.json({ "ok" => false, "error" => Studio::Mask.secrets(err.message), "exception" => err.class.name, "trace" => trace }, status: 500)
       end
 
       def wants_html_error?(err, req)
@@ -315,8 +397,10 @@ module Lyn
         cfg = @project.config
         kind = err.is_a?(CompileError) ? "Compile error" : err.class.name
         root = cfg.root.chomp(File::SEPARATOR) + File::SEPARATOR
-        msg = err.message.to_s.gsub(root, "")
+        msg = Studio::Mask.secrets(err.message).gsub(root, "")
         lines = ["#{kind}: #{msg}"]
+        code = source_lines(err, trace)
+        lines << "" << Studio::Mask.secrets(code.join("\n")) unless code.empty?
         unless trace.empty?
           lines << ""
           trace.each { |frame| lines << "  #{frame}" }
@@ -342,16 +426,35 @@ module Lyn
         Response.html(html, status: 500, headers: { "cache-control" => "no-store" })
       end
 
+      # The line that failed with the three around it, numbered: of the .lynr file a compile error names, else of the first
+      # file of the app in the trace
+      def source_lines(err, trace)
+        file, line = err.is_a?(CompileError) ? [err.file, err.line] : trace.first.to_s.match(/\A(.+?):(\d+)/)&.captures
+        path = file && File.expand_path(file, @project.config.root)
+        return [] unless path&.start_with?("#{@project.config.root.chomp('/')}/") && File.file?(path)
+        lines = Studio::Text.utf8(File.binread(path)).lines(chomp: true)
+        at = line.to_i
+        first = [at - 3, 1].max
+        lines[first - 1..at + 2].to_a.each_with_index.map { |text, i| format("%s %4d | %s", first + i == at ? ">" : " ", first + i, text) }
+      rescue SystemCallError
+        []
+      end
+
       # The signed-in user. With config.auth_resolver, its answer is final: nil means signed out, even if a
       # middleware found a still-valid cookie for a user the resolver no longer knows (deleted, banned).
       # Without one: what a middleware put on req.user, else the Lyn Admin session, else Lyn::Auth.current_user.
+      # Lyn Studio's "Sign in as" (development only: Studio is never on in production) comes before all of them.
       def resolve_user(req)
-        return req.user = @project.config.auth_resolver.call(req) if @project.config.auth_resolver
+        req.user = Lyn::Auth.impersonated(req, signed_in_user(req), @project.config)
+      end
+
+      def signed_in_user(req)
+        return @project.config.auth_resolver.call(req) if @project.config.auth_resolver
         user = req.user
         user = @admin_panel.session_user(req) if user.nil? && @admin_panel
         user = Lyn::Auth.user_from_request(req) if user.nil?
         user = Lyn::Auth.current_user if user.nil?
-        req.user = user
+        user
       end
 
       def cross_site_refusal(req)
@@ -390,12 +493,13 @@ module Lyn
           )
         end
 
-        @project.refresh! if cfg.hot_reload
-
-        # 2. Built-in Lyn Studio Developer UI (`/_lyn/studio`)
+        # 2. Built-in Lyn Studio Developer UI (`/_lyn/studio`): before `refresh!`, which raises while a file doesn't
+        # compile. Studio's Diagnostics is where to look then
         if cfg.studio_enabled? && (path == cfg.studio_path || path.start_with?(cfg.studio_path + "/"))
           return @studio.handle(req)
         end
+
+        @project.refresh! if cfg.hot_reload
 
         # 2b. Built-in Application Admin Console (`/_lyn/admin`)
         if @admin_panel && @admin_panel.handles?(path)
@@ -511,7 +615,8 @@ module Lyn
         if channels.length > MAX_LIVE_CHANNELS
           return Response.json({ "ok" => false, "error" => "Too many channels (max #{MAX_LIVE_CHANNELS})" }, status: 400)
         end
-        since = req.query["since"] || req.header("last-event-id") || 0
+        # (an EventSource that reconnects sends both: its address still has the number it began with)
+        since = [req.query["since"].to_i, req.header("last-event-id").to_i].max
         user = resolve_user(req)
 
         if req.query["stream"] == "1"
@@ -521,50 +626,42 @@ module Lyn
                                                                                      headers: { "retry-after" => "5" })
           end
           # Native Server-Sent Events (SSE) stream!
-          allowed = channels.select { |c| Runtime::LiveHub.authorized?(c, user: user) }
-          allowed_set = allowed.each_with_object({}) { |c, h| h[c] = true }
-          initial = Runtime::LiveHub.events_since(since, channels: allowed, user: user)
+          begin
+            allowed = channels.select { |c| Runtime::LiveHub.authorized?(c, user: user) }
+            initial = Runtime::LiveHub.events_since(since, channels: allowed, user: user)["events"]
+          rescue StandardError
+            release.call
+            raise
+          end
 
           stream_enum = Enumerator.new do |yielder|
-            initial["events"].each do |ev|
-              yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
+            last = since
+            give = lambda do |events|
+              events.each do |ev|
+                last = ev["id"] if ev["id"] && ev["id"] > last
+                yielder << "#{"id: #{ev['id']}\n" if ev['id']}data: #{Response.generate_json(ev)}\n\n"
+              end
             end
             q = ::Thread::Queue.new
-            Runtime::LiveHub.register_sse_queue(q)
+            Runtime::LiveHub.register_sse_queue(q, channels: allowed)
             begin
-              deadline = Time.now + 25
-              if (transport = Runtime::LiveHub.transport)
-                # Events from other processes arrive through the transport: look at it every poll interval, and at
-                # once when this process publishes one (its queue wakes up)
-                last = [since.to_i, *initial["events"].map { |e| e["id"] }].max
-                interval = transport.respond_to?(:poll_interval) && transport.poll_interval ? transport.poll_interval : 0.5
-                while Time.now < deadline
-                  woke = begin
-                    q.pop(timeout: interval)
-                  rescue ThreadError
-                    nil
-                  end
-                  break if q.closed? && woke.nil? && q.empty?
-                  fresh = Runtime::LiveHub.events_since(last, channels: allowed, user: user)["events"]
-                  fresh.each do |ev|
-                    last = ev["id"] if ev["id"] > last
-                    yielder << "id: #{ev['id']}\ndata: #{Response.generate_json(ev)}\n\n"
-                  end
-                end
-              end
+              give.call(initial)
+              deadline = Time.now + SSE_SECONDS
+              # Events are read where they are kept (the queue only wakes the stream), so those that came before the stream
+              # was registered are given too. Other processes' events arrive through the transport: it is asked every
+              # poll interval.
+              transport = Runtime::LiveHub.transport
+              interval = transport.respond_to?(:poll_interval) && transport.poll_interval ? transport.poll_interval : 0.5
+              woke = nil
               while Time.now < deadline
-                begin
-                  ev = q.pop(true)
-                  # Closed by the hub: this client reads slower than events arrive. It reconnects and catches up
-                  break if ev.nil?
-                  if allowed_set[ev.channel]
-                    data = { "id" => ev.id, "channel" => ev.channel, "payload" => ev.payload, "ts" => ev.ts }
-                    yielder << "id: #{ev.id}\ndata: #{Response.generate_json(data)}\n\n"
-                  end
-                rescue ThreadError
-                  break if q.closed?
-                  sleep 0.1
+                give.call(Runtime::LiveHub.events_since(last, channels: allowed, user: user)["events"])
+                # An event that was stored and lost again, or not stored at all, is still news for this process's visitors
+                if woke && allowed.include?(woke.channel) && (woke.id.nil? || woke.id > last)
+                  give.call([{ "id" => woke.id, "channel" => woke.channel, "payload" => woke.payload, "ts" => woke.ts }])
                 end
+                woke = q.pop(timeout: interval)
+                # Closed by the hub: this client reads slower than events arrive. It reconnects and catches up
+                break if woke.nil? && q.closed?
               end
               yielder << ": keepalive\n\n"
             ensure
@@ -761,7 +858,6 @@ module Lyn
 
       def try_static(path, head_only: false)
         pub = @project.config.public_path
-        return nil unless Dir.exist?(pub)
         clean = path.sub(/\A\/+/, "")
         return nil if clean.empty? || clean.include?("..") || clean.include?("\0") || clean.include?("\\")
         # Dotfiles (.env, .git/config, .htpasswd) are never served; .well-known is the one dot directory meant for it

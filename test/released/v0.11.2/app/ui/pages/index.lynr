@@ -1,0 +1,26 @@
+def greet_server(name)
+  clean = name.to_s.strip
+  clean = "Rubyist" if clean.empty?
+  "Hello #{clean} from Ruby #{RUBY_VERSION} at #{Time.now.strftime('%H:%M:%S')}!"
+end
+
+def Index
+  Page.title("Welcome to lyn-ruby")
+  count = state(0)
+  name = state("Rails Dev")
+  reply = state("")
+
+  return (
+    <section class="card">
+      <h1>Welcome to lyn-ruby</h1>
+      <p>Clicked <strong>{count}</strong> times.</p>
+      <button onClick={-> { count += 1 }}>Increment</button>
+      <hr />
+      <div style="display:flex;gap:8px;margin-top:12px">
+        <input value={name} onInput={->(e) { name = e.target.value }} />
+        <button onClick={-> { reply = greet_server(name) }}>Call Ruby Server</button>
+      </div>
+      {reply != "" ? <p>{reply}</p> : nil}
+    </section>
+  )
+end

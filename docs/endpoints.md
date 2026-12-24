@@ -76,7 +76,8 @@ restart.
 ## Defining HTTP Endpoints (`route`)
 
 `route` goes directly above a **lowercase** method. (A method whose name starts with a capital letter is a
-component, not an endpoint.)
+component, not an endpoint.) It takes one path and `method:` or `methods:` (`GET`, which it is without one, `POST`, `PUT`,
+`PATCH`, `DELETE`, `HEAD`, `OPTIONS` or `ANY`), written out in the file: another option or an unknown method is an error.
 
 ```ruby
 # ui/api/orders.lynr  (needs an "orders" table with id and status columns)
@@ -233,8 +234,8 @@ Good to know:
 ## Use case: a JSON API for todos
 
 A complete API that lists, shows, creates, updates and deletes todos, stored in SQLite with
-[Lyn's database layer](database.md). First point `lyn.json` at a bootstrap file, which runs once when the app
-starts:
+[Lyn's database layer](database.md). `lyn.json` names the bootstrap file, which runs once when the app starts
+(`lynr new` writes both):
 
 ```json
 {
@@ -243,14 +244,14 @@ starts:
   "cache": ".lyn-cache",
   "navigation": "spa",
   "public": "public",
-  "bootstrap": "bootstrap.rb"
+  "bootstrap": "app/boot.rb"
 }
 ```
 
 ```ruby
-# bootstrap.rb — runs once when the app starts
+# app/boot.rb — runs once when the app starts
 Lyn::Db.register do
-  Lyn::Db.connect(File.join(__dir__, "storage/app.sqlite3"))
+  Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__))
 end
 
 Lyn::Db::Migrator.new.run([
@@ -418,7 +419,8 @@ Write the rules as one string separated by `|` (`"required|string|max:200"`) or 
 | `min:N` | With `integer`/`numeric` (or a number given): at least N. Strings: at least N characters. Arrays: N items |
 | `max:N` | With `integer`/`numeric` (or a number given): at most N. Strings: at most N characters. Arrays: N items |
 | `in:a,b,c` | The value, as a string, is one of the listed values |
-| `nullable`, `sometimes` | Accepted and ignored (a field is optional unless `required`) |
+| `nullable` | An empty text for a number, a `boolean` or an `in:` choice is `nil`: a form sends an empty field as `""`. (A field is optional unless `required`) |
+| `sometimes` | Accepted and ignored |
 
 Only `required` rejects a missing field. A field without `required` may be left out, and its other rules only run
 when it is there:
@@ -481,7 +483,7 @@ Every error Lyn produces for an endpoint is JSON with `"ok": false` and an `"err
 | `403` | The user lacks the ability named in `auth "..."` | `{"ok":false,"error":"Forbidden (orders:write required)","data":null}` |
 | `403` | A browser sent `POST`/`PATCH`/`PUT`/`DELETE` from another site | `{"ok":false,"error":"Cross-site request refused"}` |
 | `400` | `req.json` or `req.params` read a JSON body that isn't valid JSON, is nested deeper than 64 levels, or has a number no Float holds (`1e400`) or with more than 400 digits | `{"ok":false,"error":"Invalid JSON body: nested deeper than 64 levels","data":null}` |
-| `413` | The body is larger than `config.max_body_bytes` (10 MiB by default), or a JSON body (and every server function call) larger than `config.max_json_bytes` (1 MiB by default) | `{"ok":false,"error":"Request body too large"}` |
+| `413` | The body is larger than `config.max_body_bytes` (10 MiB by default), or a JSON body (and every server function call) larger than `config.max_json_bytes` (1 MiB by default), or a form with more than 20,000 fields | `{"ok":false,"error":"Request body too large"}` |
 | `422` | `validate` failed | `{"ok":false,"error":"Validation failed","data":{"errors":{...}}}` |
 | `429` | `rate_limit` was exceeded | `{"ok":false,"error":"Rate limit exceeded for login()","data":{"retry_after":60}}` |
 | `500` | Your code raised any other exception, also one that isn't a `StandardError` (a `SystemStackError` from a recursion that never ends), or returned data nested deeper than 100 levels | see below |
@@ -586,7 +588,7 @@ automatically: see [Cross-Site Request Protection](auth-and-middleware.md#cross-
 ## Named middleware
 
 ```ruby
-# bootstrap.rb ("bootstrap": "bootstrap.rb" in lyn.json)
+# app/boot.rb ("bootstrap": "app/boot.rb" in lyn.json)
 Lyn::Middleware.define(:verified) do |req, next_fn|
   next Lyn::Http::Response.redirect("/verify") unless req.user && req.user["verified"]
   next_fn.call(req)
@@ -610,7 +612,7 @@ end
 ```
 
 ```json
-{ "sources": ["ui"], "pages": "ui/pages", "bootstrap": "bootstrap.rb", "middleware": ["request_log"] }
+{ "sources": ["ui"], "pages": "ui/pages", "bootstrap": "app/boot.rb", "middleware": ["request_log"] }
 ```
 
 The names in `lyn.json` run around every request, the layouts' next (outermost first), then the page's own, left to
@@ -716,7 +718,7 @@ GET /api/todos -> 200 (3.5 ms)
 How it works:
 
 - `Lyn::Config.load_file(__dir__)` reads `lyn.json`, as `lynr serve` does. Change settings on `config`
-  **before** `Lyn::Project.new(config)`: that is when the project is built and `bootstrap.rb` runs.
+  **before** `Lyn::Project.new(config)`: that is when the project is built and `app/boot.rb` runs.
 - `app.use` takes a block, or any object with a `call(req, next_fn)` method (a lambda, for example).
 - Middleware runs in the order you add it. The logger was added first, so it sees the request first and the
   response last, and its timing includes the other middleware.
@@ -773,7 +775,7 @@ end
 ```
 
 (`assert_status` and the other `assert_*` helpers of the response raise on failure, but Minitest doesn't count
-them as assertions.) These tests use the same database as `bootstrap.rb` sets up. More helpers, such as
+them as assertions.) These tests use the same database as `app/boot.rb` sets up. More helpers, such as
 `acting_as(user)` and `post_multipart`, are covered in [testing](cli-lsp-testing.md).
 
 ---

@@ -17,6 +17,7 @@ module Lyn
         path = env["PATH_INFO"].to_s
         lyn_app = @lyn_app || Lyn.app
         cfg = lyn_app.project.config
+        Lyn::Studio::ActivityStore.served(cfg, env) # (this process may send Lyn's mail for a request that is Rails')
 
         if path == cfg.rpc_path || path == cfg.live_path ||
            path == "/_lyn/hmr" || path.start_with?(cfg.assets_path + "/") ||

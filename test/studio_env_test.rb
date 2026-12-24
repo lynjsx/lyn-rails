@@ -76,7 +76,6 @@ class StudioEnvTest < Minitest::Test
     rows = JSON.parse(body)["env"].to_h { |r| [r["key"], r] }
     assert rows["STUDIO_T_API_KEY"]["masked"]
     assert_equal "sk_l#{B}3f9a", rows["STUDIO_T_API_KEY"]["value"]
-    assert rows["STUDIO_T_API_KEY"]["fromFile"]
     assert_equal B, rows["STUDIO_T_DB_PASSWORD"]["value"]
     assert_equal "•••••••• (redacted)", rows["STUDIO_T_EMPTY_TOKEN"]["value"]
     refute rows["STUDIO_T_MODE"]["masked"]
@@ -85,7 +84,6 @@ class StudioEnvTest < Minitest::Test
     assert_equal "redis://••••@localhost:6379", rows["STUDIO_T_REDIS"]["value"], "a URL password is hidden"
     assert rows["STUDIO_T_REDIS"]["masked"], "... and the row can be unmasked"
     assert rows["LYN_STUDIO_T_SECRET"]["masked"]
-    refute rows["LYN_STUDIO_T_SECRET"]["fromFile"]
     [SECRET, "hunter2", "pa55word", "process-only-secret-value-123"].each { |full| refute_includes body, full }
   end
 

@@ -34,7 +34,7 @@ module Lyn
       new(Config.load_file(path))
     end
 
-    # load: false leaves bootstrap.rb and the compiled code unread (lynr build)
+    # load: false leaves the bootstrap and the compiled code unread (lynr build)
     def initialize(config = Config.new, load: true)
       @config = config.is_a?(Config) ? config : Config.load_file(config)
       @compiled_files = {}
@@ -55,8 +55,22 @@ module Lyn
       refresh! if load
     end
 
+    # The .lynr files of the source folders, also those that don't compile
+    def source_files
+      discover_files
+    end
+
     # How many files the last start took from `lynr build`
     attr_reader :from_build
+
+    # The file a Layout component (of page_routes' layouts) is in
+    def layout_file(comp)
+      (@layout_files || {})[comp]
+    end
+
+    # The last refresh that compiled something: {"durationMs", "compiledFiles", "totalFiles", "time", "timestamp"}
+    # (Lyn Studio's overview), or nil
+    attr_reader :last_compile
 
     def version_token
       Digest::SHA1.hexdigest(@mtimes.sort.map { |k, v| "#{k}:#{v}" }.join("|"))[0, 12]
@@ -71,8 +85,7 @@ module Lyn
 
       code_files = []
       @config.source_paths.each do |dir|
-        next unless Dir.exist?(dir)
-        Dir.glob(File.join(dir, "**", "*.lynr")).each { |f| code_files << File.expand_path(f) }
+        code_files.concat(SourceFile.in(dir))
       end
 
       lyn_json = File.join(root, "lyn.json")
@@ -86,13 +99,13 @@ module Lyn
       rb_dirs = (@config.source_paths + %w[ui app lib].map { |d| File.expand_path(d, root) }).uniq
       rb_dirs.each do |dir|
         next unless Dir.exist?(dir)
-        Dir.glob(File.join(dir, "**", "*.rb")).each { |f| code_files << File.expand_path(f) }
+        Dir.glob("**/*.rb", base: dir).each { |f| code_files << File.expand_path(File.join(dir, f)) }
       end
 
       css_files = []
       pub = @config.public_path
       if Dir.exist?(pub)
-        Dir.glob(File.join(pub, "**", "*.css")).each { |f| css_files << File.expand_path(f) }
+        Dir.glob("**/*.css", base: pub).each { |f| css_files << File.expand_path(File.join(pub, f)) }
       end
 
       code_hash = fingerprint_files(code_files, root_prefix)
@@ -115,6 +128,8 @@ module Lyn
         replaced_const_names = []
         built = @config.hot_reload || @compiled_files.any? ? {} : Build.read(@config)
         @from_build = 0
+        t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        compiled_count = 0
 
         files.each do |file|
           stamp = file_stamp(file)
@@ -127,8 +142,9 @@ module Lyn
             if digest && digest == Digest::SHA256.file(file).hexdigest
               @from_build += 1
             else
-              cf = Compiler::FileCompiler.compile_file(file)
+              cf = compile(file)
             end
+            compiled_count += 1
             mod = load_compiled_module(cf)
             new_compiled[file] = cf
             new_modules[file] = mod
@@ -147,7 +163,7 @@ module Lyn
         if (err = new_compiled.values.filter_map { |cf| misplaced_guard(cf) }.first)
           raise err
         end
-        if (err = same_name_error(new_compiled.values))
+        if (err = same_component_error(new_compiled.values) || same_name_error(new_compiled.values))
           raise err
         end
         if (err = Compiler::BrowserComponents.new(new_compiled.values).errors.first)
@@ -160,6 +176,10 @@ module Lyn
         @file_stats = new_stats
         prune_unused_modules(replaced_const_names)
         rebuild_tables!
+        now = Time.now
+        @last_compile = { "durationMs" => ((Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000).round(2),
+                          "compiledFiles" => compiled_count, "totalFiles" => files.length,
+                          "time" => now.strftime("%H:%M:%S"), "timestamp" => now.to_f }
         true
       end
     end
@@ -189,7 +209,7 @@ module Lyn
           errors << e
         end
       end
-      err = same_name_error(compiled)
+      err = same_component_error(compiled) || same_name_error(compiled)
       errors << err if err
       # (not with a file missing: its components would be reported as unknown)
       errors.concat(Compiler::BrowserComponents.new(compiled).errors) if errors.empty?
@@ -200,8 +220,10 @@ module Lyn
     def write_cache!
       cache_dir = @config.cache_path
       FileUtils.mkdir_p(File.join(cache_dir, "compiled"))
+      # (nothing stays of files that changed, moved or are gone)
+      Dir.glob(File.join(cache_dir, "compiled", "*.{rb,js}")).each { |old| FileUtils.rm_f(old) }
       @compiled_files.each_value do |cf|
-        base = "#{File.basename(cf.file, '.lynr')}.#{cf.fingerprint}"
+        base = "#{SourceFile.name(cf.file)}.#{cf.fingerprint}"
         File.write(File.join(cache_dir, "compiled", "#{base}.rb"), cf.ruby_code)
         File.write(File.join(cache_dir, "compiled", "#{base}.js"), cf.js_code) unless cf.js_code.strip.empty?
       end
@@ -330,18 +352,28 @@ module Lyn
 
     def load_bootstrap!
       return if @bootstrap_loaded
-      @bootstrap_loaded = true
       bp = @config.bootstrap_path
-      require bp if bp && File.file?(bp)
+      # Without it the app would run without its sign-in and access rules
+      raise ConfigError, "The bootstrap file #{bp} (lyn.json \"bootstrap\") does not exist" if bp && !File.file?(bp)
+      require bp if bp
+      @bootstrap_loaded = true
+      connect_default_database!
+    end
+
+    # lyn.json "database": the SQLite file the app uses when its bootstrap connects no database, opened on the first
+    # query
+    def connect_default_database!
+      path = @config.database_path
+      return unless path && defined?(Lyn::Db) && !Lyn::Db.connected?
+      Lyn::Db.register(:default) { Lyn::Db::Connection.new(path: path, wal: true, foreign_keys: true) }
+    end
+
+    def compile(file)
+      Compiler::FileCompiler.compile_file(file)
     end
 
     def discover_files
-      found = []
-      @config.source_paths.each do |dir|
-        next unless Dir.exist?(dir)
-        Dir.glob(File.join(dir, "**", "*.lynr")).sort.each { |f| found << File.expand_path(f) }
-      end
-      found.uniq
+      @config.source_paths.flat_map { |dir| SourceFile.in(dir) }.uniq
     end
 
     HMR_SKIP_SEGMENTS = %w[node_modules vendor .git .lyn-cache tmp].freeze
@@ -386,7 +418,9 @@ module Lyn
       begin
         Object.class_eval(cf.ruby_code, cf.file, 1)
       rescue SyntaxError => e
-        raise CompileError.new(e.message, file: cf.file, line: 1, col: 1)
+        # (what only Ruby's compiler finds, such as a pattern that isn't one; it names lines of the compiled code)
+        line, message = SourceMap.syntax_errors(e.message).first
+        raise CompileError.new(message || e.message, file: cf.file, line: (line && cf.line_map && cf.line_map[line - 1]) || 1, col: 1)
       end
       SourceMap.register(cf.module_name, cf.file, cf.line_map) if cf.line_map
       Lyn::Compiled.const_get(short)
@@ -411,7 +445,9 @@ module Lyn
         mod = @modules[file]
 
         cf.components.each do |comp|
-          @components[comp.name] = { mod: mod, name: comp.name, file: file, def: comp }
+          # (a small component beside another one, for its own file, doesn't take the place of one with a file of its own)
+          own = own_component?(cf, comp)
+          @components[comp.name] = { mod: mod, name: comp.name, file: file, def: comp, own: own } if own || !@components.dig(comp.name, :own)
           if pages_dir && file.start_with?(pages_dir + File::SEPARATOR) && comp.name == "Layout"
             layouts_by_dir[File.dirname(file)] = [mod, comp.name, comp]
             @layout_files[comp] = file
@@ -481,6 +517,35 @@ module Lyn
       @endpoint_routes.sort_by! { |r| [r.param_names.length, -r.pattern.length] }
     end
 
+    # A file's own component: the one it is named after, or the only one in it
+    def own_component?(cf, comp)
+      cf.components.length == 1 || SourceFile.component(cf.file).casecmp?(comp.name)
+    end
+
+    # A component is used by its name alone, whatever file it is in, so of two files for one name nobody could say which one
+    # shows. (Pages are found by their address: users/index and posts/index both have an Index. A small component that
+    # only its own file uses may have the name of another file's.) A CompileError that names both files, or nil.
+    def same_component_error(compiled_files)
+      dir = @config.pages_path
+      seen = {}
+      compiled_files.sort_by(&:file).each do |cf|
+        in_pages = dir && cf.file.start_with?(dir + File::SEPARATOR)
+        cf.components.each do |comp|
+          keys = [[SourceFile.stem(cf.file), comp.name]] # (card.lynr and card.lrb)
+          keys << [File.dirname(cf.file), comp.name] if in_pages && %w[Layout NotFound].include?(comp.name)
+          keys << [nil, comp.name] if !in_pages && own_component?(cf, comp)
+          other = keys.filter_map { |key| seen[key] }.find { |file, _| file != cf.file }
+          if other
+            what = in_pages && comp.name == "Layout" ? "the layout of this folder" : in_pages && comp.name == "NotFound" ? "the 404 page of this folder" : comp.name
+            return CompileError.new("#{what} is also in #{other[0]}:#{other[1]}: keep one of the two files, or give one component another name",
+                                    file: cf.file, line: comp.line, col: comp.col)
+          end
+          keys.each { |key| seen[key] = [cf.file, comp.line] }
+        end
+      end
+      nil
+    end
+
     # The browser names a server function by its name alone, whatever file it is in. Of two with one name, the file read
     # last took the calls of both, with its guards (or without any): a CompileError that names the two places, or nil.
     def same_name_error(compiled_files)
@@ -532,10 +597,10 @@ module Lyn
     end
 
     def derive_page_pattern(file, pages_dir, comp)
-      rel = file.delete_prefix(pages_dir + File::SEPARATOR).delete_suffix(".lynr")
+      rel = SourceFile.stem(file.delete_prefix(pages_dir + File::SEPARATOR))
       segs = rel.split(File::SEPARATOR).map { |s| s.gsub(/([A-Z]+)([A-Z][a-z])/, '\1-\2').gsub(/([a-z\d])([A-Z])/, '\1-\2').tr("_", "-").downcase }
       # Only the component matching the file's basename (or Index) gets the file-based route
-      base_camel = File.basename(file, ".lynr").split(/[_-]/).map(&:capitalize).join
+      base_camel = SourceFile.component(file)
       return nil unless comp.name.downcase == base_camel.downcase
 
       segs.pop if segs.last == "index"
@@ -562,6 +627,11 @@ module Lyn
         end
       end.join("/")
       [Regexp.new("\\A#{regex_str}\\z"), pnames]
+    end
+
+    # A route's pattern as an address, whichever way it was written: a leading / and {name} for each parameter
+    def self.address(pattern)
+      "/#{pattern.to_s.delete_prefix('/')}".gsub(%r{(?<=/):([A-Za-z_][A-Za-z0-9_]*)(?=/|\z)}, '{\1}')
     end
 
     def normalize_path(path)
@@ -602,9 +672,9 @@ module Lyn
     end
 
     # A layout's name in <lyn-slot data-pe-slot> and <meta name="lyn-layouts">: its file, relative to the pages
-    # directory and without .lynr, and the component ("layout:Layout", "admin/layout:Layout")
+    # directory and without its extension, and the component ("layout:Layout", "admin/layout:Layout")
     def layout_key(comp, name)
-      rel = @layout_files[comp].to_s.delete_prefix(@config.pages_path.to_s + File::SEPARATOR).delete_suffix(".lynr")
+      rel = SourceFile.stem(@layout_files[comp].to_s.delete_prefix(@config.pages_path.to_s + File::SEPARATOR))
       "#{rel.tr(File::SEPARATOR, '/')}:#{name}"
     end
 
@@ -638,7 +708,9 @@ module Lyn
                    ""
                  end
       hmr_meta = (@config.hot_reload && !Lyn::Config.production?) ? '<meta name="lyn-hmr" content="/_lyn/hmr">' : ""
-      perms_meta = if defined?(Lyn::Permissions) && Lyn::Permissions.active?
+      # Only for a page whose browser code asks (is_allowed(), permission="" in what changes): making the list takes the
+      # database, which other pages don't open
+      perms_meta = if scripts.include?("rb.is_allowed(") && Lyn::Permissions.active?
                      perms_json = JSON.generate(Lyn::Permissions.effective_permissions)
                      %(<meta name="lyn-permissions" content="#{Runtime::RawHtml.escape(perms_json)}">)
                    else

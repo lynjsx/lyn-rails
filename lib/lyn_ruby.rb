@@ -2,6 +2,7 @@
 
 require_relative "lyn/version"
 require_relative "lyn/errors"
+require_relative "lyn/source_file"
 require_relative "lyn/source_map"
 require_relative "lyn/env"
 require_relative "lyn/config"
@@ -76,6 +77,7 @@ module Lyn
       Schedule.reset!
       Storage.reset!
       Mail.reset!
+      Studio::ActivityStore.keep_in(nil)
       Auth.reset!
       Permissions.reset!
       Admin.reset!

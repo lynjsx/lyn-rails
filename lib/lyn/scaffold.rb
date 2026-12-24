@@ -1,5 +1,8 @@
 # frozen_string_literal: true
 
+require "fileutils"
+require_relative "ui_registry"
+
 module Lyn
   # `lynr make:crud Task`: writes a page that lists, searches, sorts, pages, creates, edits and deletes the rows of a
   # table, behind sign-in. Every name that goes into the code is checked to be a plain identifier, and labels are
@@ -10,17 +13,27 @@ module Lyn
     TYPES = %w[string text integer float boolean email date datetime enum].freeze
     ALIASES = { "int" => "integer", "bool" => "boolean", "number" => "float", "decimal" => "float" }.freeze
     NAME = /\A[a-z_][a-z0-9_]*\z/
+    COLUMN = /\A[A-Za-z_][A-Za-z0-9_]*\z/ # a column of a table that is there: fullName too
+    # The longest name of a table or column (databases allow fewer), and the most fields that --fields can list
+    MAX_NAME = 128
+    MAX_FIELDS = 200
     AUTOMATIC = %w[id created_at updated_at deleted_at].freeze
-    # Left out of a page made from a table: secrets, and what decides who may do what. --fields can name them.
-    SENSITIVE = /password|passwd|secret|token|api_?key|salt|otp|\Aroles?\z|\Ais_(?:admin|staff|superuser)\z|\Aadmin\z|permissions?\z/
+    # What decides who may do what. A page made from a table leaves these columns out, as it does secrets (the names Lyn
+    # Studio hides) and what a model calls hidden. --fields can name them.
+    RIGHTS = /\Aroles?(?:_ids?)?\z|\A(?:is_)?(?:admin|staff|superuser)\z|permissions?\z/
 
-    Field = Struct.new(:name, :type, :required, :options, keyword_init: true) do
+    # exact: a decimal number, which goes to the database as it was typed. (A NOT NULL column with a default is required
+    # too: a field left empty would be a NULL)
+    Field = Struct.new(:name, :type, :required, :options, :exact, keyword_init: true) do
       def label
-        name.split("_").reject(&:empty?).map(&:capitalize).join(" ")
+        name.gsub(/([a-z\d])([A-Z])/, '\1_\2').split("_").reject(&:empty?).map(&:capitalize).join(" ")
       end
     end
 
-    Crud = Struct.new(:model, :table, :fields, :component, :title, :noun, :list_fn, :save_fn, :delete_fn, :file, :route, keyword_init: true)
+    # id: how a new row gets its id (see id_of). left_out: the table's columns that the page leaves out, needed: those of
+    # them that a new row can't do without
+    # file: the page's name in the pages folder, without its extension
+    Crud = Struct.new(:model, :table, :id, :fields, :component, :title, :noun, :list_fn, :save_fn, :delete_fn, :file, :route, :left_out, :needed, keyword_init: true)
 
     class << self
       # "title:string,price:float:nullable,status:enum(open|closed)" => [Field, ...]
@@ -45,26 +58,78 @@ module Lyn
           raise Error, "#{name} needs its options: #{name}:enum(open|closed)" if type == "enum" && options.nil?
           Field.new(name: name, type: type, required: flag.nil? && type != "boolean", options: options)
         end
+        long = fields.map(&:name).find { |n| n.length > MAX_NAME }
+        raise Error, "A field name of #{long.length} characters: #{MAX_NAME} is the most" if long
+        raise Error, "A page for #{fields.length} fields: #{MAX_FIELDS} is the most" if fields.length > MAX_FIELDS
         twice = fields.map(&:name).tally.find { |_, n| n > 1 }
         raise Error, "Field #{twice.first} is listed twice" if twice
         fields
       end
 
-      # [fields, names left out] of a table's columns
-      def read_fields(conn, table)
-        infos = column_infos(conn, table).reject { |c| AUTOMATIC.include?(c[:name]) || !c[:name].match?(NAME) }
-        kept, left = infos.partition { |c| !c[:name].match?(SENSITIVE) }
-        [kept.map { |c| Field.new(name: c[:name], type: type_of(c[:sql], c[:name]), required: c[:required]) }, left.map { |c| c[:name] }]
+      # [fields, names left out, those of them that a new row needs] of a table's columns
+      def read_fields(conn, table, hidden: [])
+        infos = column_infos(conn, table).reject { |c| AUTOMATIC.include?(c[:name]) }
+        kept, left = infos.partition { |c| c[:name].match?(COLUMN) && !private_column?(c[:name], hidden) && !c[:sql].match?(/blob|binary|bytea/i) }
+        fields = kept.map { |c| Field.new(name: c[:name], type: type_of(c[:sql], c[:name]), required: c[:not_null] && type_of(c[:sql], c[:name]) != "boolean", exact: c[:sql].match?(/dec|numeric/i)) }
+        [fields, left.map { |c| c[:name] }, left.select { |c| c[:required] }.map { |c| c[:name] }]
       end
 
-      def names(model)
-        raise Error, "Model name '#{model}' must be CamelCase letters and digits, e.g. Task or BlogPost" unless model.match?(/\A[A-Z][A-Za-z0-9]*\z/)
-        snake = model.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
-        table = Db.plural(snake)
-        component = table.split("_").map(&:capitalize).join
-        Crud.new(model: model, table: table, component: component, title: table.tr("_", " ").capitalize, noun: snake.tr("_", " "),
-                 list_fn: "list_#{table}", save_fn: "save_#{snake}", delete_fn: "delete_#{snake}", file: "#{table}.lynr",
-                 route: "/#{table.tr('_', '-')}")
+      def private_column?(name, hidden = [])
+        hidden.include?(name.downcase) || Studio::Mask.secret_column?(name) || snake(name).match?(RIGHTS)
+      end
+
+      # The comment of a page that says what it leaves out. (A column's name can hold anything: only what is safe in a
+      # comment is written.)
+      def left_out_note(crud)
+        return "" if Array(crud.left_out).empty?
+        safe = ->(names) { names.map { |n| n.match?(COLUMN) ? n : n.dump }.join(", ") }
+        note = "# Left out, as they hold secrets, rights or no text: #{safe.call(crud.left_out)}.\n"
+        note += "# A new row needs a value for #{safe.call(crud.needed)}: set it in #{crud.save_fn}().\n" if Array(crud.needed).any?
+        note
+      end
+
+      # Writes the page (and, for a new table, its migration, run now): what lynr make:crud and Studio's CRUD generator
+      # do. model: a model's name (Task, BlogPost), or the name of a table that is there, which is used as it is.
+      # table_names: a lowercase name is a table's also when there is none yet (Studio's form). fields: the --fields
+      # text or nil (then the table's columns). guard: "auth", auth "ability" or "". virtual: a page that shows every
+      # row in a VirtualList (10,000+ rows) and adds new ones, instead of pages of 15 with edit and delete. Nothing is
+      # left behind when a step fails. Returns {path:, component:, table:, route:, mode:, migration:, left_out:}.
+      def generate(project, model, **options)
+        LOCK.synchronize { write_crud(project, model.to_s.strip, **options) } # (of two at once, one says that the page exists)
+      end
+
+      LOCK = Mutex.new
+      private_constant :LOCK
+
+      def migration_code(table, columns = [])
+        lines = ["t.id", *columns, "t.timestamps"].map { |l| "      #{l}\n" }.join
+        "Lyn::Db.migration do\n  up do |schema|\n    schema.create(\"#{table}\") do |t|\n#{lines}    end\n  end\n\n" \
+          "  down { |schema| schema.drop(\"#{table}\") }\nend\n"
+      end
+
+      # The VirtualList page: every row (up to 10,000) in a list that renders only the rows in view, and a form that adds one
+      def virtual_page(crud, guard:)
+        subs = {
+          "TITLE" => crud.title, "TABLE" => crud.table, "MODEL" => crud.model, "NOUN" => crud.noun, "COMPONENT" => crud.component,
+          "LIST" => crud.list_fn, "SAVE" => crud.save_fn, "ROUTE" => crud.route,
+          "GUARD" => guard.empty? ? "" : "#{guard}\n",
+          "COLUMNS" => ["\"id\"", *crud.fields.map { |f| f.name.dump }].join(", "),
+          "LIST_COLUMNS" => [%({ "key" => "id", "label" => "#" }), *crud.fields.map { |f| %({ "key" => #{f.name.dump}, "label" => #{f.label.dump} }) }].join(", "),
+          "RULES" => crud.fields.map { |f| "    #{f.name.dump} => #{rule(f).dump}" }.join(",\n"),
+          "LABELS" => crud.fields.map { |f| "#{f.name.dump} => #{f.label.dump}" }.join(", "),
+          "ROW" => crud.fields.map { |f| "    #{f.name.dump} => #{stored(f)}" }.join(",\n"),
+          "BLANK" => crud.fields.map { |f| "#{f.name.dump} => #{f.type == 'boolean' ? 'false' : f.type == 'enum' && f.required ? f.options.first.dump : '""'}" }.join(", "),
+          "INPUTS" => crud.fields.map { |f| input(f) }.join("\n"),
+          "INSERT" => insert_code(crud, "  "), "LEFT_OUT" => left_out_note(crud)
+        }
+        VIRTUAL_TEMPLATE.gsub(/__([A-Z_]+?)__/) { subs.fetch(Regexp.last_match(1)) }
+      end
+
+      # What the page, its functions and its file are called. one, many: snake_case names of a row and of all of them
+      def names(one, many, table)
+        Crud.new(model: camel(one), table: table, component: camel(many), title: many.tr("_", " ").capitalize, noun: one.tr("_", " "),
+                 list_fn: "list_#{many}", save_fn: "save_#{one}", delete_fn: "delete_#{one}", file: many,
+                 route: "/#{many.tr('_', '-')}")
       end
 
       # Lines for a schema.create block
@@ -96,20 +161,220 @@ module Lyn
           "INPUTS" => crud.fields.map { |f| input(f) }.join("\n"),
           "HEADERS" => crud.fields.map { |f| header(f) }.join("\n"),
           "CELLS" => crud.fields.map { |f| cell(f) }.join("\n"),
-          "SPAN" => (crud.fields.length + 1).to_s
+          "SPAN" => (crud.fields.length + 1).to_s,
+          "INSERT" => insert_code(crud, "    "), "LEFT_OUT" => left_out_note(crud),
+          **(%i[text default].include?(crud.id) ? { "ID" => "id.to_s", "HAS_ID" => 'id.to_s != ""', "NONE" => '""', "EDITING" => 'editing != ""' }
+                                                : { "ID" => "id", "HAS_ID" => "id != 0", "NONE" => "0", "EDITING" => "editing != 0" }),
+          "WHOLE_ID" => %i[text default].include?(crud.id) ? "" : WHOLE_ID.gsub("NOUN", crud.noun)
         }
         TEMPLATE.gsub(/__([A-Z_]+?)__/) { subs.fetch(Regexp.last_match(1)) }
       end
 
       private
 
-      # [{ name:, sql: type, required: }], for SQLite and ActiveRecord connections
+      def write_crud(project, model, fields: nil, guard: "auth", force: false, virtual: false, table_names: false)
+        # (the name is in the page dozens of times)
+        raise Error, "A model or table name of #{model.length} characters: #{MAX_NAME} is the most" if model.length > MAX_NAME
+        fields = fields.to_s.strip.empty? ? nil : parse_fields(fields)
+        connected = Db.connected?
+        crud = crud_of(model, connected ? Db.connection.tables.map(&:to_s) : [], table_names)
+        raise Error, "Connect a database first (\"database\" in lyn.json, or Lyn::Db.connect in the bootstrap)" unless connected
+        pages = project.config.pages_path
+        raise Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
+        crud = own_name(crud, project, pages)
+        path = page_file(project, pages, crud)
+        raise Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !force
+        raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
+        taken = project.compiled_files.reject { |file, _| file == path }.values.flat_map(&:functions)
+                       .select(&:called_from_handlers).map(&:name)
+        clash = [crud.list_fn, crud.save_fn, crud.delete_fn] & taken
+        raise Error, "#{clash.first}() is a server function of another page already: rename it first" if clash.any?
+
+        crud.id = Db.table_exists?(crud.table) ? id_of(crud.table) : :auto
+        crud.fields, crud.left_out, crud.needed = fields_of(crud.table, fields, hidden_of(model), project.config.migrations_path)
+        code = virtual ? virtual_page(crud, guard: guard) : page(crud, guard: guard)
+        Compiler::FileCompiler.compile_source(code, file: path) # never leave a page that doesn't compile
+        before = File.file?(path) ? File.binread(path) : nil
+        made = []
+        begin
+          UiKit.write_new(path, code, force)
+          made << path unless before
+          if virtual && (kit = virtual_list(project))
+            made << kit
+          end
+          made << (migration = create_table(project, crud.table, crud.fields)) unless Db.table_exists?(crud.table)
+        rescue StandardError, ScriptError => e
+          made.compact.each { |file| FileUtils.rm_f(file) }
+          File.binwrite(path, before) if before
+          raise e if e.is_a?(Error)
+          raise Error, e.message
+        end
+        { path: path, component: crud.component, table: crud.table, route: crud.route,
+          mode: virtual ? "VirtualList" : "Paginated table", migration: migration, left_out: crud.left_out }
+      end
+
+      def crud_of(text, tables, table_names)
+        if tables.include?(text)
+          many = snake(text)
+          raise Error, "make:crud can't name a page after the table '#{text}'" unless many.match?(NAME)
+          # (Lyn::Db.table leaves other characters out of a name, and would read another table)
+          raise Error, "Lyn::Db.table can't name the table '#{text}': letters, digits and _ only" unless text.match?(/\A[A-Za-z0-9_]+\z/)
+          return names(Db.singular(many), many, text)
+        end
+        if text.match?(/\A[A-Z][A-Za-z0-9]*\z/)
+          one = snake(text)
+          many = Db.plural(one)
+          return names(one, many, model_table(text) || [many, one, text].find { |t| tables.include?(t) } || many)
+        end
+        unless table_names && text.match?(/\A[a-z][a-z0-9_]*\z/)
+          raise Error, "Model name '#{text}' must be CamelCase letters and digits, e.g. Task or BlogPost" \
+                       "#{', or the name of a table' if table_names || tables.any?}"
+        end
+        names(Db.singular(text), text, text)
+      end
+
+      # The table a model class of the app says it has
+      def model_table(name)
+        model_class(name)&.table_name&.to_s
+      end
+
+      # The columns that a model class of the app never gives away
+      def hidden_of(name)
+        Array(model_class(name)&.hidden).map { |c| c.to_s.downcase }
+      end
+
+      def model_class(name)
+        return nil unless name.match?(/\A[A-Z][A-Za-z0-9]*\z/) && Object.const_defined?(name)
+        model = Object.const_get(name)
+        model if model.is_a?(Class) && model < Db::Model
+      end
+
+      # A page of its own when the usual name is a component of another file (or one with a meaning, such as Layout)
+      def own_name(crud, project, pages)
+        other = project.components[crud.component]
+        return crud unless RESERVED.include?(crud.component) || (other && other[:file] != page_file(project, pages, crud))
+        many = crud.file
+        crud.component = "#{crud.component}Page"
+        crud.file = "#{many}_page"
+        crud.route = "/#{many.tr('_', '-')}-page"
+        crud
+      end
+
+      def page_file(project, pages, crud)
+        SourceFile.target(pages, crud.file, project.config.extension)
+      end
+
+      RESERVED = %w[Layout NotFound Index].freeze
+      private_constant :RESERVED
+
+      # The lines that insert a row, for each way it gets an id
+      def insert_code(crud, indent)
+        insert = %(Db.table("#{crud.table}").insert)
+        refused = %( or raise Lyn::RpcError.new("The database didn't take the #{crud.noun}", 422))
+        lines = case crud.id
+                when :auto then ["#{insert}(row)#{refused}"]
+                when :default then ["#{insert}(row)#{refused}", "true"]
+                when :number
+                  ["# (the table doesn't number its rows by itself)", %(new_id = Db.table("#{crud.table}").max("id").to_i + 1),
+                   %(#{insert}({ "id" => new_id }.merge(row))#{refused}), "new_id"]
+                else
+                  ["# (its ids are text: write your own form of them here)", "new_id = SecureRandom.uuid",
+                   %(#{insert}({ "id" => new_id }.merge(row))#{refused}), "new_id"]
+                end
+        lines.map { |line| "#{indent}#{line}" }.join("\n")
+      end
+
+      # How a new row of the table gets its id: :auto (the database numbers the rows), :number (whole numbers that
+      # nobody counts), :default (text, with a default of the column's own) or :text
+      def id_of(table)
+        conn = Db.connection
+        id = column_infos(conn, table).find { |c| c[:name] == "id" }
+        raise Error, "The table #{table} has no id column: the page shows, changes and deletes rows by it" unless id
+        key = conn.column_details(table).select { |c| c["pk"] }.map { |c| c["name"] }
+        raise Error, "Rows of #{table} can have the same id (its key is #{key.join(', ')}): the page changes and deletes rows by it" if key.length > 1 && key.include?("id")
+        case id[:sql]
+        when /blob|binary|bytea/i then nil
+        when /int|serial/i then return id[:default] || numbers_rows?(conn, table, id, key) ? :auto : :number
+        when /char|text|clob|string|uuid/i then return id[:default] ? :default : :text
+        end
+        raise Error, "The id of #{table} is neither a whole number nor text (#{id[:sql].empty? ? 'it has no type' : id[:sql]}): the page needs one of them"
+      end
+
+      # SQLite does it only for a column that is exactly INTEGER PRIMARY KEY, in a table that isn't WITHOUT ROWID
+      def numbers_rows?(conn, table, id, key)
+        return true unless conn.dialect == :sqlite
+        made = conn.query("SELECT sql FROM sqlite_master WHERE type = 'table' AND lower(name) = lower(?)", [table]).first
+        id[:sql].casecmp?("INTEGER") && key == ["id"] && !made.to_h["sql"].to_s[/\)[^)]*\z/].to_s.match?(/\bWITHOUT\s+ROWID\b/i)
+      end
+
+      # [fields, columns left out, those a new row needs]
+      def fields_of(table, fields, hidden, migrations)
+        unless Db.table_exists?(table)
+          if (waiting = migration_of(table, migrations))
+            raise Error, "#{waiting} makes the table #{table}, and hasn't run yet: run it first (lynr migrate)"
+          end
+          raise Error, "There is no table #{table}: say what it holds with --fields (Studio: Fields), e.g. title:string,done:boolean" unless fields
+          return [fields, [], []]
+        end
+        left_out = needed = []
+        if fields
+          missing = fields.map(&:name) - Db.columns(table)
+          raise Error, "The table #{table} has no column #{missing.first}" if missing.any?
+        else
+          fields, left_out, needed = read_fields(Db.connection, table, hidden: hidden)
+        end
+        raise Error, "#{table} has no columns to show: name them with --fields" if fields.empty?
+        [fields, left_out, needed]
+      end
+
+      # The migration that would make a table, when there is one
+      def migration_of(table, folder)
+        making = /\bcreate(?:_table)?\b[\s("':]*#{Regexp.escape(table)}\b|\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?["`\[]?#{Regexp.escape(table)}\b/i
+        Dir.glob("*.{rb,sql}", base: folder).sort.find { |file| making.match?(Studio::Text.utf8(File.binread(File.join(folder, file)))) }
+      end
+
+      # The kit's VirtualList, copied into the app unless it has one: the file written, or nil
+      def virtual_list(project)
+        kit = SourceFile.target(project.config.components_path, "virtual_list", project.config.extension)
+        return nil if File.exist?(kit) || project.components.key?("VirtualList")
+        UiKit.write_new(kit, File.read(File.join(UiKit::DIR, "VirtualList.lynr"), encoding: "UTF-8"), false)
+        kit
+      end
+
+      # Writes the migration that creates the table and runs it: its path
+      def create_table(project, table, fields)
+        dir = project.config.migrations_path
+        FileUtils.mkdir_p(dir)
+        file = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_#{table}.rb")
+        File.open(file, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(migration_code(table, migration_columns(fields))) }
+        name = File.basename(file, ".rb")
+        _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }
+        Db::Migrator.new.run([[name, up]], dir: dir)
+        file
+      rescue StandardError, ScriptError
+        FileUtils.rm_f(file) if name
+        raise
+      end
+
+      def snake(text)
+        text.gsub(/([a-z\d])([A-Z])/, '\1_\2').downcase
+      end
+
+      def camel(text)
+        text.split("_").map(&:capitalize).join
+      end
+
+      # [{ name:, sql: type, required:, default: }], for SQLite and ActiveRecord connections. default: whether it has one
       def column_infos(conn, table)
         if conn.native.respond_to?(:columns)
-          return conn.native.columns(table).map { |c| { name: c.name.to_s, sql: c.type.to_s, required: !c.null && c.default.nil? } }
+          return conn.native.columns(table).map do |c|
+            default = !c.default.nil? || !!(c.respond_to?(:default_function) && c.default_function)
+            { name: c.name.to_s, sql: c.type.to_s, not_null: !c.null, required: !c.null && !default, default: default }
+          end
         end
-        conn.query("PRAGMA table_info(#{conn.quote_ident(table)})").map do |c|
-          { name: c["name"].to_s, sql: c["type"].to_s, required: c["notnull"].to_i == 1 && c["dflt_value"].nil? }
+        conn.query("PRAGMA table_info(#{conn.quote_name(table)})").map do |c|
+          { name: c["name"].to_s, sql: c["type"].to_s, not_null: c["notnull"].to_i == 1, required: c["notnull"].to_i == 1 && c["dflt_value"].nil?,
+            default: !c["dflt_value"].nil? }
         end
       end
 
@@ -128,6 +393,7 @@ module Lyn
       def rule(field)
         rules = [field.required ? "required" : "nullable"]
         rules << { "integer" => "integer", "float" => "numeric", "email" => "email", "boolean" => "boolean" }[field.type]
+        rules << "min:-9223372036854775808" << "max:9223372036854775807" if field.type == "integer" # (a database stores no larger ones)
         rules << "in:#{field.options.join(',')}" if field.options && field.required
         rules << { "string" => "max:255", "email" => "max:255", "text" => "max:20000" }[field.type]
         rules.compact.join("|")
@@ -139,7 +405,11 @@ module Lyn
         case field.type
         when "boolean" then "[true, 1, \"1\", \"true\"].include?(#{value})"
         when "integer" then field.required ? "#{value}.to_i" : "#{value}.to_s.empty? ? nil : #{value}.to_i"
-        when "float" then field.required ? "#{value}.to_f" : "#{value}.to_s.empty? ? nil : #{value}.to_f"
+        when "float"
+          return field.required ? "#{value}.to_s.strip" : "#{value}.to_s.strip.empty? ? nil : #{value}.to_s.strip" if field.exact
+          field.required ? "#{value}.to_f" : "#{value}.to_s.empty? ? nil : #{value}.to_f"
+        when "string", "text" # (the spaces around it are the writer's)
+          field.required ? "#{value}.to_s" : "#{value}.to_s.strip.empty? ? nil : #{value}.to_s"
         else field.required ? "#{value}.to_s.strip" : "#{value}.to_s.strip.empty? ? nil : #{value}.to_s.strip"
         end
       end
@@ -188,12 +458,82 @@ module Lyn
       end
     end
 
+    # Of an id that comes from the browser: text when it is a large one, and never "12abc" or 1.5 for another row's
+    WHOLE_ID = <<-'RUBY'
+  id = Integer(id.to_s, 10, exception: false)
+  raise Lyn::RpcError.new("This NOUN isn't there any more", 404) unless id && id.abs < 2**63
+    RUBY
+
     SEARCH_BOX = %(\n            <input type="search" placeholder="Search" value={search} onInput={->(e) { search = e.target.value; reload.call(1) }} />)
+
+    VIRTUAL_TEMPLATE = <<~'LYNR'
+      # __TITLE__: every row of the __TABLE__ table in a VirtualList (only the rows in view are in the page), and a form
+      # that adds one. Written by `lynr make:crud __MODEL__ --virtual`. It is your file now: change it as you like.
+      __LEFT_OUT__
+      # The rows, newest first (up to 10,000). Only the page below reads them, so its guard is theirs
+      def __LIST__
+        rows = Db.table("__TABLE__").select(__COLUMNS__).order_by("id", :desc).limit(10_000).get
+        # (a browser rounds whole numbers from 2 ** 53 on: they are sent as text)
+        rows.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs >= 2**53 ? value.to_s : value } }
+      end
+
+      # Server function: checks the form, then inserts a row. Only the columns named here are written.
+      __GUARD__rate_limit max: 60, per: 60
+      def __SAVE__(input)
+        clean = validate(input, {
+      __RULES__
+        })
+        row = {
+      __ROW__
+        }
+      __INSERT__
+      end
+
+      __GUARD__def __COMPONENT__
+        Page.title("__TITLE__")
+        rows = __LIST__()
+        blank = state({ __BLANK__ })
+        draft = state(nil)
+        problems = state([])
+
+        save = ->(e) do
+          e.preventDefault()
+          problems = []
+          __SAVE__(draft)
+          draft = nil
+          navigate("__ROUTE__")
+        rescue Lyn::RpcError => err
+          labels = { __LABELS__ }
+          errors = err.data ? err.data["errors"] : nil
+          problems = errors ? errors.keys.map { |k| "#{labels[k]} #{errors[k].join(", ")}" } : [err.message]
+        end
+
+        return (
+          <section style="max-width:1040px;margin:24px auto;padding:20px;font:14px/1.5 system-ui,sans-serif">
+            <header style="display:flex;gap:10px;align-items:center;margin-bottom:14px">
+              <h1 style="margin:0 auto 0 0;font-size:20px">__TITLE__</h1>
+              <button onClick={-> { problems = []; draft = blank }}>New __NOUN__</button>
+            </header>
+            {draft ? (
+              <form onSubmit={save} style="display:grid;gap:10px;padding:14px;margin-bottom:14px;background:#f8fafc;border-radius:8px">
+                {problems.map { |p| <p key={p} style="color:#b91c1c;margin:0">{p}</p> }}
+      __INPUTS__
+                <div>
+                  <button type="submit">Save</button>
+                  <button type="button" onClick={-> { draft = nil }}>Cancel</button>
+                </div>
+              </form>
+            ) : nil}
+            <VirtualList rows={rows} columns={[__LIST_COLUMNS__]} height={520} />
+          </section>
+        )
+      end
+    LYNR
 
     TEMPLATE = <<~'LYNR'
       # __TITLE__: list, create, edit and delete the rows of the __TABLE__ table.
       # Written by `lynr make:crud __MODEL__`. It is your file now: change it as you like.
-
+      __LEFT_OUT__
       # Server function: one page of rows. Its arguments come from the browser, so sort is checked against the columns.
       __GUARD__def __LIST__(search = "", sort = "id", dir = "desc", page = 1)
         per_page = 15
@@ -205,29 +545,36 @@ module Lyn
         columns = [__COLUMNS__]
         sort = "id" unless columns.include?(sort)
         items = rows.select(*columns).order_by(sort, dir == "asc" ? :asc : :desc).limit(per_page).offset((page - 1) * per_page).get
+        # (a browser rounds whole numbers from 2 ** 53 on: they are sent as text)
+        items = items.map { |row| row.transform_values { |value| value.is_a?(Integer) && value.abs >= 2**53 ? value.to_s : value } }
         { "items" => items, "total" => total, "page" => page, "pages" => pages }
       end
 
       # Server function: checks the form, then inserts a row (no id) or updates one. Only the columns named here are written.
       __GUARD__rate_limit max: 60, per: 60
       def __SAVE__(id, input)
-        clean = validate(input, {
+      __WHOLE_ID__        clean = validate(input, {
       __RULES__
         })
         row = {
       __ROW__
         }
-        if id.to_i > 0
-          Db.table("__TABLE__").where("id", id.to_i).update(row)
-          id.to_i
+        saved = if __HAS_ID__
+          rows = Db.table("__TABLE__").where("id", __ID__)
+          raise Lyn::RpcError.new("This __NOUN__ isn't there any more", 404) if rows.count.zero?
+          raise Lyn::RpcError.new("The database didn't change the __NOUN__", 422) if rows.update_count(row) == 0
+          __ID__
         else
-          Db.table("__TABLE__").insert(row)
+      __INSERT__
         end
+        saved.is_a?(Integer) && saved.abs >= 2**53 ? saved.to_s : saved
       end
 
       __GUARD__rate_limit max: 60, per: 60
       def __DELETE__(id)
-        Db.table("__TABLE__").where("id", id.to_i).delete
+      __WHOLE_ID__  rows = Db.table("__TABLE__").where("id", __ID__)
+        raise Lyn::RpcError.new("This __NOUN__ isn't there any more", 404) if rows.count.zero?
+        raise Lyn::RpcError.new("The database didn't delete the __NOUN__", 422) if rows.delete_count == 0
         true
       end
 
@@ -243,9 +590,9 @@ module Lyn
         dir = state("desc")
         blank = state({ __BLANK__ })
         draft = state(nil)      # the form's values, nil while it is closed
-        editing = state(0)      # the id of the row being edited, 0 for a new one
+        editing = state(__NONE__)      # the id of the row being edited, __NONE__ for a new one
         problems = state([])
-        confirming = state(0)   # the row whose Delete was clicked once
+        confirming = state(__NONE__)   # the row whose Delete was clicked once
 
         reload = ->(to) do
           found = __LIST__(search, sort, dir, to)
@@ -286,12 +633,12 @@ module Lyn
             "}</style>
             <header>
               <h1>__TITLE__</h1>__SEARCH_BOX__
-              <button class="main" onClick={-> { editing = 0; problems = []; draft = blank }}>New __NOUN__</button>
+              <button class="main" onClick={-> { editing = __NONE__; problems = []; draft = blank }}>New __NOUN__</button>
             </header>
 
             {draft ? (
               <form onSubmit={save}>
-                <strong>{editing > 0 ? "Edit __NOUN__ #" + editing.to_s : "New __NOUN__"}</strong>
+                <strong>{__EDITING__ ? "Edit __NOUN__ #" + editing.to_s : "New __NOUN__"}</strong>
                 {problems.map { |p| <p class="problem" key={p}>{p}</p> }}
       __INPUTS__
                 <div>
@@ -316,7 +663,7 @@ module Lyn
                       <button onClick={-> { editing = row["id"]; problems = []; draft = blank.merge(row) }}>Edit</button>
                       <button onClick={-> {
                         if confirming == row["id"]
-                          confirming = 0
+                          confirming = __NONE__
                           __DELETE__(row["id"])
                           reload.call(page)
                         else

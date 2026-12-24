@@ -28,16 +28,19 @@ For more background, see [concepts](concepts.md).
 
 ```ruby
 # Gemfile
-gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.11.2"
+gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.12.0"
 ```
 
 Run `bundle install` and restart the server. When Rails boots, `Lyn::Rails::Railtie` automatically:
 
 1. Sets Lyn's root to `Rails.root` and finds your `.lynr` files. If a `lyn.json` file exists in `Rails.root`, it
-   reads `sources`, `pages`, `cache`, `navigation` and `bootstrap` from it. Otherwise it uses `app/views/lyn` and
-   `app/components` as sources, `app/views/lyn/pages` as the pages folder and `tmp/cache/lyn` as the cache.
+   reads the keys in it (see [Project structure](project-structure.md#lynjson)). Otherwise it uses `app/views/lyn`
+   and `app/components` as sources, `app/views/lyn/pages` as the pages folder and `tmp/cache/lyn` as the cache.
 2. Turns on hot reloading and **Lyn Studio (`/_lyn/studio`)** when `Rails.env.development?` (Studio answers only
-   requests from this machine, even with `rails s -b 0.0.0.0`, and not those of a tunnel's visitors).
+   requests from this machine, even with `rails s -b 0.0.0.0`, and not those of a tunnel's visitors). Studio is about
+   Lyn's own parts: its Mail, Queue & Jobs, Schedules and Live Hub pages list what goes through `Lyn::Mail`,
+   `Lyn::Queue`, `Lyn::Schedule` and `Lyn::Live`, not Action Mailer's mails, Active Job's jobs, recurring jobs or
+   Action Cable, and they say so. **Run now** for a task needs a `lyn.json` whose `"bootstrap"` file registers it.
 3. Inserts `Lyn::Rails::Middleware`, which handles `/_lyn/rpc`, `/_lyn/live`, `/_lyn/assets/*`, `/_lyn/hmr` and
    (in development) `/_lyn/studio`. If you haven't set `config.auth_resolver`, it uses Warden/Devise's user
    (`request.env["warden"].user`) as the signed-in user.

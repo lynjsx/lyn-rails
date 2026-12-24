@@ -3,11 +3,13 @@
 require "socket"
 require "openssl"
 require "net/http"
+require "timeout"
 require "uri"
 require "json"
 require_relative "errors"
 require_relative "config"
 require_relative "queue"
+require_relative "studio/activity_store"
 
 module Lyn
   # Zero-dependency Mailer supporting .lynr component HTML emails, ArrayDriver (tests),
@@ -41,7 +43,7 @@ module Lyn
       def deliver(msg)
         if Lyn::Config.production?
           raise DeliveryError, "No mail driver configured: call Lyn::Mail.use(Lyn::Mail::SmtpDriver.new(...)) or " \
-                               "Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(...)) in bootstrap.rb"
+                               "Lyn::Mail.use(Lyn::Mail::HttpApiDriver.new(...)) in app/boot.rb"
         end
         warn "[Lyn::Mail] not sent (no mail driver configured): To: #{Config.log_safe(Array(msg.to).join(', '))} | " \
              "Subject: #{Config.log_safe(msg.subject)}"
@@ -59,6 +61,7 @@ module Lyn
         mailgun: "https://api.mailgun.net/v3/%<domain>s/messages"
       }.freeze
 
+      attr_reader :provider
       attr_writer :http # ->(url, headers, body) { [status, body] }: tests replace it
 
       def initialize(provider:, api_key:, domain: nil, endpoint: nil, timeout: 15)
@@ -178,7 +181,11 @@ module Lyn
           raw = build_mime(msg)
           sock.write("#{raw}\r\n.\r\n")
           expect_code(sock, "250")
-          cmd(sock, "QUIT", "221")
+          begin
+            cmd(sock, "QUIT", "221")
+          rescue SmtpError, SystemCallError, IOError, OpenSSL::SSL::SSLError
+            nil # (the server has the message: as an error, a queued mail would be sent again)
+          end
         ensure
           sock.close rescue nil
         end
@@ -200,9 +207,11 @@ module Lyn
         ssl = OpenSSL::SSL::SSLSocket.new(sock, ctx)
         ssl.hostname = @host
         ssl.sync_close = true
-        ssl.connect
+        Timeout.timeout(@timeout) { ssl.connect }
         ssl.post_connection_check(@host) if @verify
         ssl
+      rescue IO::TimeoutError, Timeout::Error
+        raise SmtpError, "SMTP timeout"
       end
 
       def cmd(sock, line, expected)
@@ -214,17 +223,22 @@ module Lyn
       MAX_REPLY_LINE = 4096
       MAX_REPLY_LINES = 100
 
+      # A TLS socket keeps what it has read in a buffer of its own: waiting for the connection would then wait for lines
+      # that are here already (the whole reply comes at once), so the time is limited around the read
+      def read_line(sock)
+        return Timeout.timeout(@timeout) { sock.gets("\n", MAX_REPLY_LINE) } if sock.is_a?(OpenSSL::SSL::SSLSocket)
+        raise SmtpError, "SMTP timeout" if sock.respond_to?(:wait_readable) && !sock.wait_readable(@timeout)
+        sock.gets("\n", MAX_REPLY_LINE)
+      rescue IO::TimeoutError, Timeout::Error
+        raise SmtpError, "SMTP timeout"
+      end
+
       # Reads a (multi-line) reply; returns its lines
       def expect_code(sock, expected)
         lines = []
         loop do
           raise SmtpError, "SMTP reply too long" if lines.length >= MAX_REPLY_LINES
-          raise SmtpError, "SMTP timeout" if sock.respond_to?(:wait_readable) && !sock.wait_readable(@timeout)
-          line = begin
-            sock.gets("\n", MAX_REPLY_LINE)
-          rescue IO::TimeoutError
-            raise SmtpError, "SMTP timeout"
-          end
+          line = read_line(sock)
           raise SmtpError, "SMTP connection closed" unless line
           raise SmtpError, "SMTP reply too long" if line.bytesize >= MAX_REPLY_LINE
           raise SmtpError, "SMTP error: #{line.strip}" unless line.start_with?(expected)
@@ -240,6 +254,7 @@ module Lyn
         body = (msg.html || msg.text).to_s
         ct = msg.html ? "text/html; charset=utf-8" : "text/plain; charset=utf-8"
         extra = (msg.headers || {}).map { |k, v| "#{k}: #{v}\r\n" }.join
+        Thread.current[:lyn_mail_built] = [["MIME-Version", "1.0"], ["Content-Type", ct]] # (for Studio's Sent Mail)
         head = "From: #{Mail.format_address(msg.from)}\r\nTo: #{to_str}\r\nSubject: #{Mail.encode_header(msg.subject)}\r\n#{extra}" \
                "MIME-Version: 1.0\r\nContent-Type: #{ct}\r\n\r\n"
         head + Mail.smtp_body(body)
@@ -314,7 +329,7 @@ module Lyn
 
       # Tests: every message is kept instead of sent. Returns the driver (driver.sent)
       def fake!
-        use(ArrayDriver.new)
+        use(ArrayDriver.new).tap { @fake = true }
       end
 
       # The messages kept by an ArrayDriver (fake!), optionally only those to an address / with a subject
@@ -344,6 +359,7 @@ module Lyn
       end
 
       def use(drv)
+        @fake = false
         @driver = drv
       end
 
@@ -357,7 +373,7 @@ module Lyn
           headers: headers
         )
         check_message!(msg)
-        driver.deliver(msg)
+        hand_over(msg)
         msg
       end
 
@@ -368,10 +384,41 @@ module Lyn
 
       def reset!
         @driver = UnconfiguredDriver.new
+        @fake = false
         @default_from = nil
       end
 
       private
+
+      # Gives the message to the driver. In development, Lyn Studio's Sent Mail keeps what became of it (not of fake!'s)
+      def hand_over(msg)
+        store = @fake ? nil : Lyn::Studio::ActivityStore.keeping
+        return driver.deliver(msg) if store.nil?
+        Thread.current[:lyn_mail_built] = nil
+        at = Time.now
+        kept = ->(status, error = nil) { store.add_mail(msg, transport: transport_name, status: status, at: at, error: error, built: Thread.current[:lyn_mail_built]) }
+        begin
+          answer = driver.deliver(msg)
+        rescue StandardError => e
+          kept.call("failed", e.message.to_s.empty? ? e.class.name : e.message)
+          raise
+        end
+        nowhere = [ArrayDriver, LogDriver].any? { |kind| driver.is_a?(kind) }
+        # (a driver of the app's own may say no without an exception)
+        answer == false ? kept.call("failed", "The mail wasn't sent") : kept.call(nowhere ? "logged" : "sent")
+        answer
+      end
+
+      # The driver's name in Studio: never a host, a user or a key
+      def transport_name
+        case driver
+        when SmtpDriver then "smtp"
+        when LogDriver then "log"
+        when ArrayDriver then "memory"
+        when HttpApiDriver then driver.provider.to_s
+        else Lyn::Studio::Text.name_of(driver)
+        end
+      end
 
       def assertion_error
         defined?(::Minitest::Assertion) ? ::Minitest::Assertion : Lyn::Error

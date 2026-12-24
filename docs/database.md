@@ -18,9 +18,9 @@ browser tab. If a word is new to you, the [concepts](concepts.md) page has a glo
 ## Before you start: the built-in SQLite drivers
 
 ```ruby
-db = Lyn::Db.connect("storage/app.sqlite3")             # :sqlite, in process (libsqlite3 through Fiddle)
+db = Lyn::Db.connect("database/app.sqlite")             # :sqlite, in process (libsqlite3 through Fiddle)
 db.driver                                                # => :sqlite
-Lyn::Db.connect("storage/app.sqlite3", driver: :sqlite_cli) # the sqlite3 program, a process per query
+Lyn::Db.connect("database/app.sqlite", driver: :sqlite_cli) # the sqlite3 program, a process per query
 ```
 
 The default driver opens libsqlite3 inside Ruby with Fiddle (no gem): values are bound with `sqlite3_bind_*`,
@@ -43,8 +43,11 @@ to 5 seconds for another one to finish, then fails with `database is locked`.
 
 ## Lazy Registration vs Eager Connection
 
-You tell Lyn where the database is in `bootstrap.rb`, a Ruby file that runs once when the app starts.
-First, point `lyn.json` at it (apps made with `lynr new` don't have one yet):
+You tell Lyn where the database is in `app/boot.rb`, a Ruby file that runs once when the app starts.
+`lynr new` writes that file and names it in `lyn.json`. (An app made before that adds the `"bootstrap"` line itself.)
+
+An app with one SQLite database needs no code for it: `"database"` in `lyn.json` is the database Lyn uses when
+`app/boot.rb` connects none, and it is opened on the first query:
 
 ```json
 {
@@ -53,16 +56,18 @@ First, point `lyn.json` at it (apps made with `lynr new` don't have one yet):
   "cache": ".lyn-cache",
   "navigation": "spa",
   "public": "public",
-  "bootstrap": "bootstrap.rb"
+  "bootstrap": "app/boot.rb",
+  "database": "database/app.sqlite"
 }
 ```
 
-Then register the connection:
+Register the connection in `app/boot.rb` when you want options for it (such as `wal: true`), another path, or
+MySQL or PostgreSQL:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Db.register do
-  Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+  Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__), wal: true)
 end
 ```
 
@@ -73,13 +78,16 @@ What this does:
   *lazy* registration.
 - `Lyn::Db.connect(path)` on its own would connect right away (*eager*). Inside `register` it runs only
   when needed.
-- `File.expand_path("storage/app.sqlite3", __dir__)` builds a path relative to `bootstrap.rb`, not
-  relative to the folder you started the server from. A plain `"storage/app.sqlite3"` works only if you
+- `File.expand_path("../database/app.sqlite", __dir__)` builds a path relative to `app/boot.rb`, not
+  relative to the folder you started the server from. A plain `"database/app.sqlite"` works only if you
   always start the server from the app folder.
-- The `storage/` folder is created for you if it doesn't exist.
+- The `database/` folder is created for you if it doesn't exist.
 - `wal: true` turns on SQLite's *write-ahead log* (WAL) mode once, before the first query. In WAL mode,
   pages can keep reading while another request writes. SQLite then keeps two extra files next to the
-  database (`app.sqlite3-wal` and `app.sqlite3-shm`). If you back up by copying files, copy all three.
+  database (`app.sqlite-wal` and `app.sqlite-shm`). If you back up by copying files, copy all three.
+- To put a backup in the place of a SQLite database, stop the app first, or rename the copy over the file
+  (`mv copy.sqlite app.sqlite`; don't copy into it, and don't bring a `-wal` file along). A running app sees within a second that
+  the file is another one, opens it, and says so in the log. Lyn's own tables are made again when they aren't in the copy.
 
 Prefer `Lyn::Db.register` so requests that never hit the database pay **zero** connection or SQLite
 PRAGMA overhead, and keep `wal: true` opt-in.
@@ -87,15 +95,15 @@ PRAGMA overhead, and keep `wal: true` opt-in.
 You can read the path from an environment variable (see [getting started](getting-started.md) for `.env`):
 
 ```ruby
-# bootstrap.rb
-Lyn::Env.load(File.expand_path(".env", __dir__))
+# app/boot.rb
+Lyn::Env.load(File.expand_path("../.env", __dir__))
 
 Lyn::Db.register do
-  Lyn::Db.connect(File.expand_path(Lyn::Env.get("DB_PATH", "storage/app.sqlite3"), __dir__), wal: true)
+  Lyn::Db.connect(File.expand_path(Lyn::Env.get("DB_PATH", "database/app.sqlite"), File.expand_path("..", __dir__)), wal: true)
 end
 ```
 
-> `lynr check` and `lynr serve` both load `bootstrap.rb`. Any environment variable it requires
+> `lynr check` and `lynr serve` both load `app/boot.rb`. Any environment variable it requires
 > (`Lyn::Env.require!`) must be set when you run them, in CI too.
 
 ### Multiple Named Connections
@@ -104,13 +112,13 @@ An app can talk to more than one database. Give each connection a name, and pass
 `connect` inside the block:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Db.register do
-  Lyn::Db.connect(File.expand_path("storage/main.sqlite3", __dir__))
+  Lyn::Db.connect(File.expand_path("../database/main.sqlite", __dir__))
 end
 
 Lyn::Db.register(:analytics) do
-  Lyn::Db.connect(File.expand_path("storage/analytics.sqlite3", __dir__), name: :analytics)
+  Lyn::Db.connect(File.expand_path("../database/analytics.sqlite", __dir__), name: :analytics)
 end
 ```
 
@@ -161,14 +169,14 @@ Differences on a native connection:
 ## Schema Migrations
 
 ```bash
-lynr make:migration create_posts      # db/migrations/20261218101530_create_posts.rb
+lynr make:migration create_posts      # database/migrations/20261218101530_create_posts.rb
 lynr migrate                          # run the ones this database hasn't had, as one batch
 lynr migrate:status
 lynr migrate:rollback --steps 1       # undo the last batch
 ```
 
 ```ruby
-# db/migrations/20261218101530_create_posts.rb
+# database/migrations/20261218101530_create_posts.rb
 Lyn::Db.migration do
   up do |schema, db|
     schema.create("users") do |t|
@@ -212,7 +220,7 @@ The builder writes the SQL of the connection's database (SQLite, PostgreSQL, MyS
 record commit together; never edit one that already ran somewhere, add a new one.
 
 ```sql
--- db/migrations/20261218101600_add_author.sql: plain SQL works too (lynr make:migration add_author --sql)
+-- database/migrations/20261218101600_add_author.sql: plain SQL works too (lynr make:migration add_author --sql)
 ALTER TABLE posts ADD COLUMN author TEXT NOT NULL DEFAULT 'anonymous';
 -- down
 ALTER TABLE posts DROP COLUMN author;
@@ -220,12 +228,12 @@ ALTER TABLE posts DROP COLUMN author;
 
 ```ruby
 # From Ruby: a folder, or a list of [name, SQL or callable]
-Lyn::Db::Migrator.new.run_dir("db/migrations")                          # => ["20261218101530_create_posts", ...]
+Lyn::Db::Migrator.new.run_dir("database/migrations")                          # => ["20261218101530_create_posts", ...]
 Lyn::Db::Migrator.new(Lyn::Db.connection(:analytics)).run([["001_hits", "CREATE TABLE hits (url TEXT);"]])
 ```
 
 SQLite checks `REFERENCES` only on a connection that asks for it:
-`Lyn::Db.connect("storage/app.sqlite3", foreign_keys: true)`.
+`Lyn::Db.connect("database/app.sqlite", foreign_keys: true)`.
 
 ## Fluent Query Builder
 
@@ -260,7 +268,7 @@ Save this as a script in your app and run it after the migrations (`ruby script/
 ```ruby
 # script/try_db.rb
 require "lyn_ruby"
-require_relative "../bootstrap"
+require_relative "../app/boot"
 
 posts = Lyn::Db.table("posts")
 
@@ -366,9 +374,10 @@ connection's adapter quotes it. Either way, a value can't change the shape of th
 | `.exists?` | `true` if `count > 0`. |
 | `.sum(col)` / `.avg` / `.min` / `.max` | One number over the matching rows. |
 | `.pluck(col)` / `.pluck(col, key: "id")` | The values of one column / a hash of id => value. |
-| `.insert(hash)` | Insert one row. Returns the new id, or `true` when the database doesn't give one. |
+| `.insert(hash)` | Insert one row. Returns the new id, or `true` when the database doesn't give one. `false` when SQLite left the row out (a trigger with `RAISE(IGNORE)`). |
 | `.upsert(rows, unique_by:, update:)` | Insert, or update the rows whose `unique_by` columns are taken. |
-| `.update(hash)` / `.delete` | Change / delete the matching rows. After a `join`, `group_by`, `limit` or `offset` they raise. |
+| `.update(hash)` / `.delete` | Change / delete the matching rows. After a `join`, `group_by`, `having`, `limit` or `offset` they raise. |
+| `.update_count(hash)` / `.delete_count` | The same, and return how many rows changed: 0 also when a trigger left the row out, `nil` when the connection can't say. |
 | `.lock_for_update` | In a transaction: nobody else changes these rows until it ends. |
 | `.to_sql` | `[sql, params]`, to look at. |
 
@@ -410,7 +419,7 @@ For anything else, write the SQL yourself, still with `?` placeholders.
 ```ruby
 # script/try_raw.rb
 require "lyn_ruby"
-require_relative "../bootstrap"
+require_relative "../app/boot"
 
 db = Lyn::Db.connection
 
@@ -531,16 +540,16 @@ class User < Lyn::Db::Model
 end
 ```
 
-Load the models from `bootstrap.rb` so pages and endpoints can use them:
+Load the models from `app/boot.rb` so pages and endpoints can use them:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Db.register do
-  Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+  Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__), wal: true)
 end
 
-require_relative "app/models/post"
-require_relative "app/models/user"
+require_relative "models/post"
+require_relative "models/user"
 ```
 
 ### What a model gives you
@@ -571,7 +580,7 @@ Try it:
 ```ruby
 # script/try_model.rb
 require "lyn_ruby"
-require_relative "../bootstrap"
+require_relative "../app/boot"
 
 post = Post.publish!(title: "  Models are handy  ", body: "Less typing", author: "ada")
 p post
@@ -650,9 +659,9 @@ methods send events. A write through `Lyn::Db.table("posts")` or raw SQL doesn't
 First, some rows to page through:
 
 ```ruby
-# db/seed.rb
+# database/seed.rb
 require "lyn_ruby"
-require_relative "../bootstrap"
+require_relative "../app/boot"
 
 authors = ["ada", "grace", "linus"]
 25.times do |i|
@@ -667,7 +676,7 @@ puts "posts: #{Lyn::Db.table('posts').count}"
 ```
 
 ```text
-$ ruby db/seed.rb
+$ ruby database/seed.rb
 posts: 25
 ```
 
@@ -819,11 +828,11 @@ Three pieces work together:
 
 1. The model has `live_channel "posts"`, so `Post.create` (and `publish!`, which calls it) notifies the
    `posts` channel.
-2. `bootstrap.rb` allows browsers to listen on that channel. **Channels are denied until you allow
+2. `app/boot.rb` allows browsers to listen on that channel. **Channels are denied until you allow
    them**, so without this line the list never updates:
 
    ```ruby
-   # bootstrap.rb (add at the end)
+   # app/boot.rb (add at the end)
    Lyn::Live.channel("posts") { |_user| true }
    ```
 
@@ -895,10 +904,10 @@ POST /_lyn/rpc  {"fn":"add_post","args":["Fresh from the feed"]}
 => 200 {"ok":true,"result":[{"id":29,"title":"Fresh from the feed","body":"","status":"published",...}, ...]}
 
 GET /_lyn/live?channels=posts&since=0
-=> 200 {"cursor":1,"etag":"e10f3b19ae0312f6","events":[{"id":1,"channel":"posts","payload":{"action":"create","id":29},"ts":1797395274}]}
+=> 200 {"cursor":1797395274210,"etag":"e10f3b19ae0312f6","events":[{"id":1797395274210,"channel":"posts","payload":{"action":"create","id":29},"ts":1797395274}]}
 
 GET /_lyn/live?channels=secret&since=0          (a channel nobody allowed)
-=> 200 {"cursor":1,"etag":"cab9f3c712d04de8","events":[]}
+=> 200 {"cursor":1797395274210,"etag":"cab9f3c712d04de8","events":[]}
 
 POST /_lyn/rpc  {"fn":"add_post","args":[""]}
 => 422 {"ok":false,"error":"Validation failed","data":{"errors":{"title":["is required"]}}}
@@ -913,8 +922,8 @@ created in one process only reaches browsers connected to that same process.
   the builder or a `?` placeholder with a values array, even for values you "know" are safe.
 - **Using `:memory:` or no path.** In process it lasts as long as the process; on `:sqlite_cli` each query gets
   a new empty database. Pass a file path.
-- **A relative database path.** `"storage/app.sqlite3"` depends on where you start the server. Use
-  `File.expand_path("storage/app.sqlite3", __dir__)` in `bootstrap.rb`.
+- **A relative database path.** `"database/app.sqlite"` depends on where you start the server. Use
+  `File.expand_path("../database/app.sqlite", __dir__)` in `app/boot.rb`.
 - **Symbol keys.** Rows have string keys: `post["title"]`. `post[:title]` is `nil`.
 - **Editing an old migration.** It won't run again. Add a new one.
 - **`where(col, nil)`** never matches. Use raw SQL with `IS NULL`.

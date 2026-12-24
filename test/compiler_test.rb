@@ -2,6 +2,7 @@
 
 require "minitest/autorun"
 require "open3"
+require "tmpdir"
 require_relative "../lib/lyn_ruby"
 
 class CompilerTest < Minitest::Test
@@ -232,5 +233,66 @@ class CompilerTest < Minitest::Test
     assert_includes cf.js_code, "($p) =>"
     assert_includes cf.js_code, "(s, p, $p, extra) =>"
     assert_valid_js(cf.js_code)
+  end
+
+  # A # comment runs to the end of its line, and the } is on the next one: nothing after it may go missing
+  def test_comments_in_markup_expressions
+    src = <<~'LYNR'
+      def Row(label:, wide: false)
+        <li class={wide ? "wide" : "narrow" # by default
+        }>{label # what it says
+        }</li>
+      end
+
+      def Index
+        total = 5
+        ok = true
+        open = state(true)
+        <div class={ok ? "a" : "b" # one of two
+        }>
+          {# only a note
+          }
+          <h1>Hello</h1>
+          {# another note
+          # on two lines
+          }
+          {total # of all rows
+          } items, {total + 1} more
+          {if open
+            <b>open # no comment</b>
+          end # of open
+          }
+          {open ? "yes" : "no" # reactive text
+          }
+          <Row label={"x # y" # a string, then a note
+          } wide={true} />
+          <p html={"<i>raw</i>" # as it is
+          }></p>
+          <button onClick={-> { open = !open } # toggles
+          }>Toggle</button>
+          {# last
+          }
+        </div>
+      end
+    LYNR
+    cf = Lyn::Compiler::FileCompiler.compile_source(src, file: "comments.lynr")
+    html = Dir.mktmpdir do |dir|
+      File.write(File.join(dir, "comments.lynr"), src)
+      project = Lyn::Project.new(Lyn::Config.new(root: dir).tap { |c| c.sources = ["."] })
+      Lyn::Runtime::ComponentContext.reset!(resolver: project.method(:resolve_component))
+      project.render_component("Index", {}).to_s.squeeze(" ")
+    end
+    assert_equal ['<h1>Hello</h1>', '5 items, 6 more', '<!--pe:b:0--><b>open # no comment</b><!--/pe:b:0-->', '<!--pe:t:0-->yes<!--/pe:t:0-->',
+                  '<li class="wide">x # y</li>', '<i>raw</i></p>', 'Toggle</button>'], html.scan(%r{<h1>.*?</h1>|5 items, 6 more|<!--pe:b:0-->.*?<!--/pe:b:0-->|<!--pe:t:0-->.*?<!--/pe:t:0-->|<li.*?</li>|<i>raw</i></p>|Toggle</button>}m)
+    assert_match(/\A<div[^>]* class="a"/, html)
+    refute_match(/note|of all rows|toggles|by default/, html)
+    assert_valid_js(cf.js_code)
+  end
+
+  # The lines of errors after such a comment are still the file's
+  def test_the_line_of_an_error_after_a_comment
+    src = "def Index\n  <div>\n    {1 # one\n    }\n    {# note\n    }\n    <p>{raise \"boom\"}</p>\n  </div>\nend\n"
+    map = Lyn::Compiler::FileCompiler.compile_source(src, file: "lines.lynr").then { |cf| cf.ruby_code.lines.zip(cf.line_map) }
+    assert_equal [7], map.select { |code, _| code.include?("raise") }.map(&:last)
   end
 end

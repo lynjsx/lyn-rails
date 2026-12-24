@@ -626,11 +626,11 @@ the `active` class, and the address bar changes to `/tasks-filter?priority=high`
 Slow work (imports, exports, sending many emails) should not run inside a request. Put it in a background job and
 show its progress on a status page that updates by itself.
 
-First, define the job and open the live channel in `bootstrap.rb` (make sure `lyn.json` has
-`"bootstrap": "bootstrap.rb"`):
+First, define the job and open the live channel in `app/boot.rb` (make sure `lyn.json` has
+`"bootstrap": "app/boot.rb"`):
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 # live() channels are closed until you open them here.
 Lyn::Live.channel("job:*")
 
@@ -723,7 +723,7 @@ How it works:
 - Job ids are random, but anyone who knows one can read that job's progress. Do not put private data in progress
   messages, or check the user in `import_status`.
 
-**Where jobs run.** The thread in `bootstrap.rb` runs jobs inside the web server process. To run them with
+**Where jobs run.** The thread in `app/boot.rb` runs jobs inside the web server process. To run them with
 `lynr queue:work` instead and keep the live bar, add `Lyn::Queue.use_database` and `Lyn::Live.use_database`
 ([Queue & Schedule](queue-and-schedule.md#progress-from-a-separate-worker)).
 
@@ -791,10 +791,10 @@ At `/avatar`, pick a PNG or JPEG: a progress bar fills while it uploads, then a 
 A message list that updates for everyone who has the page open, without reloading. Open it in two browser tabs to
 see it.
 
-Open the channel in `bootstrap.rb`:
+Open the channel in `app/boot.rb`:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Live.channel("guestbook")
 ```
 
@@ -919,8 +919,8 @@ The layers are `base: 0`, `dropdown: 1000`, `sticky: 1100`, `overlay: 1200`, `mo
   components only from static parents with fixed props, like the `FaqItem` example.
 
 **The page never updates from `live()`**
-: Open the channel in `bootstrap.rb` (`Lyn::Live.channel("name")`), check that `lyn.json` has
-  `"bootstrap": "bootstrap.rb"`, and either call `live_notify` in the web server's process or add
+: Open the channel in `app/boot.rb` (`Lyn::Live.channel("name")`), check that `lyn.json` has
+  `"bootstrap": "app/boot.rb"`, and either call `live_notify` in the web server's process or add
   `Lyn::Live.use_database` so other processes reach it.
 
 ## Next Steps

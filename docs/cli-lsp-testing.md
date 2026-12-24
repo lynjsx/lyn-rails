@@ -22,9 +22,9 @@ Run these from your app folder (`target` defaults to the current folder). With B
 | `lynr queue:work [target] [--once]` | Run background jobs: all due ones then exit (`--once`), or loop. See [queue and schedule](queue-and-schedule.md#running-the-worker) |
 | `lynr schedule:run [target]` | Run the scheduled tasks due this minute (call it from cron every minute) |
 | `lynr lsp` | Start the built-in stdio Language Server Protocol (LSP 3.17) server |
-| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.11.2 (Ruby 4.0.7)` |
+| `lynr version` | Print the `lyn-ruby` and Ruby versions, e.g. `lyn-ruby 0.12.0 (Ruby 4.0.7)` |
 
-`lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `bootstrap.rb`, so environment variables
+`lynr check`, `list`, `queue:work`, `schedule:run` and `serve` all load `app/boot.rb`, so environment variables
 it requires (with `Lyn::Env.require!`) must be set for them too.
 
 ---
@@ -37,7 +37,6 @@ requests from this machine: a loopback client that no tunnel or proxy connects f
 
 - **Overview**: Ruby version, `lyn-ruby` version, static vs interactive component counts, pages/endpoints/RPCs, and the `.env` and runtime environment variables (the middle of secrets hidden, with **Unmask** and **Copy** for values from `.env` files).
 - **Routes & RPC Playground**: browse all `.lynr` pages and endpoints, select any Ruby server function, pass JSON arguments, and invoke live RPCs with timing & formatted output.
-- **Live Hub**: inspect authorized `Lyn::Live` channels, monotonic cursor, recent event log, and broadcast test notifications.
 - **Jobs & Queue**: queued, running, completed and failed jobs with their percent and errors.
 - **Request Profiler**: live ring buffer of HTTP & RPC requests with status badges, durations (ms), and error filtering.
 - **Diagnostics & Bundles**: live Prism + JSX `lynr check` results plus exact emitted JS byte counts, runtime modules, and tree-shaken `rb` helpers per `.lynr` file.

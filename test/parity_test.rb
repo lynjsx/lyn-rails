@@ -63,6 +63,17 @@ class ParityTest < Minitest::Test
     { code: 'input["m"]["2"] = "y"; input["m"]["1"] = "z"; input["m"].keys', input: { "m" => { "b" => "x" } }, state: true },
     { code: 'input.merge({ "1" => "x" }).keys', input: { "b" => 1, "10" => 2 }, state: true },
     { code: 'input.select { |k, v| v > 1 }', input: { "b" => 1, "10" => 2, "2" => 3 }, state: true },
+    # What Ruby refuses to add to or change is refused too, with the same class of error, and the value stays
+    { code: 'a = [1, 2]; r = begin; a["x"] = 3; "set"; rescue TypeError; "type"; end; [r, a]' },
+    { code: 'a = [1, 2]; r = begin; a[-3] = 3; "set"; rescue IndexError; "index"; end; a[-1] = 5; a[4] = 9; a[1.9] = 7; [r, a, a[-9], a[0.5], a[10]]' },
+    { code: 'a = [1, 2]; [begin; a["0"]; rescue TypeError; "type"; end, begin; a[nil]; rescue TypeError; "type"; end]' },
+    { code: 'h = { "a" => 1 }; r = begin; h << 3; "added"; rescue NoMethodError; "none"; end; [r, h]' },
+    { code: 'n = nil; [begin; n << 3; rescue NoMethodError; "none"; end, begin; n["a"] = 3; rescue NoMethodError; "none"; end, begin; true << 3; rescue NoMethodError; "none"; end]' },
+    { code: 's = +"a"; s << "b" << 99; r = begin; s << nil; "added"; rescue TypeError; "type"; end; r2 = begin; s << [1]; "added"; rescue TypeError; "type"; end; [s, r, r2, 3 << 2, 3 << -1]' },
+    { code: 'h = { "s" => +"a", "l" => [1], "n" => nil }; r = (h["s"] << "b" << "c"); h["l"] << 2 << 3; e = begin; h["n"] << 1; rescue NoMethodError; "none"; end; [h, r, e]' },
+    { code: '[begin; [1].merge({ "a" => 1 }); rescue NoMethodError; "none"; end, begin; { "a" => 1 }.merge([1]); rescue TypeError; "type"; end]' },
+    { code: '[begin; { "a" => 1 }.concat([1]); rescue NoMethodError; "none"; end, begin; [1].concat(2); rescue TypeError; "type"; end, [1].concat([2]), (+"a").concat("b")]' },
+    { code: 'r = begin; input["list"]["x"] = 1; "set"; rescue TypeError; "type"; end; [r, input]', input: { "list" => [1, 2] }, state: true },
     # Truthiness
     { code: '[0 ? "t" : "f", "" ? "t" : "f", nil ? "t" : "f", false ? "t" : "f", [] ? "t" : "f", {} ? "t" : "f"]' },
     { code: '[nil || "d", false || 0, 0 || 1, "" && "x", nil && 1, !0, !nil]' },

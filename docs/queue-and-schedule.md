@@ -25,10 +25,10 @@ All of it is built in: `Lyn::Queue` and `Lyn::Schedule` need no Redis, no Sideki
 
 ## Defining & Dispatching Durable Jobs
 
-### Step 1: turn on `bootstrap.rb`
+### Step 1: check that `app/boot.rb` is loaded
 
-Jobs are defined in `bootstrap.rb`, which Lyn loads when the app starts (and when the worker starts). Make sure
-`lyn.json` lists it; `lynr new` does not add this line for you:
+Jobs are defined in `app/boot.rb`, which Lyn loads when the app starts (and when the worker starts). `lynr new`
+creates it and names it in `lyn.json`; an app without the `"bootstrap"` line adds it:
 
 ```json
 {
@@ -36,7 +36,7 @@ Jobs are defined in `bootstrap.rb`, which Lyn loads when the app starts (and whe
   "pages": "ui/pages",
   "cache": ".lyn-cache",
   "navigation": "spa",
-  "bootstrap": "bootstrap.rb",
+  "bootstrap": "app/boot.rb",
   "public": "public"
 }
 ```
@@ -47,11 +47,11 @@ Example: send a welcome email after someone signs up. Sending mail can take seco
 is down, so it is a good first job.
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 
 # Keep jobs on disk so they survive a restart. Call this BEFORE Lyn::Queue.define:
 # use_directory starts a fresh queue and forgets the jobs defined before it.
-Lyn::Queue.use_directory(ENV.fetch("LYN_QUEUE_DIR", File.expand_path("storage/queue", __dir__)))
+Lyn::Queue.use_directory(ENV.fetch("LYN_QUEUE_DIR", File.expand_path("../storage/queue", __dir__)))
 
 # Print emails to the terminal while developing (see mail.md for SMTP).
 Lyn::Mail.default_from = "hello@example.com"
@@ -160,6 +160,22 @@ A job whose worker died stays `running` until its lease (default 300 s, renewed 
 `job.extend_lease`) runs out; then another worker takes it. What a job returns is stored as JSON: a value that
 can't be is dropped, and `job.progress(...)` returns plain progress data.
 
+Each taking of a job is a run of its own. A worker that was slower than its lease changes nothing any more once another
+one has the job: its progress and its end are ignored, and the log says so. Give a job that can take long a longer
+`lease_seconds`, or call `job.extend_lease` now and then.
+
+When the database or the folder can't be reached or written:
+
+- A job that can't be marked as taken isn't run. The worker says so once, and goes on trying.
+- A job that has run isn't run again because its end couldn't be written: the worker keeps the end for as long as it
+  lives, and writes it before it takes the next job. If it is stopped before that, the job runs again when its lease is
+  over.
+- A progress report that can't be stored goes to the log, and the job goes on.
+- A job whose stored record can't be read fails without being run. Lyn Studio shows the stored text with the failed job.
+
+`unique_key` also holds for two requests at the same moment. (Not on MySQL, and not with the `sqlite3` command-line
+driver: there two jobs can come out of it.)
+
 ### The life of a job
 
 ```text
@@ -186,9 +202,9 @@ a real run of a CSV import (defined [below](#live-progress-bar-in-ui-components)
 with `max_attempts: 3`:
 
 ```text
-status "queued",  attempts 1, message "Retry 1/3: Row 3: missing email"
-status "queued",  attempts 2, message "Retry 2/3: Row 3: missing email"
-status "failed",  attempts 3, message "Failed: Row 3: missing email"
+status "queued",  attempts 1, message "Retry 1/3: The job failed"
+status "queued",  attempts 2, message "Retry 2/3: The job failed"
+status "failed",  attempts 3, message "The job failed"
 ```
 
 Each retry runs the **whole block again** from the start. Write jobs so that running them twice does no harm
@@ -196,10 +212,16 @@ Each retry runs the **whole block again** from the start. Write jobs so that run
 
 ### Dead letters
 
-A job that used all its attempts keeps status `"failed"`, with the last error in `"error"`. In production,
-`job_progress` and live events show browsers only that the job failed; the real error (which may hold paths or SQL) is in
-`Lyn::Queue.failed_jobs`. List them with
-`Lyn::Queue.failed_jobs` (full job records), or open **Lyn Studio → Jobs & Queue → Failed**.
+A job that used all its attempts keeps status `"failed"`, with the last error in `"error"`.
+What pages can read of it (`job_progress` and the live events) is only "The job failed", in development too: the real error
+may hold paths, SQL or an address with its password. It is in the worker's log, in `Lyn::Queue.failed_jobs` (full job
+records) and in Lyn Studio. An error that is meant for visitors is told: `raise Lyn::RpcError, "Row 3 has no email"`.
+
+A record that can't be read (written by another program, or cut off) becomes a failed job, and the others still run. A job
+that finished while its database didn't answer is written down as finished as soon as it does, so it doesn't run twice.
+
+List the failed ones with
+`Lyn::Queue.failed_jobs`, or open **Lyn Studio → Database → Queue & Jobs**.
 
 Lyn has no "retry this failed job" command. To try again, dispatch a new job with the same name and payload; the
 old record stays in the failed list as history. This admin page shows the counts live and offers a Retry button:
@@ -249,7 +271,7 @@ end
 ```
 
 ```ruby
-# bootstrap.rb: only admins may follow the "jobs" channel
+# app/boot.rb: only admins may follow the "jobs" channel
 Lyn::Live.channel("jobs") { |user| Lyn::Auth.allowed?(user, "admin") }
 ```
 
@@ -267,10 +289,10 @@ fills up while the job runs.
 
 ### Example: import contacts from a CSV file, with a progress bar
 
-The job, in `bootstrap.rb`:
+The job, in `app/boot.rb`:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Queue.define("import_contacts", max_attempts: 3) do |payload, job|
   rows = payload["csv"].to_s.lines.map(&:strip).reject(&:empty?).drop(1) # drop the header row
   rows.each_with_index do |line, i|
@@ -378,8 +400,8 @@ job:job_578e2bee7575  status "completed" 100% "Imported 3 of 3 contacts"   resul
 ### Progress from a separate worker
 
 ```ruby
-# bootstrap.rb: the web server and `lynr queue:work` both load it
-Lyn::Db.connect(File.expand_path("storage/app.sqlite3", __dir__), wal: true)
+# app/boot.rb: the web server and `lynr queue:work` both load it
+Lyn::Db.connect(File.expand_path("../database/app.sqlite", __dir__), wal: true)
 Lyn::Queue.use_database   # jobs in the _lyn_jobs table
 Lyn::Live.use_database    # live events in _lyn_live_events
 ```
@@ -402,10 +424,10 @@ of either kind, can share a queue folder on one machine: each job is taken by on
 
 ### Option A: inside the web server process
 
-Add a small thread to `bootstrap.rb`. It takes the next job every half second:
+Add a small thread to `app/boot.rb`. It takes the next job every half second:
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 # Run jobs inside this process, so job.progress reaches the browsers connected to it.
 # Start the server with LYN_INLINE_WORKER=1 to turn it on.
 if ENV["LYN_INLINE_WORKER"] == "1"
@@ -426,7 +448,7 @@ LYN_INLINE_WORKER=1 lynr serve . --port 8080
 ```
 
 The environment variable keeps the thread out of `lynr check`, `lynr queue:work`, tests and other commands that
-also load `bootstrap.rb`. This setup suits small and medium apps: one process serves pages, runs jobs and pushes
+also load `app/boot.rb`. This setup suits small and medium apps: one process serves pages, runs jobs and pushes
 their progress. Slow jobs share the CPU with your pages, so keep them reasonable.
 
 When this process starts, it also loads the job files left on disk, so jobs that were still queued when the
@@ -448,7 +470,7 @@ Run it every minute from the system's crontab (`crontab -e` on Linux or macOS):
 ```
 
 The worker and the web server are separate processes, so the only thing they share is the queue folder. Without
-`Lyn::Queue.use_directory(...)` in `bootstrap.rb` the queue lives only in the memory of the process that
+`Lyn::Queue.use_directory(...)` in `app/boot.rb` the queue lives only in the memory of the process that
 dispatched the job, and a separate worker never sees it (`Processed 0 job(s).`).
 
 This keeps slow jobs away from the web process, which is good for email and other fire-and-forget work. Its
@@ -464,27 +486,27 @@ jobs that other processes (your web server) dispatch while it runs.
 
 ### Watching the queue
 
-**Lyn Studio → Jobs & Queue** (`/_lyn/studio`, development only) lists recent jobs with their status and percent,
+**Lyn Studio → Database → Queue & Jobs** (`/_lyn/studio`, development only) lists recent jobs with their status and percent,
 and the failed ones. The same data is available as JSON (real output after the examples above):
 
 ```bash
 curl -s http://127.0.0.1:8741/_lyn/studio/api/queue
-# {"queued":0,"running":0,"completed":3,"failed":1,"recent":[{"id":"job_48763ad07e37","name":"import_contacts",
-#  "status":"failed","message":"Failed: Row 3: missing email",...}, ...]}
+# {"connected":true,"initialized":true,"stats":{"pending":0,"delayed":0,"reserved":0,"failed":1,"queues":{}},
+#  "jobs":[],"failed":[{"id":...,"name":"import_contacts","error_message":"Row 3: missing email",...}],"progress":[...]}
 ```
 
-`Lyn::Queue.stats` returns the same Hash in Ruby.
+`Lyn::Queue.stats` returns the counts and the most recent jobs in Ruby.
 
 ## Cron Task Scheduler (`Lyn::Schedule`)
 
 The scheduler runs Ruby blocks on a timetable: clean up old files every night, send a weekly report, refresh a
-cache every five minutes. You register tasks in `bootstrap.rb`, and the system's cron runs
+cache every five minutes. You register tasks in `app/boot.rb`, and the system's cron runs
 `lynr schedule:run .` once a minute. Each run executes the tasks whose timetable matches the current minute.
 
 ### Example: a nightly cleanup
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 # ---- Scheduled tasks (run by `lynr schedule:run`, once a minute from cron) ----
 Lyn::Schedule.every_minute("heartbeat") do |now|
   puts "heartbeat at #{now.strftime('%H:%M')}"
@@ -495,7 +517,7 @@ Lyn::Schedule.daily_at("nightly_cleanup", "03:15") do
 end
 
 Lyn::Queue.define("cleanup_old_uploads") do |payload, job|
-  dir = File.expand_path("storage/uploads", __dir__)
+  dir = File.expand_path("../storage/uploads", __dir__)
   cutoff = Time.now - payload["older_than_days"] * 86_400
   old = Dir.glob(File.join(dir, "*")).select { |f| File.file?(f) && File.mtime(f) < cutoff }
   old.each { |f| File.delete(f) }
@@ -529,7 +551,7 @@ written to the queue folder, where the web process finds it.
 ### Helpers and cron syntax
 
 ```ruby
-# bootstrap.rb
+# app/boot.rb
 Lyn::Schedule.every_minute("heartbeat")             { |now| Lyn::Cache.put("heartbeat", now.to_i) }
 Lyn::Schedule.every_five_minutes("refresh_rates")   { Lyn::Queue.dispatch("refresh_rates") }
 Lyn::Schedule.hourly("prune_cache", minute: 15)     { Lyn::Cache.flush }
@@ -539,7 +561,7 @@ Lyn::Schedule.cron("weekday_report", "0 9 * * 1-5") { Lyn::Queue.dispatch("send_
 Lyn::Schedule.cron("every_10m", "*/10 * * * *")     { Lyn::Events.emit("metrics.flush") }
 ```
 
-These are plain Ruby blocks in `bootstrap.rb`, so use the full names (`Lyn::Queue.dispatch`,
+These are plain Ruby blocks in `app/boot.rb`, so use the full names (`Lyn::Queue.dispatch`,
 `Lyn::Live.notify`). The `.lynr` helpers `dispatch_job` and `live_notify` don't exist here.
 
 The five fields of a cron expression are `minute hour day-of-month month day-of-week`:
@@ -550,12 +572,14 @@ The five fields of a cron expression are `minute hour day-of-month month day-of-
 | hour | 0-23 | `3` |
 | day of month | 1-31 | `1` |
 | month | 1-12 | `12` |
-| day of week | 0-6, Sunday is 0 | `1-5` (Monday to Friday) |
+| day of week | 0-7, Sunday is 0 and 7 | `1-5` (Monday to Friday) |
 
-Each field may be `*` (any), a number, a range `a-b`, a step `*/n` ("every n"), or a comma list of those
-(`0,30`). Lyn's matcher does **not** understand names (`MON`, `JAN`), `7` for Sunday, steps inside ranges
-(`1-30/5` is read as `1-30`), or shortcuts like `@daily`; an expression it can't read never matches. Use
-`Lyn::Schedule.matches?` to check one:
+Each field may be `*` (any), a number, a range `a-b`, a step `*/n` ("every n") or `a-b/n` ("every n in this range"), or a
+comma list of those (`0,30`). Names (`MON`, `JAN`) and shortcuts like `@daily` can't be read. **A task whose expression has
+a part that can't be read never runs**, and neither does one whose time (`daily_at("...", "25:00")`) or time zone can't be
+read. The app starts all the same, and the other tasks run: Lyn prints a warning when the task is registered,
+`lynr schedule:list` and Studio's list say which part it is, and `schedule:run` reports it as failed. (Up to 0.11.1 such a part counted as a number, mostly 0: `0 9 * * MON` ran on
+Sundays, `1-30/5` was `1-30`, and `7` never came.) Use `Lyn::Schedule.matches?` to check one:
 
 ```ruby
 Lyn::Schedule.matches?("0 9 * * 1-5", Time.new(2026, 12, 18, 9, 0))   # => true  (a Friday)
@@ -580,13 +604,25 @@ the repeated one; when clocks go forward and skip 02:00-02:59, a 02:30 task runs
 or hour starts with `*` follow the real clock: `hourly` runs in both copies of a repeated hour, and not in a
 skipped one.
 
+### Seeing and running tasks in Studio
+
+**Lyn Studio → Activity → Schedules** (development only) lists the tasks with their next and last run, and why the last one
+failed. **Run now** runs one, now and in a process of its own, whatever its timetable says; the scheduler still runs it at
+its time. A task with `without_overlapping: true` isn't started twice, also across processes when they share a cache
+(`Lyn::Cache::FileStore` or `RedisStore`). See
+[Activity](studio-lsp-testing.md#activity-live-events-scheduled-tasks-and-mail).
+
+A task that raises an error doesn't stop the others. `lynr schedule:run` prints it and goes on. The same when the cache that
+holds the lock of a `without_overlapping: true` task is down: that task doesn't run, and the others do. When a task's
+process crashes under **Run now**, Studio gives its lock back.
+
 ### Testing a schedule without waiting
 
 `Lyn::Schedule.run_due!(time)` runs what is due at any time you choose, and returns the names it ran:
 
 ```ruby
 require "lyn_ruby"
-Lyn::Project.from_config(".")   # loads bootstrap.rb
+Lyn::Project.from_config(".")   # loads app/boot.rb
 p Lyn::Schedule.run_due!(Time.new(2026, 12, 17, 3, 15))
 # heartbeat at 03:15
 # ["heartbeat", "nightly_cleanup"]
@@ -605,7 +641,7 @@ require "tmpdir"
 require "lyn_ruby"
 
 # Use an empty job folder, so jobs left over from development don't run in tests.
-# (Set it before the first AppTester loads bootstrap.rb.)
+# (Set it before the first AppTester loads app/boot.rb.)
 ENV["LYN_QUEUE_DIR"] = Dir.mktmpdir("queue-test")
 
 class AppTest < Minitest::Test
@@ -655,18 +691,18 @@ run it: `Lyn::Queue.work_all(now: Time.now.to_f + 60)`. More on `AppTester` in
 ## Common mistakes and troubleshooting
 
 **Jobs stay "queued" forever.** No worker is running for them. Run `lynr queue:work . --once` and look at its
-output. If it says `Processed 0 job(s).`, check that `bootstrap.rb` calls `Lyn::Queue.use_directory(...)` (without
+output. If it says `Processed 0 job(s).`, check that `app/boot.rb` calls `Lyn::Queue.use_directory(...)` (without
 it, jobs exist only in the memory of the process that dispatched them) and that the worker uses the same project
 folder and queue directory as the web server. Remember that a looping `lynr queue:work .` started earlier does not see new jobs (see
 [Option B](#option-b-a-separate-worker-started-by-cron)).
 
 **`No job handler defined for 'send_welcome_email'`.** The process that ran the job didn't define it. Check the
-spelling, that `bootstrap.rb` is listed in `lyn.json`, and that `Lyn::Queue.use_directory` comes **before** the
+spelling, that `app/boot.rb` is listed in `lyn.json`, and that `Lyn::Queue.use_directory` comes **before** the
 `define` calls (it replaces the queue, definitions included). A job without a handler is retried like any
 failure and ends as a dead letter.
 
-**`NameError: undefined local variable or method 'dispatch_job'` in `bootstrap.rb`.** The short helpers exist only
-in `.lynr` files. Use `Lyn::Queue.dispatch` and `Lyn::Live.notify` in `bootstrap.rb`, job blocks and scheduled
+**`NameError: undefined local variable or method 'dispatch_job'` in `app/boot.rb`.** The short helpers exist only
+in `.lynr` files. Use `Lyn::Queue.dispatch` and `Lyn::Live.notify` in `app/boot.rb`, job blocks and scheduled
 tasks.
 
 **`payload[:email]` is `nil` in the worker.** Payloads are saved as JSON, so a worker that loads them from disk sees
@@ -683,7 +719,7 @@ line (see [Time zones](#time-zones)).
 
 **The cron line works in my terminal but not from cron.** Cron starts with an almost empty environment: no
 `PATH` from your shell, no exported variables. Use the full path to `bundle` (find it with `which bundle`), and set
-needed variables in the crontab line or load them in `bootstrap.rb` with `Lyn::Env.load`.
+needed variables in the crontab line or load them in `app/boot.rb` with `Lyn::Env.load`.
 
 **A scheduled task ran twice in one minute.** `lynr schedule:run` was started twice in that minute (two crontab
 lines, two servers with the same crontab). Run it from one place only.
@@ -694,4 +730,4 @@ lines, two servers with the same crontab). Run it from one place only.
 - [Mail](mail.md): SMTP and test drivers for the emails your jobs send.
 - [Uploads and storage](uploads-and-storage.md): upload the CSV file instead of pasting it.
 - [Microservices](microservices.md): run billing or reporting work on its own node and react to domain events.
-- [Studio, LSP and testing](studio-lsp-testing.md): Jobs & Queue in Studio, and testing with `AppTester`.
+- [Studio, LSP and testing](studio-lsp-testing.md): Queue & Jobs in Studio, and testing with `AppTester`.
