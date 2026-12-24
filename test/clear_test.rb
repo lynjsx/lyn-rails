@@ -45,6 +45,7 @@ class ClearTest < Minitest::Test
   def fill
     capture_io { assert_equal [0, 0], [Lyn::Cli.run(["build", @app]), Lyn::Cli.run(["cache", @app])] }
     path = Lyn::Config.load_file(@app).cache_path
+    Lyn::Config.built = false # Studio is used with `lynr serve`, which is development, after a build too
     store = Lyn::Studio::ActivityStore.new(path)
     store.renew
     store.add_mail(Lyn::Mail::Message.new(to: "a@example.com", subject: "Hi", text: "x"), transport: "log", status: "logged", at: Time.now)
