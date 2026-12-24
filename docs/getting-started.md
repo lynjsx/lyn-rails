@@ -38,11 +38,11 @@ You do not need Node.js, npm, a JavaScript bundler or any other gem.
 The gem is released on GitHub, not on RubyGems. For the whole machine:
 
 ```bash
-git clone --branch v0.12.0 https://github.com/lynjsx/lyn-ruby.git
-cd lyn-ruby && gem build && gem install ./lyn-ruby-0.12.0.gem && cd ..
+git clone --branch v0.13.0 https://github.com/lynjsx/lyn-ruby.git
+cd lyn-ruby && gem build && gem install ./lyn-ruby-0.13.0.gem && cd ..
 export PATH="$PATH:$(ruby -e 'print Gem.bindir'):$(ruby -e 'print Gem.user_dir')/bin"   # where gem puts commands
 lynr version
-# lyn-ruby 0.12.0 (Ruby 4.0.7)
+# lyn-ruby 0.13.0 (Ruby 4.0.7)
 ```
 
 Write the line with `PATH` into your `~/.bashrc` (or `~/.zshrc`) too, or a new terminal says `command not found: lynr`.
@@ -50,7 +50,7 @@ Write the line with `PATH` into your `~/.bashrc` (or `~/.zshrc`) too, or a new t
 Or with Bundler, in a folder with a `Gemfile` (`bundle init` makes one). Add the line, and run `bundle install`:
 
 ```ruby
-gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.12.0"
+gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.13.0"
 ```
 
 Then put `bundle exec` in front of every command (`bundle exec lynr version`).

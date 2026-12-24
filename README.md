@@ -1,6 +1,6 @@
 # Lyn Ruby (`.lynr`)
 
-> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.12.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
+> **Zero-dependency full-stack JSX-in-Ruby framework (`v0.13.0`)** — part of the [LynJSX](https://lynjsx.com) family alongside **Lyn PHP** (`.lyn`), **Lyn Go** (`.lyng`), and **Lyn Perl** (`.lynp`).
 
 **[Lyn Ruby on lynjsx.com](https://lynjsx.com/ruby)** · [Guides](https://lynjsx.com/ruby/docs) · [Live demos](https://lynjsx.com/ruby/demo)
 
@@ -25,8 +25,8 @@ No Node.js, and no other gems.
 The gem is on GitHub, not on RubyGems yet:
 
 ```bash
-git clone --branch v0.12.0 https://github.com/lynjsx/lyn-ruby.git
-cd lyn-ruby && gem build && gem install ./lyn-ruby-0.12.0.gem && cd ..
+git clone --branch v0.13.0 https://github.com/lynjsx/lyn-ruby.git
+cd lyn-ruby && gem build && gem install ./lyn-ruby-0.13.0.gem && cd ..
 export PATH="$PATH:$(ruby -e 'print Gem.bindir'):$(ruby -e 'print Gem.user_dir')/bin"   # where gem puts commands
 ```
 

@@ -146,7 +146,7 @@ standard layout:
    to `database/` if you like (change the path in `Lyn::Db.connect`, or drop the connect and set `database`).
 3. Add the keys you want: `name`, `components`, `database`, `migrations`, `port`.
 
-### After 0.12.0
+### 0.13.0
 
 - **`lynr new` makes an app with sign-up, sign-in and a dashboard.** What it made before is `lynr new my-app --minimal`, and
   `--api` has no pages now. A folder that holds files is refused.

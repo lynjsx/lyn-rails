@@ -28,7 +28,7 @@ For more background, see [concepts](concepts.md).
 
 ```ruby
 # Gemfile
-gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.12.0"
+gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.13.0"
 ```
 
 Run `bundle install` and restart the server. When Rails boots, `Lyn::Rails::Railtie` automatically:
