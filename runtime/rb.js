@@ -24,6 +24,28 @@
     err.rbClass = cls;
     return err;
   }
+  function rbClassOf(v) {
+    if (v === null || v === undefined) return 'nil';
+    if (typeof v === 'boolean') return String(v);
+    if (typeof v === 'number') return Number.isInteger(v) ? 'Integer' : 'Float';
+    if (typeof v === 'string') return 'String';
+    if (Array.isArray(v)) return 'Array';
+    return typeof v === 'function' ? 'Proc' : isPlainHash(v) ? 'Hash' : 'Object';
+  }
+  // What Ruby says when a value doesn't have the method; `hint` is a way out
+  function noMethod(v, name, hint) {
+    const cls = rbClassOf(v);
+    throw rbError('NoMethodError', "undefined method '" + name + "' for " + (/^[a-z]/.test(cls) ? cls : 'an instance of ' + cls) + (hint ? ' (' + hint + ')' : ''), TypeError);
+  }
+  function noConversion(v, into, hint) {
+    throw rbError('TypeError', 'no implicit conversion of ' + rbClassOf(v) + ' into ' + into + (hint ? ' (' + hint + ')' : ''), TypeError);
+  }
+  // A list's index: a whole number, from the end when negative. Ruby has nothing else in list[...]
+  function listIndex(list, k) {
+    if (typeof k !== 'number') noConversion(k, 'Integer', 'a list is read and written by position, list[0]; names are for a hash');
+    const i = Math.trunc(k);
+    return i < 0 ? list.length + i : i;
+  }
   function toStr(v) {
     return v === null || v === undefined ? '' : String(v);
   }
@@ -574,15 +596,19 @@
         return c === undefined ? null : c;
       }
       if (typeof o !== 'object') return null;
-      if (Array.isArray(o) && typeof k === 'number' && k < 0) k = o.length + k;
-      const v = hasOwn(o, k) && !(k === 'length' && Array.isArray(o)) ? o[k] : undefined;
+      if (Array.isArray(o)) k = listIndex(o, k);
+      const v = hasOwn(o, k) ? o[k] : undefined;
       return v === undefined ? null : v;
     },
     // h[k] = v in browser code: '__proto__' is a key like any other, as JSON.parse makes it
     aset(o, k, v) {
-      if (o === null || typeof o !== 'object') throw new TypeError("undefined method '[]=' for " + (o === null ? 'nil' : typeof o));
-      if (Array.isArray(o) && typeof k === 'number' && k < 0) k = o.length + k;
-      hashSet(o, k, v);
+      if (o === null || typeof o !== 'object') noMethod(o, '[]=');
+      if (Array.isArray(o)) {
+        const i = listIndex(o, k);
+        if (i < 0) throw rbError('IndexError', 'index ' + Math.trunc(k) + ' too small for array; minimum: -' + o.length);
+        while (o.length < i) o.push(null);
+        o[i] = v;
+      } else hashSet(o, k, v);
       return v;
     },
     truthy(v) {
@@ -891,13 +917,19 @@
       if (Array.isArray(a) && Array.isArray(b)) return a.filter((x) => !b.some((y) => rbEqual(x, y)));
       return a - b;
     },
-    // list << item (in place) and str << more (a new string: the compiler assigns it back)
+    // list << item (in place) and str << more (a new string: the compiler assigns it back; a number is a character)
     push(col, v) {
       if (Array.isArray(col)) {
         col.push(v);
         return col;
       }
-      return toStr(col) + toStr(v);
+      if (typeof col === 'string') {
+        if (typeof v === 'string') return col + v;
+        if (Number.isInteger(v) && v >= 0 && v <= 0x10ffff) return col + String.fromCodePoint(v);
+        return noConversion(v, 'String', 'write str << value.to_s');
+      }
+      if (Number.isInteger(col) && Number.isInteger(v)) return Math.floor(col * Math.pow(2, v));
+      return noMethod(col, '<<', isPlainHash(col) ? 'a hash gets a key with hash[key] = value' : '');
     },
     // a <=> b: -1, 0 or 1, nil for values that can't be compared
     // a < b and the like: two strings by code point, as Ruby compares them (JavaScript's < compares UTF-16 units,
@@ -1208,7 +1240,9 @@
       return Array.isArray(col) ? col.slice(n) : [];
     },
     concat(a, b) {
-      return (Array.isArray(a) ? a : []).concat(Array.isArray(b) ? b : []);
+      if (typeof a === 'string') return rb.push(a, b);
+      if (!Array.isArray(a)) return noMethod(a, 'concat');
+      return Array.isArray(b) ? a.concat(b) : noConversion(b, 'Array');
     },
     keys(h) {
       return isHash(h) ? hashKeys(h) : [];
@@ -1218,7 +1252,8 @@
     },
     // a's keys in their order, b's value for those b has too, then b's other keys in theirs
     merge(a, b) {
-      return rb.hash(isHash(a) ? a : {}, isHash(b) ? b : {});
+      if (!isHash(a)) return noMethod(a, 'merge', Array.isArray(a) ? 'lists join with a + b' : '');
+      return isHash(b) ? rb.hash(a, b) : noConversion(b, 'Hash');
     },
     // A hash literal JS would reorder ({"b" => 1, "10" => 2}), or one with computed keys or **splats: each part is
     // [[key, value], ...] or a hash to splat, in order. A key given again keeps its first place and takes the new value.

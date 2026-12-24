@@ -276,8 +276,13 @@ module Lyn
 
         space = spaces.first
         name = space.constant_path.slice
-        if body.size > 1
-          directive_error!(spaces[1] || space, "module #{name} must hold the whole file: put everything before its end")
+        if spaces[1]
+          directive_error!(spaces[1], "module #{name} must hold the whole file: a file has one such module, so put #{spaces[1].constant_path.slice} into a file of its own")
+        elsif body.size > 1
+          outside = body.find { |stmt| !stmt.equal?(space) }
+          code = slice_node(outside).lines.first.strip
+          place = body.first.equal?(space) ? "above the module's last end" : "below the line module #{name}"
+          directive_error!(outside, "module #{name} must hold the whole file: move #{code} #{place}")
         end
         directive_error!(space, "Lyn:: is for the framework: give the module your own name") if name.match?(/\A(::)?Lyn::/)
         space.body&.body || []

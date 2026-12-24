@@ -60,6 +60,12 @@ class NamespaceTest < Minitest::Test
   def test_a_namespace_holds_the_whole_file
     assert_match(/must hold the whole file/, error_of(within("Shop::Ui", CARD) + HOME).message)
     assert_match(/must hold the whole file/, error_of(within("Shop::Ui", CARD) + within("Shop::Api", API)).message)
+    # The message names what stands outside, at its line, and where to put it
+    above = error_of("# notes\nrequire \"json\"\n" + within("Shop::Ui", CARD))
+    assert_equal [2, 'module Shop::Ui must hold the whole file: move require "json" below the line module Shop::Ui'], [above.line, above.message[/module Shop.*/]]
+    below = error_of(within("Shop::Ui", CARD) + "\nhelper :x\n")
+    assert_match(/move helper :x above the module's last end/, below.message)
+    assert_match(/put Shop::Api into a file of its own/, error_of(within("Shop::Ui", CARD) + within("Shop::Api", API)).message)
     assert_match(/give the module your own name/, error_of(within("Lyn::Ui", CARD)).message)
   end
 

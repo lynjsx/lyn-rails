@@ -206,7 +206,7 @@ The helpers follow Ruby, but JavaScript has one kind of number and no symbols. K
 | `2 ** -1` | `(1/2)` (a Rational) | `0.5` | Use `1.0 / 2`. |
 | `9007199254740993`, `2 ** 64` | exact | `9007199254740992`, `18446744073709552000` | Integers beyond ±(2^53 − 1) lose digits in the browser (JavaScript numbers are floats). As with `2.0`, the page shows the server's digits when it loads, until the value changes. Keep big IDs and amounts as strings, and do their arithmetic on the server. |
 | `name.blank?`, `name.present?` | error outside Rails | works | Use `name.strip.empty?` in reactive markup. |
-| `nil.upcase`, `nil.length` | raises `NoMethodError` | `""`, `0` | The helpers treat `nil` as empty. Don't count on the error. |
+| `nil.upcase`, `nil.length` | raises `NoMethodError` | `""`, `0` | The helpers that read treat `nil` as empty. Don't count on the error. What adds to or changes a value raises as in Ruby: `nil << 1`, `hash << 1`, `list["x"] = 1`, `list.merge(hash)`. |
 | `{ id: 1 }[:id]`, `:a.inspect` | `1`, `":a"` | `1` (all keys become strings), `"a"` | A symbol is a string in the browser. Use string keys everywhere (see [components](components.md#reactive-state--derived-locals)). |
 | `{ 1 => "a" }.keys`, `{ 1 => "a" }["1"]` | `[1]`, `nil` | `["1"]`, `"a"` | A key is a string in the browser, as JSON makes it: an integer or symbol key becomes its string. The order is kept. |
 | `{ 1 => "a", "1" => "b" }`, `{ a: 1, "a" => 2 }` | two keys | one key (`"1" => "b"`, `"a" => 2`) | Don't mix `1` and `"1"` (or `:a` and `"a"`) as keys of one hash. |
