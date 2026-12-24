@@ -74,7 +74,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 | `components` | The components folder: where `lynr ui:add`, Studio's UI kit and the generators put components | `ui/components` |
 | `extension` | What the generators name source files: `"lynr"` or `"lrb"`. Files of both are always read | `"lynr"` |
 | `public` | Static files, served as they are (never dotfiles) | `public` |
-| `cache` | Compiled files and the cache's data | `.lyn-cache` |
+| `cache` | Compiled files and the cache's data. Give it a folder of its own: `lynr clear` deletes nothing in one that holds something of the app | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The code every entry point runs first: `.env`, the database, auth, context | none |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |

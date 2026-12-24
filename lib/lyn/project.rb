@@ -8,6 +8,7 @@ require_relative "errors"
 require_relative "source_map"
 require_relative "compiler/file_compiler"
 require_relative "build"
+require_relative "cache_folder"
 require_relative "runtime/component_context"
 require_relative "runtime/server_registry"
 require_relative "runtime/browser_runtime"
@@ -221,7 +222,7 @@ module Lyn
       cache_dir = @config.cache_path
       FileUtils.mkdir_p(File.join(cache_dir, "compiled"))
       # (nothing stays of files that changed, moved or are gone)
-      Dir.glob(File.join(cache_dir, "compiled", "*.{rb,js}")).each { |old| FileUtils.rm_f(old) }
+      Dir.children(File.join(cache_dir, "compiled")).grep(CacheFolder::COMPILED).each { |old| FileUtils.rm_f(File.join(cache_dir, "compiled", old)) }
       @compiled_files.each_value do |cf|
         base = "#{SourceFile.name(cf.file)}.#{cf.fingerprint}"
         File.write(File.join(cache_dir, "compiled", "#{base}.rb"), cf.ruby_code)
@@ -230,8 +231,10 @@ module Lyn
       @compiled_files.size
     end
 
+    # What `lynr clear` does. Raises ConfigError, and deletes nothing, when the cache folder holds something of the app;
+    # Error when something in it can't be deleted.
     def clear_cache!
-      FileUtils.rm_rf(@config.cache_path)
+      CacheFolder.clear(@config)
     end
 
     # Renders a single named component (used by Rails `<%= lyn("Counter", initial: 3) %>` and standalone).

@@ -293,9 +293,9 @@ module Lyn
         format("%016d-%s", (at.to_r * 1_000_000).to_i, random)
       end
 
-      # The names of a folder's files, oldest first
+      # The names of the store's files in a folder, oldest first. ("cache" can be a folder where the app has a studio/ too)
       def names(folder, ending)
-        Dir.children(File.join(@dir, folder)).select { |name| name.end_with?(ending) }.sort
+        Dir.children(File.join(@dir, folder)).select { |name| name.end_with?(ending) && name.match?(/\A\d{16}-|\.tmp\z/) }.sort
       rescue SystemCallError
         []
       end

@@ -44,7 +44,7 @@ including in CI.
 | `lynr list [dir] [--json]` | List all discovered pages, JSON endpoints, components, and RPCs |
 | `lynr compile <file.lynr>` | Print compiled Ruby SSR module and tree-shaken JS bundle for inspection |
 | `lynr cache [dir]` | Write the compiled Ruby and JS of every `.lynr` file into `.lyn-cache/compiled/` |
-| `lynr clear [dir]` | Remove `.lyn-cache/` |
+| `lynr clear [dir]` | Remove `.lyn-cache/` (see [below](#lynr-cache-and-lynr-clear)) |
 | `lynr migrate [dir]`, `migrate:rollback [--steps N]`, `migrate:status` | Run, undo and list [migrations](database.md#schema-migrations) |
 | `lynr make:migration <name>`, `make:page`, `make:component`, `make:model` | A new file to fill in |
 | `lynr make:crud <Model> [dir] [--fields=...] [--virtual]` | A page to list, edit and delete a table's rows (`--virtual`: every row in a VirtualList, and a form to add one) |
@@ -388,6 +388,9 @@ A Rails app reads the build in production too, when its folders are in `lyn.json
 lynr cache      # the generated code to read: .lyn-cache/compiled/about.77182fc61579.rb, clicks.783a95656ab5.js, ...
 lynr clear      # deletes .lyn-cache/, with the build
 ```
+
+When lyn.json's `cache` names another folder, `lynr clear` deletes only Lyn's own files in it, and other files stay. It
+deletes nothing, and exits with 1, when that folder holds something of the app (`"cache": "."`, `"ui"`, `"public"`).
 
 No server reads `compiled/`. Add `.lyn-cache/` to `.gitignore`.
 

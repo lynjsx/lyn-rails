@@ -846,8 +846,14 @@ module Lyn
       pos, _opts = parse_opts(@argv)
       target = pos.first || Dir.pwd
       project = Project.from_config(target)
-      project.clear_cache!
-      puts "Cleared #{project.config.cache_path}"
+      begin
+        project.clear_cache!
+      rescue Error => e
+        warn "[lyn-ruby] #{e.message}"
+        return 1
+      end
+      path = project.config.cache_path
+      puts "Cleared #{path}#{" (files that aren't Lyn's stay)" if File.directory?(path) && !File.symlink?(path)}"
       0
     end
 
