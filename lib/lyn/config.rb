@@ -2,6 +2,7 @@
 
 require "json"
 require_relative "source_file"
+require_relative "env"
 
 module Lyn
   class Config
@@ -141,20 +142,42 @@ module Lyn
       text.to_s.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD").split(/\r?\n/).map { |l| log_safe(l) }.join("\n    | ")
     end
 
+    # Where a page guarded by `auth` sends a signed-out visitor: login_path, else the page at /login (or at
+    # Lyn::Auth.login_redirect) when the app has one. nil: a 401 page. pages: the addresses of the app's pages
+    def sign_in_path(pages)
+      return @login_path if @login_path
+      path = Auth.login_redirect
+      path if pages.include?(path)
+    end
+
+    # The <title> of a page that sets none: lyn.json "name", or .env's APP_NAME, or the folder's name
+    def title
+      [@name, Env.get("APP_NAME"), File.basename(@root)].map { |t| t.to_s.dup.force_encoding(Encoding::UTF_8).scrub.strip }.find { |t| !t.empty? && t != "/" } || "Lyn Ruby"
+    end
+
     STAGE_KEYS = %w[LYN_ENV APP_ENV RAILS_ENV RACK_ENV].freeze
     DEVELOPMENT = %w[development dev local test testing].freeze
 
     # Whether LYN_ENV, APP_ENV, RAILS_ENV or RACK_ENV says that this isn't a developer's computer: production, prod, and
     # every name that isn't known (staging, preview, a typing mistake), as nobody but the developer may have Studio and
-    # error details. So the environments a Rails app adds count as production too. Nothing set: development.
+    # error details. So the environments a Rails app adds count as production too. Nothing set: development, but for an app
+    # that `lynr build` compiled for a server (RACK_ENV=development is no word on that: Puma and rackup set it themselves).
     def self.production?
-      return true if Env.unreadable?
+      return true if Env.unreadable? || (@built && %w[LYN_ENV APP_ENV RAILS_ENV].all? { |key| ENV[key].to_s.strip.empty? })
       STAGE_KEYS.any? do |key|
         stage = ENV[key].to_s.dup.force_encoding(Encoding::UTF_8).scrub.strip
         next false if stage.empty? || DEVELOPMENT.include?(stage.downcase)
         unknown_stage(key, stage) unless %w[production prod].include?(stage.downcase)
         true
       end
+    end
+
+    class << self
+      # Whether the app was compiled by `lynr build`, and runs on a server (Project says so)
+      attr_writer :built
+
+      # True while `lynr serve` runs the app: it is developed there, also after a build
+      attr_accessor :serving
     end
 
     def self.unknown_stage(key, stage)
@@ -171,11 +194,34 @@ module Lyn
       dir = File.directory?(abs) ? abs : File.dirname(abs)
       cfg_file = File.directory?(abs) ? File.join(abs, "lyn.json") : abs
       cfg = new(root: dir)
-      return cfg unless File.file?(cfg_file)
+      unless File.file?(cfg_file)
+        cfg.rails_folders! if rails?(dir)
+        return cfg
+      end
 
       cfg.send(:read_keys, parse_file(cfg_file), cfg_file)
       cfg.problems.each { |problem| report("#{cfg_file}: #{problem} (the default is used)") }
       cfg
+    end
+
+    def self.rails?(dir)
+      File.file?(File.join(dir, "config/application.rb"))
+    end
+
+    # The app that a folder is in: the nearest folder with a lyn.json, there or above; else the folder itself, when it has
+    # source files where an app without a lyn.json has them; else the Rails app it is in. nil: there is none.
+    def self.find_root(dir)
+      above = [File.expand_path(dir)]
+      above << File.dirname(above.last) until above.last == File.dirname(above.last)
+      above.find { |d| File.file?(File.join(d, "lyn.json")) } ||
+        above.first(1).find { |d| !rails?(d) && SourceFile.in(File.join(d, "ui")).any? } || above.find { |d| rails?(d) }
+    end
+
+    # Where Lyn's files are in a Rails app without a lyn.json
+    def rails_folders!
+      @sources = %w[app/views/lyn app/components]
+      @pages_dir = "app/views/lyn/pages"
+      @cache_dir = "tmp/cache/lyn"
     end
 
     def self.parse_file(file)

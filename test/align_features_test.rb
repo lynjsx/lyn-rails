@@ -638,20 +638,20 @@ class AlignFeaturesTest < Minitest::Test
     assert_equal 0, cli("check", app_dir)[0]
     code, out, = cli("migrate", app_dir)
     assert_equal 0, code
-    assert_match(/Migrated: \d+_create_users/, out)
+    assert_match(/Migrated: [\d_]+_create_users\nMigrated: [\d_]+_create_projects/, out)
     assert_includes cli("migrate", app_dir)[1], "Nothing to migrate."
     assert_match(/ran .*create_users.*batch 1/, cli("migrate:status", app_dir)[1])
 
     Lyn::Auth.secret = "align-test-secret-0123456789abcdef0123"
     app = Lyn::Http::App.from_config(app_dir)
-    res = form_post(app, "/signup", "email=new@x.io&password=longenough1")
+    res = form_post(app, "/register", "name=New&email=new@x.io&password=longenough1")
     assert_equal 302, res.status
     cookie = Array(res.headers["set-cookie"]).first.to_s[/\Alyn_session=[^;]+/]
     dash = app.handle(Lyn::Http::Request.build(method: "GET", path: "/dashboard", headers: { "Cookie" => cookie }))
-    assert_includes dash.body_string, "Hello new@x.io"
-    assert_includes get(app, "/auth/login?error=1").body_string, "Wrong email or password."
+    assert_includes dash.body_string, "Hello, New"
+    assert_includes get(app, "/login?error=1").body_string, "Wrong e-mail address or password."
 
-    assert_match(/Rolled back: \d+_create_users/, cli("migrate:rollback", app_dir)[1])
+    assert_match(/Rolled back: [\d_]+_create_projects\nRolled back: [\d_]+_create_users/, cli("migrate:rollback", app_dir)[1])
     refute Lyn::Db.table_exists?("users")
   ensure
     Lyn::Auth.secret = nil

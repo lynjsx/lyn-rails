@@ -130,7 +130,7 @@ class ProjectFilesTest < Minitest::Test
   # --- lynr new ---------------------------------------------------------------------------------------------------------
 
   def test_new_twice_changes_nothing
-    %w[minimal api saas].each do |preset|
+    %w[default minimal api saas].each do |preset|
       app = File.join(@dir, "my shop #{preset}")
       code, out, err = cli("new", app, "--preset=#{preset}")
       assert_equal [0, ""], [code, err], out
@@ -138,31 +138,30 @@ class ProjectFilesTest < Minitest::Test
       assert_equal %w[name sources pages components extension public cache navigation bootstrap database migrations port], JSON.parse(before["lyn.json"]).keys
       assert_equal ["My Shop #{preset.capitalize}", ["ui"]], JSON.parse(before["lyn.json"]).values_at("name", "sources")
       assert_equal 0o600, File.stat(File.join(app, ".env")).mode & 0o777
-      sleep 1.1 if preset == "saas" # (a migration's file name has the second in it)
       code, _, err = cli("new", app, "--preset=#{preset}")
-      assert_equal 0, code
-      assert_includes err, "Kept the existing"
+      assert_equal 1, code
+      assert_includes err, "holds files already"
       assert_equal before, files(app), preset
       assert_equal 0, cli("check", app).first, "#{preset} checks clean"
     end
   end
 
-  def test_new_in_an_older_app_keeps_its_bootstrap
+  def test_new_in_an_older_app_writes_nothing
     write("lyn.json", '{"sources":["ui"],"bootstrap":"bootstrap.rb"}')
     write("bootstrap.rb", "# mine\n")
     write(".env", "MINE=1\n")
     File.chmod(0o644, File.join(@dir, ".env"))
     code, _, err = cli("new", @dir, "--preset=saas")
-    assert_equal 0, code
-    assert_includes err, "Kept the app's own bootstrap, bootstrap.rb"
-    refute File.exist?(File.join(@dir, "app/boot.rb"))
+    assert_equal 1, code
+    assert_includes err, "holds files already (.env)"
+    assert_equal %w[.env bootstrap.rb lyn.json], files(@dir).keys.sort
     assert_equal ["# mine\n", "MINE=1\n", 0o644], [read("bootstrap.rb"), read(".env"), File.stat(File.join(@dir, ".env")).mode & 0o777]
   end
 
   def test_new_where_it_cannot
     file = write("notes.txt", "mine")
     code, _, err = cli("new", file)
-    assert_equal [1, "#{file} is a file: name a new folder, or the folder of an app\n", "mine"], [code, err, read("notes.txt")]
+    assert_equal [1, "#{file} is a file: name a new folder\n", "mine"], [code, err, read("notes.txt")]
     code, _, err = cli("new", File.join(file, "app"))
     assert_equal [1, 1], [code, err.lines.length], err
     unless Process.uid.zero?
@@ -175,7 +174,7 @@ class ProjectFilesTest < Minitest::Test
     assert_equal 1, cli("new").first
     assert_equal 1, cli("new", File.join(@dir, "x"), "--preset=big").first
     assert_equal 0, cli("new", "--api", File.join(@dir, "flag")).first, "a preset as a flag, before the folder"
-    assert File.file?(File.join(@dir, "flag/ui/api/health.lynr"))
+    assert File.file?(File.join(@dir, "flag/ui/api/endpoints.lynr"))
   end
 
   # --- lynr serve ---------------------------------------------------------------------------------------------------------

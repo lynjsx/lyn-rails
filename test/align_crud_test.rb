@@ -45,16 +45,16 @@ class AlignCrudTest < Minitest::Test
     assert_equal 0, cli("migrate", app)[0]
     code, out, err = cli("make:crud", "BlogPost", app, "--fields=title:string,price:float:nullable,status:enum(open|in progress),body:text:nullable,done:boolean,stock:integer,contact:email:nullable")
     assert_equal 0, code, err
-    assert_includes out, "open /blog-posts"
+    assert_includes out, "Open http://127.0.0.1:8080/blog-posts"
     assert_equal 0, cli("check", app)[0]
     assert_match(/ran .*create_blog_posts/, cli("migrate:status", app)[1])
 
     t = tester(app)
-    assert_equal 401, t.get("/blog-posts").status
+    assert_equal [302, "/login?next=%2Fblog-posts"], t.get("/blog-posts").then { |res| [res.status, res.header("Location")] }
     %w[list_blog_posts save_blog_post delete_blog_post].each { |fn| assert_equal 401, t.rpc(fn, fn == "save_blog_post" ? [0, {}] : []).status, fn }
 
-    @browser = b = t.browser("/auth/signup")
-    b.fill("input[name=\"email\"]", "ada@x.io").fill("input[name=\"password\"]", "longenough1").click("Sign up").assert_path("/dashboard")
+    @browser = b = t.browser("/register")
+    b.fill("input[name=\"name\"]", "Ada").fill("input[name=\"email\"]", "ada@x.io").fill("input[name=\"password\"]", "longenough1").click("Sign up").assert_path("/dashboard")
     b.visit("/blog-posts").assert_see("Nothing here yet.").assert_title("Blog posts")
 
     b.click("New blog post").click("Save")
@@ -301,7 +301,7 @@ class AlignCrudTest < Minitest::Test
       %w[Thing --fields=id:integer] => /set by Lyn/,
       %w[Thing --fields=a,a] => /twice/,
       %w[User --fields=nope] => /users has no column nope/,
-      %w[User --publik] => /Unknown option --publik/
+      %w[User --publik] => /has no option --publik/
     }.each do |(model, *opts), message|
       code, _out, err = cli("make:crud", model, @dir, *opts)
       assert_equal 1, code, [model, opts].inspect

@@ -22,6 +22,9 @@ module Lyn
   module Db
     class Error < StandardError; end
 
+    # Of a machine that has neither the library nor the tool
+    SQLITE_HINT = "sudo apt install sqlite3 (Ubuntu, Debian) or brew install sqlite (macOS)"
+
     class Connection
       attr_reader :driver, :path, :native
 
@@ -829,8 +832,7 @@ module Lyn
           stderr = stderr.force_encoding(Encoding::UTF_8).scrub
         rescue SystemCallError => e
           # Missing from PATH, or not executable: say which program, and what to do, not only "ENOENT"
-          raise Error, "Could not start the sqlite3 command-line tool (#{e.message}): install sqlite3, or connect " \
-                       "a native adapter (Lyn::Db.connect(native: ActiveRecord::Base.connection))"
+          raise Error, "Could not start the sqlite3 command-line tool (#{e.message}). Install it: #{Db::SQLITE_HINT}"
         end
         # Only the first line of sqlite3's message: the ones after it quote the statement, values and all
         raise Error, "SQLite error: #{stderr.strip.lines.first.to_s.strip} (SQL: #{shown})" unless status.success?
@@ -970,6 +972,11 @@ module Lyn
       # Every connection registered: [:default, :analytics]
       def connection_names
         (@connections || {}).keys | (@factories || {}).keys
+      end
+
+      # Whether this machine has SQLite: its library, or the sqlite3 command-line tool
+      def sqlite?
+        SqliteFfi.available? || ENV["PATH"].to_s.split(File::PATH_SEPARATOR).any? { |dir| File.executable?(File.join(dir, "sqlite3")) }
       end
 
       def connected?(name = :default)

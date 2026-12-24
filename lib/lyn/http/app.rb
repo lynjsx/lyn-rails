@@ -42,6 +42,10 @@ module Lyn
         cfg.hot_reload = hot == :development ? !Config.production? : hot
         project = Project.new(cfg)
         cfg.hot_reload = false if hot == :development && Config.production?
+        if Config.production? && !Auth.secret?
+          warn "[lyn-ruby] APP_KEY is not set (nor LYN_APP_SECRET): in production nobody can sign in without one. " \
+               "Make it with: ruby -rsecurerandom -e 'puts SecureRandom.hex(32)'"
+        end
         new(project)
       end
 
@@ -802,9 +806,10 @@ module Lyn
             begin
               guarded.each { |c| @project.server_registry.authorize!(c, user, req) }
             rescue AuthError => e
-              if e.status == 401 && @project.config.login_path
-                sep = @project.config.login_path.include?("?") ? "&" : "?"
-                return Response.redirect("#{@project.config.login_path}#{sep}next=#{URI.encode_www_form_component(req.path)}",
+              login = @project.config.sign_in_path(@project.page_routes.map(&:pattern)) if e.status == 401
+              if login && login != req.path
+                sep = login.include?("?") ? "&" : "?"
+                return Response.redirect("#{login}#{sep}next=#{URI.encode_www_form_component(req.path)}",
                                          allow_external: true)
               end
               return Response.html("<h1>#{e.status == 401 ? '401 Unauthorized' : '403 Forbidden'}</h1>", status: e.status)

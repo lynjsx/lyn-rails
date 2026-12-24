@@ -18,9 +18,7 @@ module Lyn
               %i[sources pages_dir cache_dir navigation bootstrap middleware name components_dir extension public_dir
                  migrations_dir database port].each { |key| cfg.public_send("#{key}=", loaded.public_send(key)) }
             else
-              cfg.sources = %w[app/views/lyn app/components]
-              cfg.pages_dir = "app/views/lyn/pages"
-              cfg.cache_dir = "tmp/cache/lyn"
+              cfg.rails_folders!
             end
             cfg.hot_reload = ::Rails.env.development?
           end

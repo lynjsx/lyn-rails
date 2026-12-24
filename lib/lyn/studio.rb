@@ -916,14 +916,20 @@ module Lyn
       data = body(req)
       model = data.text("model")
       return error_json("Model or table name is required", 400) if model.empty?
-      res = Scaffold.generate(@project, model, fields: data.text("fields"), guard: data.flag("auth") ? "auth" : "",
+      res = Scaffold.generate(@project, model, fields: data.text("fields"), guard: data.flag("auth") ? "auth" : "", accounts_open: false,
                                                force: data.flag("force"), virtual: data.flag("virtual"),
                                                table_names: true)
       refresh
       json({ "ok" => true, "path" => rel_path(res[:path]), "component" => res[:component], "table" => res[:table],
-             "route" => res[:route], "mode" => res[:mode] })
+             "route" => res[:route], "mode" => crud_mode(res) })
     rescue Scaffold::Error => e
       error_json(Mask.message(e.message), 422)
+    end
+
+    # How the page shows the rows, and what else to know of it
+    def crud_mode(res)
+      who = { "" => "open to everybody", "auth" => "for signed-in people" }.fetch(res[:guard], "for admins")
+      ["#{res[:mode]}, #{who}", res[:migration] && rel_path(res[:migration])].compact.join("; ")
     end
 
     def ui_export(req)
