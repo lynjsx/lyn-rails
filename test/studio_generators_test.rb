@@ -34,7 +34,7 @@ class StudioGeneratorsTest < Minitest::Test
   # --- CRUD ---------------------------------------------------------------------------------------------------------------
 
   def test_a_table_that_is_there_is_used_as_it_is
-    names = { "data" => %w[data Data /data], "people" => %w[people People /people], "Users" => %w[users Users /users], "user_info" => %w[user_info UserInfo /user-info],
+    names = { "data" => %w[data Data /data], "people" => %w[people People /people], "Guests" => %w[guests Guests /guests], "user_info" => %w[user_info UserInfo /user-info],
               "news" => %w[news News /news], "orderLines" => %w[order_lines OrderLines /order-lines], "category" => %w[category Category /category] }
     app = app_with(*names.keys.map { |t| "CREATE TABLE \"#{t}\" (id INTEGER PRIMARY KEY, title TEXT NOT NULL, fullName TEXT)" })
     names.each do |table, (file, component, route)|
@@ -84,7 +84,7 @@ class StudioGeneratorsTest < Minitest::Test
     app = app_with(config: { "sources" => ["web"], "pages" => "web/pages", "components" => "web/parts", "migrations" => "sql" },
                    files: { "ui/pages/index.lynr" => nil, "web/pages/index.lynr" => INDEX })
     status, res = crud(app, { model: "BlogPost", fields: "title:string,done:boolean", virtual: true })
-    assert_equal [200, "web/pages/blog_posts.lynr", "blog_posts", "VirtualList"], [status, *res.values_at("path", "table", "mode")]
+    assert_equal [200, "web/pages/blog_posts.lynr", "blog_posts", "VirtualList"], [status, *res.values_at("path", "table"), res["mode"][/\A\w+/]]
     assert_equal ["lyn.json", "web/pages/blog_posts.lynr", "web/pages/index.lynr", "web/parts/virtual_list.lynr"], tree.reject { |f| f.start_with?("sql/") }
     assert_equal 1, Dir.glob("sql/*_create_blog_posts.rb", base: @dir).length
     assert_equal 200, app.handle(request("GET", "/blog-posts")).status
@@ -289,7 +289,8 @@ class StudioGeneratorsTest < Minitest::Test
     code = nil
     out, err = capture_io { code = Lyn::Cli.run(["make:crud", "people", "--virtual", @dir]) }
     assert_equal 0, code, err
-    assert_includes out, "ui/pages/people.lynr: open /people"
+    assert_includes out, "/ui/pages/people.lynr\n"
+    assert_includes out, "Open http://127.0.0.1:8080/people"
     capture_io { assert_equal 1, Lyn::Cli.run(["make:crud", "robots", @dir]) }
   end
 

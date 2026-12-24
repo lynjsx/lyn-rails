@@ -45,6 +45,11 @@ module Lyn
         @secret = SecureRandom.hex(32)
       end
 
+      # Whether there is a key to sign sessions with
+      def secret?
+        [@secret, ENV["LYN_APP_SECRET"], ENV["APP_KEY"]].any? { |value| !value.to_s.empty? }
+      end
+
       def production?
         Lyn::Config.production?
       end

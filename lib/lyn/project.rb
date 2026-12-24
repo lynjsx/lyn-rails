@@ -22,8 +22,6 @@ module Lyn
   # Manages a Lyn project: discovers .lynr files, compiles and caches them into .lyn-cache,
   # builds file-based Page & JSON endpoint routes, registers server RPCs, and renders components/pages.
   class Project
-    DEFAULT_TITLE = "Lyn Ruby"
-
     PageRoute = Struct.new(:pattern, :regex, :param_names, :file, :mod, :comp_def, :layouts, keyword_init: true)
     EndpointRoute = Struct.new(:pattern, :regex, :param_names, :methods, :file, :mod, :fn_def, keyword_init: true)
 
@@ -52,7 +50,13 @@ module Lyn
       @bootstrap_loaded = false
       @mutex = Mutex.new
       @from_build = 0
+      Config.built = !Config.serving && !@config.hot_reload && File.file?(Build.path(@config))
       refresh! if load
+    end
+
+    # Runs the bootstrap file only: what a command needs that works on the database
+    def boot!
+      load_bootstrap!
     end
 
     # The .lynr files of the source folders, also those that don't compile
@@ -254,7 +258,7 @@ module Lyn
     # Renders a full component/page with request lifecycle & script assembly.
     def render_page_route(route, params: {}, request_path: "/", csrf_token: nil, query: {})
       Runtime::Page.reset!(path: request_path, query: query)
-      Runtime::Page.fallback_title(DEFAULT_TITLE)
+      Runtime::Page.fallback_title(@config.title)
       Runtime::ZIndex.reset!
       Runtime::ContextStore.reset!
       Runtime::ComponentContext.reset!(resolver: method(:resolve_component))
@@ -691,7 +695,7 @@ module Lyn
       body_html = body_html.dup.force_encoding(Encoding::UTF_8).scrub("\uFFFD") unless body_html.valid_encoding? && body_html.encoding == Encoding::UTF_8
       return body_html if document?(body_html)
 
-      title = Runtime::RawHtml.escape(page_snap[:title] || DEFAULT_TITLE)
+      title = Runtime::RawHtml.escape(page_snap[:title] || @config.title)
       head_tags = page_snap[:head].join("\n")
       csrf_meta = csrf_token ? %(<meta name="csrf-token" content="#{Runtime::RawHtml.escape(csrf_token)}">) : ""
       rpc_meta = @config.rpc_path != "/_lyn/rpc" ? %(<meta name="lyn-rpc" content="#{Runtime::RawHtml.escape(@config.rpc_path)}">) : ""

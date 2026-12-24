@@ -91,9 +91,11 @@ module Lyn
       # Writes the page (and, for a new table, its migration, run now): what lynr make:crud and Studio's CRUD generator
       # do. model: a model's name (Task, BlogPost), or the name of a table that is there, which is used as it is.
       # table_names: a lowercase name is a table's also when there is none yet (Studio's form). fields: the --fields
-      # text or nil (then the table's columns). guard: "auth", auth "ability" or "". virtual: a page that shows every
+      # text or nil (then the table's columns). guard: "auth" (who is signed in), auth "ability", "" (everybody), or nil: who
+      # is signed in, and for the table of the accounts, admins. accounts_open: false keeps that table for them with "" and
+      # "auth" too. virtual: a page that shows every
       # row in a VirtualList (10,000+ rows) and adds new ones, instead of pages of 15 with edit and delete. Nothing is
-      # left behind when a step fails. Returns {path:, component:, table:, route:, mode:, migration:, left_out:}.
+      # left behind when a step fails. Returns {path:, component:, table:, route:, mode:, migration:, left_out:, guard:}.
       def generate(project, model, **options)
         LOCK.synchronize { write_crud(project, model.to_s.strip, **options) } # (of two at once, one says that the page exists)
       end
@@ -172,7 +174,7 @@ module Lyn
 
       private
 
-      def write_crud(project, model, fields: nil, guard: "auth", force: false, virtual: false, table_names: false)
+      def write_crud(project, model, fields: nil, guard: nil, accounts_open: true, force: false, virtual: false, table_names: false)
         # (the name is in the page dozens of times)
         raise Error, "A model or table name of #{model.length} characters: #{MAX_NAME} is the most" if model.length > MAX_NAME
         fields = fields.to_s.strip.empty? ? nil : parse_fields(fields)
@@ -182,6 +184,9 @@ module Lyn
         pages = project.config.pages_path
         raise Error, "This app has no pages folder (\"pages\" in lyn.json)" unless pages
         crud = own_name(crud, project, pages)
+        accounts = ["users", Auth.table_name.downcase].include?(crud.table.downcase)
+        guard = 'auth "admin"' if accounts && (guard.nil? || (!accounts_open && ["", "auth"].include?(guard)))
+        guard ||= "auth"
         path = page_file(project, pages, crud)
         raise Error, "#{path} exists already: pass --force to replace it" if File.exist?(path) && !force
         raise Error, "#{path} is a symbolic link; not writing through it" if File.symlink?(path)
@@ -210,7 +215,7 @@ module Lyn
           raise Error, e.message
         end
         { path: path, component: crud.component, table: crud.table, route: crud.route,
-          mode: virtual ? "VirtualList" : "Paginated table", migration: migration, left_out: crud.left_out }
+          mode: virtual ? "VirtualList" : "Paginated table", migration: migration, left_out: crud.left_out, guard: guard }
       end
 
       def crud_of(text, tables, table_names)
@@ -345,7 +350,7 @@ module Lyn
       def create_table(project, table, fields)
         dir = project.config.migrations_path
         FileUtils.mkdir_p(dir)
-        file = File.join(dir, "#{Time.now.utc.strftime('%Y%m%d%H%M%S')}_create_#{table}.rb")
+        file = File.join(dir, "#{Db::Migrator.new_stamp(dir)}_create_#{table}.rb")
         File.open(file, File::WRONLY | File::CREAT | File::EXCL) { |f| f.write(migration_code(table, migration_columns(fields))) }
         name = File.basename(file, ".rb")
         _, up, = Db::Migrator.files(dir).find { |n, _, _| n == name }

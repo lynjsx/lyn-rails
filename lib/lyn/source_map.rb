@@ -111,6 +111,7 @@ module Lyn
       # The frames worth showing a developer: .lynr and app code first, without lyn-ruby' and Ruby's internals.
       def app_frames(error, limit: 10)
         bt = remap!(error).backtrace || []
+        return [] if error.is_a?(CompileError) # (its message names the file and the line: the rest is the compiler's)
         own = bt.reject { |f| f.start_with?("<internal:", *internal_dirs) }
         (own.empty? ? bt : own).first(limit)
       end

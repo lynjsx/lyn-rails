@@ -17,7 +17,7 @@ class CliLspAndDevServerTest < Minitest::Test
   def test_cli_new_check_list_cache_and_clear
     Dir.mktmpdir("lynr_cli") do |dir|
       app_dir = File.join(dir, "demo")
-      assert_equal 0, capture_stdout { Lyn::Cli.run(["new", app_dir]) }
+      assert_equal 0, capture_stdout { Lyn::Cli.run(["new", app_dir, "--minimal"]) }
       assert File.file?(File.join(app_dir, "lyn.json"))
       assert File.file?(File.join(app_dir, "ui/pages/index.lynr"))
 

@@ -61,8 +61,18 @@ module Lyn
 
         private
 
-        def load_api
+        # (Ruby 4 has it as a gem: under Bundler, where the Gemfile doesn't name it, it warns before it fails. Without it
+        # the sqlite3 tool does the work, so there is nothing to warn of)
+        def require_fiddle
+          verbose = $VERBOSE
+          $VERBOSE = nil
           require "fiddle"
+        ensure
+          $VERBOSE = verbose
+        end
+
+        def load_api
+          require_fiddle
           handle = nil
           [ENV["LYN_SQLITE_LIB"], *LIBRARIES].compact.reject(&:empty?).each do |name|
             handle = Fiddle.dlopen(name)

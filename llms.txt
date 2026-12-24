@@ -7,7 +7,7 @@
 
 ```bash
 bundle install                    # Gemfile: gem "lyn-ruby", github: "lynjsx/lyn-ruby", tag: "v0.12.0" (not on RubyGems)
-lynr new my_app && cd my_app      # standard layout: lyn.json, .env, app/boot.rb, ui/pages, ui/components, public, database/
+lynr new my-app && cd my-app && lynr migrate      # standard layout: lyn.json, .env, app/boot.rb, ui/pages, ui/components, public, database/
 lynr check --format=json          # Prism + JSX compile check (text|json|github; exit 0/1)
 lynr list --json                  # inspect discovered pages, endpoints, RPCs, components
 lynr serve --port 8080            # dev server + state-preserving HMR + Studio (/_lyn/studio) + Admin (/_lyn/admin)

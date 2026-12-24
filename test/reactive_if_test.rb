@@ -12,13 +12,14 @@ require_relative "../lib/lyn_ruby"
 # the browser can't follow is a compile error at its line.
 class ReactiveIfTest < Minitest::Test
   ENV_KEYS = %w[LYN_APP_SECRET RACK_ENV RAILS_ENV APP_ENV LYN_ENV].freeze
+  UNTITLED = "Untitled" # (the title of a page without one: the app's name)
 
   def setup
     @saved_env = ENV_KEYS.to_h { |k| [k, ENV.delete(k)] }
     ENV["LYN_APP_SECRET"] = "s" * 40 # (no warning about a random one)
     Lyn.reset!
     @dir = Dir.mktmpdir("lyn_if")
-    File.write(File.join(@dir, "lyn.json"), JSON.generate("sources" => ["ui"], "pages" => "ui/pages"))
+    File.write(File.join(@dir, "lyn.json"), JSON.generate("name" => UNTITLED, "sources" => ["ui"], "pages" => "ui/pages"))
   end
 
   def teardown
@@ -238,9 +239,9 @@ class ReactiveIfTest < Minitest::Test
 
   def test_a_title_without_an_else_goes_back_to_the_title_before
     page("index", "def Index\n  n = state(1)\n  Page.title(\"One\") if n == 1\n  return <main>#{INC}</main>\nend\n")
-    assert_equal ["One", "Lyn Ruby"], run_page("/", %w[inc], watch: [], title: true)["title"]
+    assert_equal ["One", UNTITLED], run_page("/", %w[inc], watch: [], title: true)["title"]
     page("index", "def Index\n  n = state(0)\n  Page.title(\"One\") if n == 1\n  return <main>#{INC}</main>\nend\n")
-    assert_equal ["Lyn Ruby", "One", "Lyn Ruby"], run_page("/", %w[inc inc], watch: [], title: true)["title"]
+    assert_equal [UNTITLED, "One", UNTITLED], run_page("/", %w[inc inc], watch: [], title: true)["title"]
   end
 
   def test_page_title_after_an_early_return
@@ -729,7 +730,7 @@ class ReactiveIfTest < Minitest::Test
         return <div><Panel admin={Auth.user.is_a?(Hash)} secret={"s3cr3t-" + "v4lue"} /></div>
       end
     LYNR
-    assert_equal ["Lyn Ruby", "Lyn Ruby"], run_page("/", %w[b], watch: [], title: true)["title"]
+    assert_equal [UNTITLED, UNTITLED], run_page("/", %w[b], watch: [], title: true)["title"]
     refute_includes @body, "s3cr3t-v4lue"
     assert_equal ["s3cr3t-v4lue 0", "s3cr3t-v4lue 1"], run_page("/", %w[b], watch: [], title: true, user: { "id" => 1 })["title"]
   end
