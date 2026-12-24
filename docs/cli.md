@@ -470,7 +470,7 @@ lynr version
 ```
 
 ```text
-lyn-ruby 0.11.2 (Ruby 4.0.7)
+lyn-ruby 0.12.0 (Ruby 4.0.7)
 ```
 
 `lynr help` (or `lynr` alone) prints a short summary of the commands. An unknown command prints the same summary

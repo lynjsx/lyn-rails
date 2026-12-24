@@ -145,7 +145,7 @@ standard layout:
    to `database/` if you like (change the path in `Lyn::Db.connect`, or drop the connect and set `database`).
 3. Add the keys you want: `name`, `components`, `database`, `migrations`, `port`.
 
-### After 0.11.2
+### 0.12.0
 
 - **An environment name Lyn doesn't know is production.** `LYN_ENV`, `APP_ENV`, `RAILS_ENV` or `RACK_ENV` with a name such as
   `staging` turns off Lyn Studio, hot reload and error details, and a missing `LYN_APP_SECRET` is an error there. Before,
